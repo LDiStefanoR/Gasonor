@@ -18,6 +18,11 @@ pnpm-debug.log*
 .env.local
 .env.production
 
+# base local (no subir datos de clientes a git)
+data/*.db
+data/*.db-wal
+data/*.db-shm
+
 # macOS-specific files
 .DS_Store
 

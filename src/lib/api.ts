@@ -99,6 +99,10 @@ async function guardarCompra(
   if (archivo.length > 1_200_000) return "El comprobante es demasiado grande (máx. 700 KB).";
   const pid = proveedorId || Number(data.proveedor_id) || null;
   if (!pid) return "Elegí el proveedor.";
+  const tipo = String(data.tipo_comprobante || "factura").trim() || "factura";
+  let importe = parseImporte(data.importe);
+  if (tipo === "nota_credito" && importe != null && importe > 0) importe = -importe;
+  if (tipo === "nota_debito" && importe != null && importe < 0) importe = Math.abs(importe);
   await run(
     `INSERT INTO compras (
       proveedor_id, documento_planta_id, tipo_comprobante, numero, fecha, importe, observaciones,
@@ -107,10 +111,10 @@ async function guardarCompra(
     [
       pid,
       documentoId,
-      String(data.tipo_comprobante || "factura"),
+      tipo,
       numero,
       parseFecha(String(data.fecha || "")),
-      parseImporte(data.importe),
+      importe,
       String(data.observaciones || "").trim(),
       String(data.archivo_nombre || ""),
       String(data.archivo_mime || ""),
@@ -132,7 +136,8 @@ async function movimientosProveedor(proveedorId: number | null) {
   const rows = await all(
     `SELECT * FROM (
        SELECT 'compra' AS mov, c.id AS ref_id, c.fecha, c.numero,
-              c.tipo_comprobante AS detalle, COALESCE(c.importe, 0) AS importe,
+              c.tipo_comprobante AS detalle,
+              CASE WHEN IFNULL(c.tipo_comprobante,'')='orden_compra' THEN 0 ELSE COALESCE(c.importe, 0) END AS importe,
               c.observaciones, c.proveedor_id, p.nombre AS proveedor_nombre,
               CASE WHEN IFNULL(c.archivo_b64,'')!='' THEN 1 ELSE 0 END AS tiene_archivo,
               NULL AS medio, NULL AS cheque_id
@@ -282,8 +287,8 @@ export async function handleApi(ctx: APIContext) {
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     console.error("[api]", ctx.request.method, ctx.url.pathname, msg);
-    if (/TURSO_|Faltan TURSO/i.test(msg)) {
-      return err("Base de datos no configurada en el servidor. Faltan variables Turso.", 503);
+    if (/DATABASE_URL|TURSO_|Faltan TURSO|SQLITE/i.test(msg)) {
+      return err("Base de datos no configurada en el servidor. Revisá DATABASE_URL (SQLite en data/gasonor.db).", 503);
     }
     return err("Error interno del servidor.", 500);
   }
@@ -762,15 +767,78 @@ async function handleApiInner(ctx: APIContext) {
     return json({ ok: true, cantidad: n });
   }
 
+  if (key === "GET /api/catalogo/resumen") {
+    if (!puede(u!, "admin")) return err("No tiene permiso para esta acción.", 403);
+    const diasBaja = 30;
+    const base =
+      "FROM tubos t JOIN articulos a ON a.id=t.articulo_id WHERE t.activo=1 AND IFNULL(a.es_tubo,1)=1";
+    const n = (extra: string, args: (string | number)[] = []) =>
+      count(`SELECT COUNT(*) AS n ${base} AND ${extra}`, args);
+    const hoyStr = hoy();
+    const [alquilados, ph_vencida, lote_vencido, gn, en_planta, en_empresa, baja_rotacion] = await Promise.all([
+      n("IFNULL(t.propiedad,'empresa')='empresa' AND t.estado='en_cliente'"),
+      n("t.estado IN ('vacio','en_planta') AND IFNULL(t.fecha_vto,'')!='' AND t.fecha_vto<?", [hoyStr]),
+      n("t.estado IN ('cargado','en_cliente') AND IFNULL(t.fecha_vto,'')!='' AND t.fecha_vto<?", [hoyStr]),
+      n("IFNULL(t.propiedad,'empresa')!='cliente'"),
+      n("t.estado='en_planta'"),
+      n("t.estado IN ('vacio','cargado')"),
+      n(
+        `t.estado='en_cliente' AND IFNULL(
+           (SELECT MAX(substr(m.fecha,1,10)) FROM movimientos m WHERE m.tubo_id=t.id),
+           substr(IFNULL(t.actualizado_en, t.creado_en),1,10)
+         ) < date('now', ?)`,
+        [`-${diasBaja} days`],
+      ),
+    ]);
+    return json({
+      ok: true,
+      alquilados,
+      ph_vencida,
+      lote_vencido,
+      gn,
+      en_planta,
+      en_empresa,
+      baja_rotacion,
+      dias_baja: diasBaja,
+    });
+  }
+
   if (key === "GET /api/catalogo") {
     const tipo = q.get("tipo") || "";
     const qq = (q.get("q") || "").trim();
+    const aviso = q.get("aviso") || "";
     const items: Record<string, unknown>[] = [];
     let estadoF = q.get("estado") || "";
     
     if (tipo !== "generico") {
       const where = ["t.activo=1", "IFNULL(a.es_tubo,1)=1"];
       const args: (string | number)[] = [];
+      if (aviso === "alquilados") {
+        where.push("IFNULL(t.propiedad,'empresa')='empresa'");
+        where.push("t.estado='en_cliente'");
+      } else if (aviso === "ph") {
+        where.push("t.estado IN ('vacio','en_planta')");
+        where.push("IFNULL(t.fecha_vto,'')!=''");
+        where.push("t.fecha_vto<?");
+        args.push(hoy());
+      } else if (aviso === "lote") {
+        where.push("t.estado IN ('cargado','en_cliente')");
+        where.push("IFNULL(t.fecha_vto,'')!=''");
+        where.push("t.fecha_vto<?");
+        args.push(hoy());
+      } else if (aviso === "gn") {
+        where.push("IFNULL(t.propiedad,'empresa')!='cliente'");
+      } else if (aviso === "planta") {
+        where.push("t.estado='en_planta'");
+      } else if (aviso === "empresa") {
+        where.push("t.estado IN ('vacio','cargado')");
+      } else if (aviso === "baja") {
+        where.push("t.estado='en_cliente'");
+        where.push(`IFNULL(
+           (SELECT MAX(substr(m.fecha,1,10)) FROM movimientos m WHERE m.tubo_id=t.id),
+           substr(IFNULL(t.actualizado_en, t.creado_en),1,10)
+         ) < date('now', '-30 days')`);
+      }
       if (estadoF && ESTADOS.includes(estadoF as (typeof ESTADOS)[number])) {
         where.push("t.estado=?");
         args.push(estadoF);
@@ -798,8 +866,8 @@ async function handleApiInner(ctx: APIContext) {
         items.push({ ...t, kind: "tubo" });
       }
     }
-    // Si filtran por estado de tubo, no mezclar genéricos (no tienen estado).
-    if (tipo !== "tubo" && !estadoF && u && puede(u, "admin", "despacho")) {
+    // Si filtran por estado de tubo o aviso, no mezclar genéricos (no tienen estado).
+    if (tipo !== "tubo" && !estadoF && !aviso && u && puede(u, "admin", "despacho")) {
       const w = ["a.activo=1", "IFNULL(a.es_tubo,0)=0"];
       const args: string[] = [];
       if (qq) {
@@ -2036,7 +2104,7 @@ async function handleApiInner(ctx: APIContext) {
     let deudaTotal = 0;
     for (const p of provs) {
       const pid = Number(p.id);
-      const comp = await one("SELECT COALESCE(SUM(importe),0) AS s FROM compras WHERE proveedor_id=?", [pid]);
+      const comp = await one("SELECT COALESCE(SUM(CASE WHEN IFNULL(tipo_comprobante,'')='orden_compra' THEN 0 ELSE importe END),0) AS s FROM compras WHERE proveedor_id=?", [pid]);
       const pag = await one("SELECT COALESCE(SUM(importe),0) AS s FROM pagos_proveedor WHERE proveedor_id=?", [pid]);
       const comprasN = Number(comp?.s || 0);
       const pagosN = Number(pag?.s || 0);
@@ -2054,7 +2122,7 @@ async function handleApiInner(ctx: APIContext) {
     const pid = Number(cuentaUna[1]);
     const prov = await one("SELECT * FROM proveedores WHERE id=?", [pid]);
     if (!prov) return err("Proveedor no encontrado.", 404);
-    const comp = await one("SELECT COALESCE(SUM(importe),0) AS s FROM compras WHERE proveedor_id=?", [pid]);
+    const comp = await one("SELECT COALESCE(SUM(CASE WHEN IFNULL(tipo_comprobante,'')='orden_compra' THEN 0 ELSE importe END),0) AS s FROM compras WHERE proveedor_id=?", [pid]);
     const pag = await one("SELECT COALESCE(SUM(importe),0) AS s FROM pagos_proveedor WHERE proveedor_id=?", [pid]);
     const comprasN = Number(comp?.s || 0);
     const pagosN = Number(pag?.s || 0);
@@ -2137,7 +2205,7 @@ async function handleApiInner(ctx: APIContext) {
     );
     if (!pago) return err("Recibo no encontrado.", 404);
     const cheque = pago.cheque_id ? await one("SELECT * FROM cheques WHERE id=?", [Number(pago.cheque_id)]) : null;
-    const comp = await one("SELECT COALESCE(SUM(importe),0) AS s FROM compras WHERE proveedor_id=?", [Number(pago.proveedor_id)]);
+    const comp = await one("SELECT COALESCE(SUM(CASE WHEN IFNULL(tipo_comprobante,'')='orden_compra' THEN 0 ELSE importe END),0) AS s FROM compras WHERE proveedor_id=?", [Number(pago.proveedor_id)]);
     const pag = await one("SELECT COALESCE(SUM(importe),0) AS s FROM pagos_proveedor WHERE proveedor_id=?", [Number(pago.proveedor_id)]);
     const deuda = Math.round((Number(comp?.s || 0) - Number(pag?.s || 0)) * 100) / 100;
     const rows = await all("SELECT clave, valor FROM config");

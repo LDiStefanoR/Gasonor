@@ -387,6 +387,7 @@ function aplicarPermisos() {
     const visibles = [...g.querySelectorAll("a")].some((a) => a.style.display !== "none");
     g.hidden = !visibles;
   });
+  wireNavAcordeon();
   const quien = $("#quien");
   if (quien && state.usuario) quien.textContent = `${state.usuario.nombre} (${etiquetaRol(rol)})`;
 }
@@ -400,9 +401,43 @@ function badge(estado) {
   return `<span class="badge ${esc(estado)}">${esc(ESTADOS[estado] || estado)}</span>`;
 }
 
+function wireNavAcordeon() {
+  const nav = document.querySelector(".sidebar nav");
+  if (nav && !nav.dataset.acordeonOk) {
+    nav.dataset.acordeonOk = "1";
+    nav.addEventListener("click", (e) => {
+      const btn = e.target.closest(".nav-group.acordeon > .nav-label");
+      if (!btn) return;
+      e.preventDefault();
+      const g = btn.closest(".nav-group");
+      g.classList.toggle("open");
+      const key = g.dataset.acordeon;
+      if (!key) return;
+      try { localStorage.setItem("gasonor-nav-" + key, g.classList.contains("open") ? "1" : "0"); } catch (_) { /* ignore */ }
+    });
+  }
+  document.querySelectorAll(".nav-group.acordeon").forEach((g) => {
+    const key = g.dataset.acordeon;
+    if (!key) return;
+    try {
+      if (localStorage.getItem("gasonor-nav-" + key) === "1") g.classList.add("open");
+    } catch (_) { /* ignore */ }
+  });
+}
+
 function setNav(name) {
   document.querySelectorAll("[data-nav]").forEach((a) => {
-    a.classList.toggle("active", a.dataset.nav === name);
+    const on = a.dataset.nav === name;
+    a.classList.toggle("active", on);
+    if (on) {
+      const g = a.closest(".nav-group.acordeon");
+      if (g) {
+        g.classList.add("open");
+        if (g.dataset.acordeon) {
+          try { localStorage.setItem("gasonor-nav-" + g.dataset.acordeon, "1"); } catch (_) { /* ignore */ }
+        }
+      }
+    }
   });
 }
 
@@ -1329,7 +1364,13 @@ const AVISOS_TUBO = {
 
 async function vistaCatalogoResumen() {
   setNav("catalogo");
-  const r = await api("/api/catalogo/resumen");
+  let r;
+  try {
+    r = await api("/api/catalogo/resumen");
+  } catch (err) {
+    toast(err.message || "No se pudo cargar el resumen", true);
+    return vistaCatalogo(new URLSearchParams("lista=1"));
+  }
   const tarjeta = (aviso, clase, titulo, n, detalle) => `
     <a class="card stat ${clase} stat-link" href="#/catalogo?lista=1&aviso=${aviso}">
       <small>${esc(titulo)}</small>
@@ -2366,10 +2407,6 @@ async function vistaEnvios(tipo) {
       <a class="card envio-pick recepcion" href="#/${esPlanta ? "planta" : "cliente"}/recepcion">
         <strong>Recepción</strong>
         <p class="lead">${esPlanta ? "Retorno de tubos cargados desde planta" : "Ingreso de tubos que vuelven del cliente"}</p>
-      </a>
-      <a class="card envio-pick" href="#/ordenes-servicio" style="border-left:4px solid var(--copper)">
-        <strong>Órdenes de servicio</strong>
-        <p class="lead">Prueba hidráulica, cambio de gas y robinete</p>
       </a>
     </div>
     ${rolActual() === "admin" ? `
@@ -6014,10 +6051,11 @@ function calcTotalOrdenServicio(form) {
   return { total: Math.round(total * 100) / 100, lineas, capacidad: cap };
 }
 
-function abrirModalOrdenServicio() {
+function abrirModalOrdenServicio(opts = {}) {
+  const embebido = !!opts.embebido;
   const st = {
-    paso: 1,
     cliente: null,
+    cliente_nombre: "",
     descripcion_item: "",
     capacidad: "chico",
     ph: true,
@@ -6049,6 +6087,7 @@ function abrirModalOrdenServicio() {
   };
 
   const leerForm = () => {
+    st.cliente_nombre = $("#os-cli-nombre")?.value || st.cliente_nombre;
     st.descripcion_item = $("#os-desc")?.value || st.descripcion_item;
     st.capacidad = $("#os-cap")?.value || st.capacidad;
     st.ph = !!$("#os-ph")?.checked;
@@ -6065,33 +6104,26 @@ function abrirModalOrdenServicio() {
     st.paga_al_retirar = !pago || pago.value === "retirar";
   };
 
-  const render = () => {
-    if (st.paso === 1) {
-      abrirModal(`
-        <h2>🔧 Orden de servicio</h2>
-        <div class="aviso-ace">
-          <p><strong>Prueba hidráulica o cambio de gas</strong></p>
-          <p>El cliente deja el tubo/regulador. La <b>prueba hidráulica tarda alrededor de 2 días</b>, según el trabajo que haya.</p>
-          <p>Hay que <b>desvalvularlo</b> con una llave inglesa grande: si el robinete (válvula) está muy deteriorado <b>puede romperse</b>. En ese caso se coloca uno nuevo — es de lo más caro de cambiar en un envase.</p>
-          <p>Si es <b>cambio de gas</b>, hay que dejarlo preparado para el gas que corresponda.</p>
-          <p>Pedile al cliente <b>nombre, teléfono y dirección</b>, e informale los tiempos.</p>
-        </div>
-        <div class="toolbar ace-acciones">
-          <button type="button" class="btn copper" id="os-cont">Continuar</button>
-        </div>`);
-      $("#os-cont").onclick = () => { st.paso = 2; render(); };
-      return;
+  const mostrar = (html) => {
+    if (embebido) {
+      app().innerHTML = html;
+    } else {
+      abrirModal(html);
     }
-    const cliTxt = st.cliente
-      ? `${st.cliente.codigo ? st.cliente.codigo + " · " : ""}${st.cliente.nombre}`
-      : "Elegir cliente…";
-    const { total } = calcTotalOrdenServicio(st);
-    abrirModal(`
-      <h2>Nueva orden de servicio</h2>
+  };
+
+  const render = () => {
+    mostrar(`
+      ${embebido ? `<h1>Nueva orden de servicio</h1>` : `<h2>Nueva orden de servicio</h2>`}
+      <p class="lead">Escribí el nombre del cliente. La PH tarda alrededor de 2 días; pedile teléfono y dirección.</p>
       <div class="grid form os-form">
         <div class="field full">
-          <label>Cliente que deja el trabajo</label>
-          <button type="button" class="btn secondary" id="os-pick-cli" style="width:100%">${esc(cliTxt)}</button>
+          <label>Nombre del cliente</label>
+          <div class="os-cli-row">
+            <input id="os-cli-nombre" value="${esc(st.cliente_nombre)}" placeholder="Escribí el nombre" autocomplete="off">
+            <button type="button" class="btn ghost" id="os-pick-cli">Buscar en la base</button>
+          </div>
+          ${st.cliente ? `<small class="lead">Ficha: ${esc(st.cliente.codigo ? st.cliente.codigo + " · " : "")}${esc(st.cliente.nombre)}</small>` : `<small class="lead">Casi no se usa: el buscador es por si ya está cargado.</small>`}
         </div>
         <div class="field"><label>Teléfono</label><input id="os-tel" value="${esc(st.telefono)}" required inputmode="tel" placeholder="Para avisar cuando esté listo"></div>
         <div class="field"><label>Dirección</label><input id="os-dir" value="${esc(st.direccion)}" required placeholder="Domicilio"></div>
@@ -6143,9 +6175,10 @@ function abrirModalOrdenServicio() {
         <div class="field full" id="os-total-box"></div>
       </div>
       <div class="toolbar ace-acciones">
-        <a class="btn ghost" href="#/ordenes-servicio">Ver órdenes</a>
+        <a class="btn ghost" href="#/ordenes-servicio${embebido ? "?vista=historial" : ""}">${embebido ? "← Historial" : "Ver órdenes"}</a>
         <button type="button" class="btn copper" id="os-grabar">${st.paga_al_retirar ? "Crear orden (paga al retirar)" : "Crear orden y cobrar ahora"}</button>
-      </div>`);
+      </div>
+      ${embebido ? `<p class="lead" style="margin-top:12px"><a href="#/ordenes-servicio">← Órdenes de servicio</a></p>` : ""}`);
     const bindCalc = () => {
       leerForm();
       $("#os-otro-wrap").hidden = !st.otro;
@@ -6162,9 +6195,10 @@ function abrirModalOrdenServicio() {
     $("#os-pick-cli").onclick = () => {
       leerForm();
       abrirModalClienteCobrar({
-        titulo: "Cliente de la orden",
+        titulo: "Buscar cliente en la base",
         onPick: (cli) => {
           st.cliente = cli;
+          st.cliente_nombre = cli.nombre || st.cliente_nombre;
           st.telefono = cli.telefono || st.telefono || "";
           st.direccion = cli.direccion || st.direccion || "";
           if (cli.factura_tipo && cli.factura_tipo !== "x") st.facturar = true;
@@ -6176,7 +6210,7 @@ function abrirModalOrdenServicio() {
     pintarTotal();
     $("#os-grabar").onclick = async () => {
       leerForm();
-      if (!st.cliente) { toast("Elegí el cliente", true); return; }
+      if (!st.cliente_nombre.trim()) { toast("Indicá el nombre del cliente", true); return; }
       if (!st.telefono.trim()) { toast("Falta el teléfono", true); return; }
       if (!st.direccion.trim()) { toast("Falta la dirección", true); return; }
       if (!st.descripcion_item.trim()) { toast("Describí qué deja el cliente", true); return; }
@@ -6192,11 +6226,11 @@ function abrirModalOrdenServicio() {
         const r = await api("/api/caja/ordenes-servicio", {
           method: "POST",
           body: {
-            cliente_id: st.cliente.id,
-            cliente_nombre: st.cliente.nombre,
+            cliente_id: st.cliente?.id || null,
+            cliente_nombre: st.cliente_nombre.trim(),
             cliente_telefono: st.telefono,
             cliente_direccion: st.direccion,
-            cliente_cuit: st.cliente.cuit || "",
+            cliente_cuit: st.cliente?.cuit || "",
             descripcion_item: st.descripcion_item,
             capacidad: st.capacidad,
             trabajos,
@@ -6208,13 +6242,14 @@ function abrirModalOrdenServicio() {
             cobrar: !st.paga_al_retirar,
           },
         });
-        cerrarModal();
+        if (!embebido) cerrarModal();
         if (st.paga_al_retirar) {
           toast(`Orden #${r.orden?.id} creada · paga cuando retira`);
         } else {
           toast(`Orden #${r.orden?.id} creada` + (r.venta_id ? ` · cobro #${r.venta_id}` : ""));
         }
-        if (state.caja) await vistaCobrar();
+        if (embebido) location.hash = "#/ordenes-servicio?vista=historial";
+        else if (state.caja) await vistaCobrar();
       } catch (err) { toast(err.message, true); }
     };
   };
@@ -6248,6 +6283,34 @@ async function vistaOrdenesServicio(params) {
     app().innerHTML = `<p class="empty">Sin permiso.</p>`;
     return;
   }
+  const vista = params.get("vista") || "";
+  if (vista === "nueva") {
+    if (!puede("admin", "cobrador")) {
+      app().innerHTML = `<p class="empty">Sin permiso para crear órdenes.</p>`;
+      return;
+    }
+    if (!state.caja) state.caja = cajaInicial();
+    abrirModalOrdenServicio({ embebido: true });
+    return;
+  }
+  if (vista !== "historial") {
+    app().innerHTML = `
+      <h1>🔧 Órdenes de servicio</h1>
+      <p class="lead">Prueba hidráulica, cambio de gas y robinete.</p>
+      <div class="grid form envios-hub">
+        ${puede("admin", "cobrador") ? `
+        <a class="card envio-pick despacho" href="#/ordenes-servicio?vista=nueva">
+          <strong>Generar nueva orden de servicio</strong>
+          <p class="lead">Cargar el trabajo que deja el cliente</p>
+        </a>` : ""}
+        <a class="card envio-pick recepcion" href="#/ordenes-servicio?vista=historial">
+          <strong>Historial</strong>
+          <p class="lead">Órdenes abiertas, listas y entregadas</p>
+        </a>
+      </div>
+      <p class="lead" style="margin-top:12px"><a href="#/envios/planta">← Envíos planta</a> · <a href="#/envios/cliente">Envíos cliente</a> · <a href="#/cobrar">Cobrar</a></p>`;
+    return;
+  }
   const estado = params.get("estado") || "abiertas";
   const q = params.get("q") || "";
   const qs = new URLSearchParams();
@@ -6256,15 +6319,16 @@ async function vistaOrdenesServicio(params) {
   const data = await api("/api/caja/ordenes-servicio?" + qs.toString());
   const ordenes = data.ordenes || [];
   app().innerHTML = `
-    <h1>🔧 Órdenes de servicio</h1>
+    <h1>Historial de órdenes</h1>
     <p class="lead">Prueba hidráulica, cambio de gas y robinete. Informá al cliente ~2 días según el trabajo.</p>
     <div class="toolbar">
-      <a class="btn copper" href="#/cobrar" id="os-nueva-btn">＋ Nueva desde Cobrar</a>
-      <a class="btn ${estado === "abiertas" ? "" : "secondary"}" href="#/ordenes-servicio?estado=abiertas">Abiertas</a>
-      <a class="btn ${estado === "pendiente" ? "" : "secondary"}" href="#/ordenes-servicio?estado=pendiente">Pendientes</a>
-      <a class="btn ${estado === "listo" ? "" : "secondary"}" href="#/ordenes-servicio?estado=listo">Listas</a>
-      <a class="btn ${estado === "entregado" ? "" : "secondary"}" href="#/ordenes-servicio?estado=entregado">Entregadas</a>
-      <a class="btn ${!estado || estado === "todas" ? "" : "ghost"}" href="#/ordenes-servicio?estado=todas">Todas</a>
+      <a class="btn ghost" href="#/ordenes-servicio">← Volver</a>
+      ${puede("admin", "cobrador") ? `<a class="btn copper" href="#/ordenes-servicio?vista=nueva">＋ Nueva orden</a>` : ""}
+      <a class="btn ${estado === "abiertas" ? "" : "secondary"}" href="#/ordenes-servicio?vista=historial&amp;estado=abiertas">Abiertas</a>
+      <a class="btn ${estado === "pendiente" ? "" : "secondary"}" href="#/ordenes-servicio?vista=historial&amp;estado=pendiente">Pendientes</a>
+      <a class="btn ${estado === "listo" ? "" : "secondary"}" href="#/ordenes-servicio?vista=historial&amp;estado=listo">Listas</a>
+      <a class="btn ${estado === "entregado" ? "" : "secondary"}" href="#/ordenes-servicio?vista=historial&amp;estado=entregado">Entregadas</a>
+      <a class="btn ${!estado || estado === "todas" ? "" : "ghost"}" href="#/ordenes-servicio?vista=historial&amp;estado=todas">Todas</a>
     </div>
     <form id="f-os-q" class="toolbar" style="margin-top:8px">
       <div class="field" style="flex:1"><label>Buscar</label><input name="q" value="${esc(q)}" placeholder="Cliente, teléfono o nº de orden"></div>
@@ -6310,12 +6374,7 @@ async function vistaOrdenesServicio(params) {
   $("#f-os-q").onsubmit = (e) => {
     e.preventDefault();
     const qq = new FormData(e.target).get("q") || "";
-    location.hash = "#/ordenes-servicio?estado=" + encodeURIComponent(estado) + (qq ? "&q=" + encodeURIComponent(qq) : "");
-  };
-  $("#os-nueva-btn").onclick = (e) => {
-    e.preventDefault();
-    location.hash = "#/cobrar";
-    setTimeout(() => abrirModalOrdenServicio(), 200);
+    location.hash = "#/ordenes-servicio?vista=historial&estado=" + encodeURIComponent(estado) + (qq ? "&q=" + encodeURIComponent(qq) : "");
   };
   app().querySelectorAll("[data-os-estado]").forEach((sel) => {
     sel.onchange = async () => {
@@ -6588,22 +6647,23 @@ function pintarCobrar() {
       <div class="caja-cobro">
         <div class="caja-cobro-head">
           <h1 class="caja-title">Cobrar</h1>
+          ${!abierto ? `<button type="button" class="btn secondary btn-hist btn-hist-head" data-act="hist">Movimientos (${deHoy.length})</button>` : ""}
         </div>
         ${rolActual() === "admin" || esCelular() ? htmlBannerDeudas(c.alertas) : ""}
         ${(c.precios || []).some((p) => Number(p.precio) > 0) ? "" : `<div class="banner-fact">Faltan los precios. Pedile al administrador que los cargue en Facturación.</div>`}
         <div class="caja-modos" id="caja-root-modos">
           ${modos.map(([id, nom]) => `<button type="button" class="btn big-soft ${c.modo === id ? "active" : ""}" data-act="modo" data-modo="${id}">${nom}</button>`).join("")}
-          <button type="button" class="btn secondary btn-os" data-act="orden-servicio">Orden de servicio</button>
+          <button type="button" class="btn btn-os" data-act="orden-servicio">Orden de servicio</button>
         </div>
         <div class="card caja-venta" id="caja-root">
           ${htmlPanelCaja()}
         </div>
       </div>
-      <div class="card caja-historial ${abierto ? "" : "cerrado"}">
+      ${abierto ? `<div class="card caja-historial">
         <button type="button" class="btn secondary btn-hist" data-act="hist">
-          ${abierto ? "Ocultar" : "Ver"} movimientos de hoy (${deHoy.length})
+          Ocultar movimientos de hoy (${deHoy.length})
         </button>
-        ${abierto ? `<ul class="lista-dia">
+        <ul class="lista-dia">
           ${deHoy.map((v) => {
             const esUltima = Number(v.id) === Number(ultimaId);
             const esPend = v.estado_factura === "pendiente";
@@ -6634,8 +6694,8 @@ function pintarCobrar() {
               </div>
             </li>`;
           }).join("") || `<li class="empty">Hoy no hay cobros grabados.</li>`}
-        </ul>` : ""}
-      </div>
+        </ul>
+      </div>` : ""}
     </div>`;
   const root = app();
   root.onclick = onCajaClick;
@@ -7196,7 +7256,7 @@ function leerChequeForm(prefix) {
 }
 
 async function vistaFacturar(params) {
-  setNav("ventas");
+  setNav("facturar");
   const f = state.facturar || facturarInicial();
   const [ventasData, condData] = await Promise.all([
     f.precios?.length ? Promise.resolve({ precios: f.precios }) : api("/api/caja/ventas").catch(() => ({ precios: [] })),
@@ -8558,6 +8618,82 @@ function mesAnteriorRango() {
   };
 }
 
+async function vistaAdminCae(params) {
+  setNav("cae");
+  const desde = params.get("desde") || primerDiaMes();
+  const hasta = params.get("hasta") || hoyInput();
+  const qTxt = (params.get("q") || "").trim().toLowerCase();
+  const filtro = params.get("filtro") || "";
+  const [comps, cfg] = await Promise.all([
+    api("/api/caja/comprobantes?desde=" + desde + "&hasta=" + hasta).catch(() => ({ comprobantes: [] })),
+    api("/api/config").catch(() => ({ config: {} })),
+  ]);
+  const cfgMap = cfg.config || {};
+  const afipOk = !!(cfgMap.afip_cuit || cfgMap.afip_cert_ok);
+  let rows = comps.comprobantes || [];
+  if (qTxt) {
+    rows = rows.filter((c) =>
+      String(c.numero_txt || "").toLowerCase().includes(qTxt)
+      || String(c.cliente_nombre || "").toLowerCase().includes(qTxt)
+      || String(c.cae || "").toLowerCase().includes(qTxt)
+    );
+  }
+  if (filtro === "con") rows = rows.filter((c) => c.cae);
+  if (filtro === "sin") rows = rows.filter((c) => !c.cae && String(c.tipo || "").startsWith("factura_") && c.tipo !== "factura_x");
+  const nCon = (comps.comprobantes || []).filter((c) => c.cae).length;
+  const nSin = (comps.comprobantes || []).filter((c) => !c.cae && String(c.tipo || "").startsWith("factura_") && c.tipo !== "factura_x").length;
+  const hashCae = (extra) => {
+    const p = new URLSearchParams({ desde, hasta, ...extra });
+    if (qTxt && !extra.q) p.set("q", params.get("q") || "");
+    return "#/ventas/cae?" + p.toString();
+  };
+  app().innerHTML = `
+    <h1>Administración de CAE</h1>
+    <p class="lead">CAE de facturas electrónicas emitidas a ARCA / AFIP. El certificado se carga en <a href="#/config">Empresa</a>.</p>
+    ${afipOk ? `<div class="banner-ok">AFIP configurado${cfgMap.afip_ambiente === "prod" ? " · producción" : " · homologación"}.</div>` : `<div class="banner-fact">Todavía no hay certificado ARCA. Las facturas se graban, pero el CAE queda pendiente hasta configurar Empresa.</div>`}
+    <div class="grid stats">
+      <div class="card stat cargado"><div class="n">${nCon}</div><small>Con CAE</small></div>
+      <div class="card stat vacio"><div class="n">${nSin}</div><small>Fiscales sin CAE</small></div>
+    </div>
+    <form class="toolbar hist-filtros-compact" id="form-cae" style="margin-top:12px">
+      <div class="field"><label>Desde</label><input type="date" name="desde" value="${esc(desde)}"></div>
+      <div class="field"><label>Hasta</label><input type="date" name="hasta" value="${esc(hasta)}"></div>
+      <div class="field" style="flex:1"><label>Buscar</label><input name="q" value="${esc(params.get("q") || "")}" placeholder="Número, cliente o CAE"></div>
+      <input type="hidden" name="filtro" value="${esc(filtro)}">
+      <button class="btn" type="submit">Filtrar</button>
+      <a class="btn ${filtro === "con" ? "" : "secondary"}" href="${hashCae({ filtro: "con" })}">Con CAE</a>
+      <a class="btn ${filtro === "sin" ? "" : "secondary"}" href="${hashCae({ filtro: "sin" })}">Sin CAE</a>
+      <a class="btn ghost" href="#/ventas/cae">Todos</a>
+    </form>
+    <div class="card table-wrap">
+      <table>
+        <thead><tr><th>Fecha</th><th>Comprobante</th><th>Cliente</th><th>CAE</th><th>Vto. CAE</th><th>Total</th><th></th></tr></thead>
+        <tbody>
+          ${rows.map((c) => `
+            <tr>
+              <td class="mono">${esc(fmtFecha(c.fecha))}</td>
+              <td>${esc(c.tipo_label || c.tipo)} ${esc(c.numero_txt || "")}</td>
+              <td>${esc(c.cliente_nombre || "—")}</td>
+              <td class="mono">${c.cae ? esc(c.cae) : "<em>Pendiente</em>"}</td>
+              <td class="mono">${c.cae_vto ? esc(fmtFecha(c.cae_vto)) : "—"}</td>
+              <td class="mono">${money(c.total)}</td>
+              <td><a class="btn ghost" href="#/comprobante/${c.id}/imprimir">📄 Ver</a></td>
+            </tr>`).join("") || `<tr><td colspan="7" class="empty">No hay comprobantes en el período.</td></tr>`}
+        </tbody>
+      </table>
+    </div>`;
+  $("#form-cae").onsubmit = (e) => {
+    e.preventDefault();
+    const fd = Object.fromEntries(new FormData(e.target).entries());
+    const p = new URLSearchParams();
+    if (fd.desde) p.set("desde", fd.desde);
+    if (fd.hasta) p.set("hasta", fd.hasta);
+    if (fd.q) p.set("q", fd.q);
+    if (fd.filtro) p.set("filtro", fd.filtro);
+    location.hash = "#/ventas/cae?" + p.toString();
+  };
+}
+
 async function vistaFacturacion(params) {
   setNav("ventas");
   actualizarBadgeVentas();
@@ -8947,10 +9083,11 @@ function abrirEdicionVenta(v, desdeCobrar) {
 
 function tabsCompras(activo) {
   const items = [
-    ["compras", "🧾 Comprobantes", "#/compras"],
-    ["cuenta", "📉 Deudas proveedores", "#/compras/cuenta"],
-    ["historial", "📜 Historial", "#/compras/historial"],
-    ["stats", "📊 Estadísticas", "#/compras?panel=stats"],
+    ["compras", "🧾 Factura proveedor", "#/compras"],
+    ["ordenes", "📋 Órdenes de compra", "#/compras/ordenes"],
+    ["notas", "📄 NC / ND", "#/compras/notas"],
+    ["cuenta", "📉 Cuentas corrientes", "#/compras/cuenta"],
+    ["stats", "📊 Estadística y búsqueda", "#/compras/estadisticas"],
     ["proveedores", "🏭 Proveedores", "#/proveedores"],
   ];
   return `<div class="toolbar no-print">${items.map(([id, nom, href]) =>
@@ -9091,13 +9228,37 @@ function descargarArticuloPrint(selector, nombreArchivo) {
   toast("Descargado · abrilo e imprimí / Guardar como PDF");
 }
 
-async function vistaCompras(params) {
-  setNav("compras");
+function labelTipoCompra(t) {
+  return ({
+    factura: "Factura",
+    remito: "Remito",
+    ticket: "Ticket",
+    orden_compra: "Orden de compra",
+    nota_credito: "Nota de crédito",
+    nota_debito: "Nota de débito",
+  })[t] || t || "—";
+}
+
+function filtraComprasModo(lista, modo) {
+  return (lista || []).filter((c) => {
+    const t = String(c.tipo_comprobante || "factura");
+    if (modo === "ordenes") return t === "orden_compra";
+    if (modo === "notas") return t === "nota_credito" || t === "nota_debito";
+    if (modo === "stats") return true;
+    return t === "factura" || t === "remito" || t === "ticket" || !c.tipo_comprobante;
+  });
+}
+
+async function vistaCompras(params, modo) {
   if (rolActual() !== "admin") {
     location.hash = "#/inicio";
     return;
   }
   const panel = (params && params.get && params.get("panel")) || "";
+  modo = modo || (panel === "stats" ? "stats" : "factura");
+  const navKey = ({ factura: "compras-factura", ordenes: "compras-ordenes", notas: "compras-notas", stats: "compras-stats" })[modo] || "compras-factura";
+  setNav(navKey);
+  const qTxt = (params && params.get && params.get("q")) || "";
   const [resumen, lista, provs, cuentas] = await Promise.all([
     api("/api/compras/resumen"),
     api("/api/compras"),
@@ -9105,22 +9266,61 @@ async function vistaCompras(params) {
     api("/api/compras/cuentas"),
   ]);
   const stats = resumen || {};
-  const compras = lista.compras || [];
+  let compras = filtraComprasModo(lista.compras || [], modo);
+  if (qTxt) {
+    const qn = qTxt.toLowerCase();
+    compras = compras.filter((c) =>
+      String(c.numero || "").toLowerCase().includes(qn)
+      || String(c.proveedor_nombre || "").toLowerCase().includes(qn)
+      || String(c.tipo_comprobante || "").toLowerCase().includes(qn)
+      || String(c.observaciones || "").toLowerCase().includes(qn)
+    );
+  }
   const porProv = stats.por_proveedor || [];
   const conDeuda = (cuentas.cuentas || []).filter((c) => Number(c.deuda) > 0);
   const hoy = hoyInput();
-  const deudaVencida = compras.filter((c) => c.condicion_pago === "cuenta" && c.fecha_vencimiento && String(c.fecha_vencimiento) < hoy && Number(c.importe) > 0);
+  const meta = {
+    factura: {
+      titulo: "Factura proveedor",
+      tab: "compras",
+      lead: "Cargá las facturas de compra. Cuando AFIP / ARCA esté configurado en Empresa, se podrán informar desde acá.",
+      form: "➕ Cargar factura de compra",
+      tipos: [["factura", "Factura"], ["remito", "Remito"], ["ticket", "Ticket"]],
+      guardar: "💾 Guardar factura",
+      ok: "Factura de compra guardada",
+    },
+    ordenes: {
+      titulo: "Órdenes de compra",
+      tab: "ordenes",
+      lead: "Generá órdenes de compra. No suman a la deuda del proveedor hasta que cargues la factura. Desde acá también imputás pagos.",
+      form: "➕ Nueva orden de compra",
+      tipos: [["orden_compra", "Orden de compra"]],
+      guardar: "💾 Guardar orden",
+      ok: "Orden de compra guardada",
+    },
+    notas: {
+      titulo: "Notas de crédito y débito",
+      tab: "notas",
+      lead: "Notas de crédito (bajan la deuda) y débito (la suben). Quedan listas para informar a ARCA cuando la empresa esté configurada.",
+      form: "➕ Cargar nota",
+      tipos: [["nota_credito", "Nota de crédito"], ["nota_debito", "Nota de débito"]],
+      guardar: "💾 Guardar nota",
+      ok: "Nota guardada",
+    },
+    stats: {
+      titulo: "Estadística y búsqueda de comprobantes",
+      tab: "stats",
+      lead: "Totales de compras y búsqueda por proveedor, número o tipo.",
+    },
+  }[modo] || {};
+  const tipoOpts = (meta.tipos || []).map(([v, n]) => `<option value="${v}">${n}</option>`).join("");
   app().innerHTML = `
-    <h1>🛒 Compras</h1>
-    ${tabsCompras(panel === "stats" ? "stats" : "compras")}
-    <p class="lead">Proveedores, comprobantes de compra (contado o cuenta corriente), vencimientos y órdenes de pago.</p>
+    <h1>🛒 ${esc(meta.titulo || "Compras")}</h1>
+    ${tabsCompras(meta.tab || "compras")}
+    <p class="lead">${esc(meta.lead || "")}</p>
 
-    ${panel === "stats" ? `
+    ${modo === "stats" ? `
     <div class="card" style="margin-bottom:14px">
-      <div class="toolbar" style="justify-content:space-between">
-        <h3 style="margin:0">📊 Estadísticas de compras</h3>
-        <a class="btn ghost" href="#/compras">Cerrar</a>
-      </div>
       <div class="grid stats" style="margin-top:10px">
         <div class="card stat total"><div class="n">${money(stats.total_mes || 0)}</div><small>Compras del mes</small></div>
         <div class="card stat cargado"><div class="n">${stats.n_mes || 0}</div><small>Comprobantes del mes</small></div>
@@ -9131,26 +9331,32 @@ async function vistaCompras(params) {
         <table><thead><tr><th>Proveedor</th><th>Comp.</th><th>Importe</th></tr></thead><tbody>
           ${porProv.map((p) => `<tr><td>${esc(p.proveedor_nombre || "—")}</td><td class="mono">${p.n || 0}</td><td class="mono">${money(p.importe || 0)}</td></tr>`).join("")}
         </tbody></table>` : `<p class="empty">Sin datos.</p>`}
-    </div>` : `
-    <div class="toolbar">
-      <a class="btn copper" href="#/compras/cuenta">📉 Ver / cancelar deudas</a>
-      <a class="btn secondary" href="#/compras?panel=stats">📊 Estadísticas</a>
-      <a class="btn ghost" href="#/proveedores">🏭 Proveedores</a>
     </div>
-    ${conDeuda.length ? `<div class="card" style="margin:12px 0"><h3 style="margin-top:0">Deudas activas · ${money(cuentas.deuda_total || 0)}</h3>
+    <form class="toolbar" id="form-compra-q">
+      <div class="field" style="flex:1"><label>Buscar comprobante</label>
+        <input name="q" value="${esc(qTxt)}" placeholder="Proveedor, número o tipo" autocomplete="off">
+      </div>
+      <button class="btn" type="submit">Buscar</button>
+      <a class="btn ghost" href="#/compras/estadisticas">Limpiar</a>
+      <a class="btn ghost" href="#/compras/historial">Historial de pagos</a>
+    </form>` : ""}
+
+    ${modo === "ordenes" ? `
+    ${conDeuda.length ? `<div class="card" style="margin:12px 0"><h3 style="margin-top:0">Imputar pagos · deuda ${money(cuentas.deuda_total || 0)}</h3>
       <table><thead><tr><th>Proveedor</th><th>Compras</th><th>Pagos</th><th>Deuda</th><th></th></tr></thead><tbody>
         ${conDeuda.slice(0, 10).map((c) => `<tr>
           <td><strong>${esc(c.nombre)}</strong></td>
           <td class="mono">${money(c.compras || 0)}</td>
           <td class="mono">${money(c.pagos || 0)}</td>
           <td class="mono"><strong>${money(c.deuda || 0)}</strong></td>
-          <td><a class="btn secondary" href="#/compras/cuenta/${c.proveedor_id}">💰 Pagar / OP</a></td>
+          <td><a class="btn copper" href="#/compras/cuenta/${c.proveedor_id}">💰 Imputar pago</a></td>
         </tr>`).join("")}
-      </tbody></table></div>` : `<div class="banner-ok">Sin deudas con proveedores</div>`}
-    `}
+      </tbody></table></div>` : `<div class="banner-ok">No hay deudas para imputar</div>`}
+    ` : ""}
 
+    ${modo !== "stats" ? `
     <div class="card">
-      <h3 style="margin-top:0">➕ Cargar comprobante de compra</h3>
+      <h3 style="margin-top:0">${esc(meta.form)}</h3>
       <form id="form-compra" class="grid form">
         <div class="field"><label>Proveedor</label>
           <select name="proveedor_id" required>
@@ -9159,27 +9365,28 @@ async function vistaCompras(params) {
           </select>
         </div>
         <div class="field"><label>Tipo</label>
-          <select name="tipo_comprobante"><option value="factura">Factura</option><option value="remito">Remito</option><option value="ticket">Ticket</option></select>
+          <select name="tipo_comprobante">${tipoOpts}</select>
         </div>
         <div class="field"><label>Nº comprobante</label><input name="numero" required placeholder="0001-00001234" autocomplete="off"></div>
         <div class="field"><label>Fecha</label><input name="fecha" type="date" value="${hoyInput()}" required></div>
         <div class="field"><label>Importe</label><input name="importe" inputmode="decimal" placeholder="0,00" autocomplete="off"></div>
+        ${modo === "ordenes" ? "" : `
         <div class="field"><label>Condición</label>
           <select name="condicion_pago" id="compra-cond">
             <option value="cuenta">Cuenta corriente</option>
             <option value="contado">Contado</option>
           </select>
         </div>
-        <div class="field" id="wrap-compra-vto"><label>Vto. de pago</label><input name="fecha_vencimiento" type="date"></div>
+        <div class="field" id="wrap-compra-vto"><label>Vto. de pago</label><input name="fecha_vencimiento" type="date"></div>`}
         <div class="field full"><label>Archivo (foto o PDF, máx. 700 KB)</label><input id="compra-archivo" type="file" accept="image/*,application/pdf"></div>
         <div class="field full"><label>Nota</label><input name="observaciones" autocomplete="off"></div>
-        <div class="field full"><button class="btn copper" type="submit">💾 Guardar compra</button></div>
+        <div class="field full"><button class="btn copper" type="submit">${esc(meta.guardar)}</button></div>
       </form>
-    </div>
+    </div>` : ""}
     <div class="card table-wrap" style="margin-top:12px">
-      <h3>Comprobantes</h3>
+      <h3>${modo === "ordenes" ? "Órdenes" : modo === "notas" ? "Notas" : "Comprobantes"}</h3>
       <table>
-        <thead><tr><th>Fecha</th><th>Proveedor</th><th>Nº</th><th>Condición</th><th>Vence</th><th>Importe</th><th></th></tr></thead>
+        <thead><tr><th>Fecha</th><th>Proveedor</th><th>Tipo / Nº</th><th>Condición</th><th>Vence</th><th>Importe</th><th></th></tr></thead>
         <tbody>
           ${compras.length ? compras.map((c) => {
             const venc = c.condicion_pago === "cuenta" && c.fecha_vencimiento && String(c.fecha_vencimiento) < hoy;
@@ -9190,34 +9397,40 @@ async function vistaCompras(params) {
             return `<tr class="${venc ? "fila-deuda-vencida" : prox ? "fila-deuda-proxima" : ""}">
             <td class="mono">${fmtFecha(c.fecha)}</td>
             <td>${esc(c.proveedor_nombre || "—")}</td>
-            <td class="mono">${esc(c.tipo_comprobante || "")} ${esc(c.numero || "—")}</td>
+            <td class="mono">${esc(labelTipoCompra(c.tipo_comprobante))} ${esc(c.numero || "—")}</td>
             <td>${c.condicion_pago === "contado" ? "Contado" : "Cta. cte."}</td>
             <td class="mono">${c.fecha_vencimiento ? fmtFecha(c.fecha_vencimiento) : "—"}</td>
             <td class="mono">${c.importe != null && c.importe !== "" ? money(c.importe) : "—"}</td>
             <td>${c.tiene_archivo ? `<a href="/api/compras/${c.id}/archivo" target="_blank" rel="noopener">📎</a>` : ""}
               ${c.proveedor_id ? ` <a class="btn ghost" href="#/compras/cuenta/${c.proveedor_id}">💰</a>` : ""}</td>
           </tr>`;
-          }).join("") : `<tr><td colspan="7" class="empty">Todavía no hay compras cargadas.</td></tr>`}
+          }).join("") : `<tr><td colspan="7" class="empty">No hay comprobantes en esta sección.</td></tr>`}
         </tbody>
       </table>
     </div>`;
   const cond = $("#compra-cond");
-  const syncVto = () => { $("#wrap-compra-vto").hidden = cond.value === "contado"; };
+  const syncVto = () => { if ($("#wrap-compra-vto")) $("#wrap-compra-vto").hidden = cond.value === "contado"; };
   if (cond) { cond.onchange = syncVto; syncVto(); }
-  $("#form-compra").onsubmit = async (e) => {
+  $("#form-compra-q") && ($("#form-compra-q").onsubmit = (e) => {
+    e.preventDefault();
+    const q = new FormData(e.target).get("q") || "";
+    location.hash = "#/compras/estadisticas" + (q ? "?q=" + encodeURIComponent(String(q)) : "");
+  });
+  const form = $("#form-compra");
+  if (form) form.onsubmit = async (e) => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(e.target).entries());
     try {
       const archivo = await leerArchivoCompra($("#compra-archivo"));
       await api("/api/compras", { method: "POST", body: { ...fd, ...(archivo || {}) } });
-      toast("Compra guardada");
-      vistaCompras(params || new URLSearchParams());
+      toast(meta.ok || "Guardado");
+      vistaCompras(params || new URLSearchParams(), modo);
     } catch (err) { toast(err.message, true); }
   };
 }
 
 async function vistaCompraCuentas() {
-  setNav("compras");
+  setNav("compras-cuenta");
   const data = await api("/api/compras/cuentas");
   const cuentas = data.cuentas || [];
   app().innerHTML = `
@@ -9245,7 +9458,7 @@ async function vistaCompraCuentas() {
 }
 
 async function vistaCompraCuenta(pid) {
-  setNav("compras");
+  setNav("compras-cuenta");
   const [data, cheques] = await Promise.all([
     api("/api/compras/cuentas/" + pid),
     api("/api/caja/cheques?estado=en_cartera").catch(() => ({ cheques: [] })),
@@ -9337,7 +9550,7 @@ async function vistaCompraCuenta(pid) {
 }
 
 async function vistaCompraHistorial(params) {
-  setNav("compras");
+  setNav("compras-stats");
   const pid = params.get("proveedor_id") || "";
   const [data, provs] = await Promise.all([
     api("/api/compras/historial" + (pid ? "?proveedor_id=" + encodeURIComponent(pid) : "")),
@@ -9790,7 +10003,7 @@ async function vistaReciboCliente(id) {
 }
 
 async function vistaReciboPago(id) {
-  setNav("compras");
+  setNav("compras-cuenta");
   const data = await api("/api/compras/pagos/" + id);
   const pago = data.pago || {};
   const cfg = data.empresa || {};
@@ -10430,7 +10643,10 @@ async function route() {
       if (parts[1] === "cuenta") return vistaCompraCuentas();
       if (parts[1] === "historial") return vistaCompraHistorial(params);
       if (parts[1] === "recibo" && parts[2]) return vistaReciboPago(parts[2]);
-      return vistaCompras(params);
+      if (parts[1] === "ordenes") return vistaCompras(params, "ordenes");
+      if (parts[1] === "notas") return vistaCompras(params, "notas");
+      if (parts[1] === "estadisticas" || parts[1] === "factura") return vistaCompras(params, parts[1] === "factura" ? "factura" : "stats");
+      return vistaCompras(params, params.get("panel") === "stats" ? "stats" : "factura");
     }
     if (seccion === "cheques") {
       if (rolActual() !== "admin" && rolActual() !== "cobrador") return vistaInicio();
@@ -10438,6 +10654,14 @@ async function route() {
     }
     if (seccion === "facturacion" || seccion === "ventas") {
       if (rolActual() !== "admin" && rolActual() !== "cobrador") return vistaInicio();
+      if (parts[1] === "factura") return vistaFacturar(params);
+      if (parts[1] === "cae") return vistaAdminCae(params);
+      if (parts[1] === "cuentas") return vistaDeudas(params);
+      if (parts[1] === "estadisticas") {
+        const p = new URLSearchParams(params);
+        if (!p.get("panel")) p.set("panel", "stats");
+        return vistaFacturacion(p);
+      }
       return vistaFacturacion(params);
     }
     if (seccion === "caja" && parts[1] === "config") {

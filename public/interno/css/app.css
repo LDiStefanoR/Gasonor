@@ -100,6 +100,35 @@ a { color: inherit; }
   text-transform: uppercase;
   color: #9a917f;
 }
+button.nav-label {
+  background: none;
+  border: 0;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+}
+button.nav-label:hover { background: rgba(255,255,255,0.06); color: #ebe4d6; }
+.nav-group.acordeon button.nav-label::after {
+  content: "▸";
+  font-size: 0.85rem;
+  color: #c9c0b0;
+}
+.nav-group.acordeon.open button.nav-label::after { content: "▾"; }
+.nav-group.acordeon:not(.open) .nav-sub { display: none; }
+.nav-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 6px;
+}
 .sidebar-foot { margin-top: auto; color: #b7b09f; font-size: .82rem; flex-shrink: 0; }
 
 .main {
@@ -805,14 +834,33 @@ body.modo-cobrador .banner-deuda,
 body.modo-cobrador .banner-fact { padding: 6px 8px; font-size: 0.82rem; }
 html.monitor-viejo .btn-hist,
 body.modo-cobrador .btn-hist { min-height: 36px; }
+html.monitor-viejo .btn-hist-head,
+body.modo-cobrador .btn-hist-head { min-height: 32px; font-size: 0.8rem; padding: 4px 10px; }
+html.monitor-viejo .caja-accion-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 6;
+  background: var(--card, #fff);
+  margin: 8px -8px 0;
+  padding: 8px 8px 10px;
+  box-shadow: 0 -8px 18px rgba(18, 40, 33, 0.1);
+}
 @media (max-height: 900px) {
-  .caja-screen.hist-cerrado .caja-cobro { max-height: calc(100dvh - 88px); }
   .gas-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
   .gas-card { min-height: 46px; padding: 5px 8px; }
   .gas-card small { display: none; }
   .caja-modos .btn { min-height: 36px; }
   .caja-venta { padding: 8px; }
   .btn-grabar { min-height: 44px; }
+  .caja-accion-bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 6;
+    background: var(--card, #fff);
+    margin: 8px -8px 0;
+    padding: 8px 8px 10px;
+    box-shadow: 0 -8px 18px rgba(18, 40, 33, 0.1);
+  }
 }
 body.modo-despacho .quick { min-height: 130px; font-size: 1.35rem; }
 body.modo-despacho h1 { font-size: 1.75rem; }
@@ -1101,11 +1149,34 @@ body.es-celular .sidebar nav a[data-solo-pc="1"] { display: none !important; }
   gap: 10px;
   margin-bottom: 8px;
 }
+.btn-hist-head {
+  width: auto;
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 0.88rem;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
 .btn-caja-fact { min-height: 40px; padding: 8px 12px; font-weight: 700; white-space: nowrap; }
 .caja-modos, .cant-rapida, .gas-grid { display: grid; gap: 8px; }
 .caja-modos { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 8px; gap: 6px; }
 .caja-modos .btn { min-height: 44px; font-size: .95rem; padding: 8px 6px; }
-.caja-modos .btn-os { grid-column: 1 / -1; min-height: 40px; font-weight: 800; }
+.caja-modos .btn-os {
+  grid-column: 1 / -1;
+  min-height: 44px;
+  font-weight: 800;
+  background: #e86a12;
+  color: #fff;
+  border: 0;
+}
+.caja-modos .btn-os:hover { filter: brightness(1.06); }
+.os-cli-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+.os-cli-row input { flex: 1; min-width: 0; }
+.os-cli-row .btn { white-space: nowrap; min-height: 42px; }
 .field input[type="checkbox"],
 .field input[type="radio"],
 .check-inline input[type="checkbox"],
@@ -1393,7 +1464,7 @@ body.es-celular .sidebar nav a[data-solo-pc="1"] { display: none !important; }
   font-size: .9rem;
   margin-bottom: 4px;
 }
-.caja-medios-inline { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.caja-medios-inline { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; position: relative; z-index: 1; }
 .caja-medios-inline .btn { min-height: 42px; font-size: .95rem; padding: 8px 6px; }
 .btn-reset-total { min-height: 34px; padding: 4px 8px; font-size: .85rem; width: auto; }
 .facturar-mini-wrap {
