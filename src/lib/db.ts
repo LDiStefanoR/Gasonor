@@ -1,34 +1,15 @@
-import { mkdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
 import { createClient, type Client, type InValue } from "@libsql/client";
 
 let client: Client | null = null;
 
-function env(name: string) {
-  return String(import.meta.env[name] || process.env[name] || "").trim();
-}
-
-/** SQLite en disco por defecto. Turso solo si se configura explícitamente. */
-export function dbUrl() {
-  return env("DATABASE_URL") || "file:data/gasonor.db";
-}
-
-function isFileUrl(url: string) {
-  return url.startsWith("file:") || url.startsWith("/") || /^[A-Za-z]:[\\/]/.test(url);
-}
-
 export function getClient(): Client {
   if (client) return client;
-  const url = dbUrl();
-  if (isFileUrl(url)) {
-    const file = url.startsWith("file:") ? url.slice("file:".length) : url;
-    const abs = resolve(file);
-    mkdirSync(dirname(abs), { recursive: true });
-    client = createClient({ url: "file:" + abs.replace(/\\/g, "/") });
-    return client;
+  const url = import.meta.env.TURSO_DATABASE_URL || process.env.TURSO_DATABASE_URL;
+  const authToken = import.meta.env.TURSO_AUTH_TOKEN || process.env.TURSO_AUTH_TOKEN;
+  if (!url || !authToken) {
+    throw new Error("Faltan TURSO_DATABASE_URL o TURSO_AUTH_TOKEN.");
   }
-  const authToken = env("TURSO_AUTH_TOKEN") || env("LIBSQL_AUTH_TOKEN");
-  client = authToken ? createClient({ url, authToken }) : createClient({ url });
+  client = createClient({ url, authToken });
   return client;
 }
 

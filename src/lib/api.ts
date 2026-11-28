@@ -288,7 +288,7 @@ export async function handleApi(ctx: APIContext) {
     const msg = e instanceof Error ? e.message : String(e);
     console.error("[api]", ctx.request.method, ctx.url.pathname, msg);
     if (/DATABASE_URL|TURSO_|Faltan TURSO|SQLITE/i.test(msg)) {
-      return err("Base de datos no configurada en el servidor. Revisá DATABASE_URL (SQLite en data/gasonor.db).", 503);
+      return err("Base de datos no configurada en el servidor. Revisá TURSO_DATABASE_URL y TURSO_AUTH_TOKEN.", 503);
     }
     return err("Error interno del servidor.", 500);
   }
