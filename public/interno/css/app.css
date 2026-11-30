@@ -683,6 +683,43 @@ tr.fila-editando .cell-view { vertical-align: middle; }
 .envios-hub .envio-pick.despacho { border-left: 4px solid #2f6b4f; }
 .envios-hub .envio-pick.recepcion { border-left: 4px solid #a33b2d; }
 .envios-hub .envio-pick strong { font-size: 1.25rem; display: block; margin-bottom: 6px; }
+#carga-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(12, 28, 24, 0.72);
+  backdrop-filter: blur(6px);
+}
+#carga-overlay[hidden] { display: none !important; }
+.carga-box {
+  width: min(420px, 100%);
+  background: #fff;
+  border-radius: 16px;
+  padding: 22px 22px 20px;
+  text-align: center;
+  box-shadow: 0 16px 40px rgba(0,0,0,.28);
+}
+.carga-box img { width: 180px; max-width: 70%; margin: 0 auto 10px; display: block; }
+.carga-box h2 { margin: 0 0 6px; font-size: 1.2rem; }
+#carga-paso { margin: 0 0 14px; color: var(--muted); min-height: 1.4em; }
+.carga-track {
+  height: 10px;
+  background: #e7efe9;
+  border-radius: 99px;
+  overflow: hidden;
+}
+#carga-bar {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: linear-gradient(90deg, #1a3a32, #c45c26);
+  border-radius: 99px;
+  transition: width .25s ease;
+}
+#carga-pct { display: block; margin-top: 10px; font-family: "IBM Plex Mono", monospace; font-size: 1.05rem; }
 .login-screen {
   position: fixed; inset: 0; background: #122821; z-index: 50;
   display: grid; place-items: center; padding: 20px;

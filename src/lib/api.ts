@@ -295,11 +295,14 @@ export async function handleApi(ctx: APIContext) {
 }
 
 async function handleApiInner(ctx: APIContext) {
-  await ensureSchema();
-  await ensureCaja();
   const method = ctx.request.method.toUpperCase();
   const path = ctx.url.pathname.replace(/\/$/, "") || "/";
   const q = ctx.url.searchParams;
+  const keyEarly = `${method} ${path}`;
+  await ensureSchema();
+  if (keyEarly !== "GET /api/sesion" && keyEarly !== "POST /api/login" && keyEarly !== "POST /api/logout") {
+    await ensureCaja();
+  }
   const u = await usuarioSesion(ctx);
 
   const publicos = new Set(["POST /api/login", "GET /api/sesion"]);

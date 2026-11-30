@@ -1,4 +1,4 @@
-import { count, run } from "./db";
+import { count, one, run } from "./db";
 import { hashPassword } from "./auth";
 
 const DDL = `
@@ -137,6 +137,7 @@ CREATE INDEX IF NOT EXISTS idx_art_codprov ON articulos(codigo_proveedor);
 CREATE INDEX IF NOT EXISTS idx_mov_fecha ON movimientos(fecha);
 `;
 
+const SCHEMA_VER = "13";
 let ready = false;
 
 function ahora() {
@@ -147,6 +148,15 @@ function ahora() {
 
 export async function ensureSchema() {
   if (ready) return;
+  try {
+    const row = await one("SELECT valor FROM config WHERE clave=?", ["schema_ver"]);
+    if (String(row?.valor || "") === SCHEMA_VER) {
+      ready = true;
+      return;
+    }
+  } catch {
+    /* primera vez: aún no hay config */
+  }
   for (const stmt of DDL.split(";").map((s) => s.trim()).filter(Boolean)) {
     await run(stmt);
   }
@@ -303,5 +313,9 @@ export async function ensureSchema() {
       ["PLANTA PRINCIPAL", "", "", ahora()],
     );
   }
+  await run(
+    "INSERT INTO config (clave, valor) VALUES ('schema_ver', ?) ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor",
+    [SCHEMA_VER],
+  );
   ready = true;
 }

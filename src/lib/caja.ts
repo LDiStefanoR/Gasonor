@@ -50,10 +50,20 @@ function err(mensaje: string, codigo = 400) {
   return json({ ok: false, error: mensaje }, codigo);
 }
 
+const CAJA_SCHEMA_VER = "8";
 let cajaReady = false;
 
 export async function ensureCaja() {
   if (cajaReady) return;
+  try {
+    const row = await one("SELECT valor FROM config WHERE clave=?", ["caja_schema_ver"]);
+    if (String(row?.valor || "") === CAJA_SCHEMA_VER) {
+      cajaReady = true;
+      return;
+    }
+  } catch {
+    /* schema todavía no corrió */
+  }
   await run(`CREATE TABLE IF NOT EXISTS precios_caja (
     clave TEXT PRIMARY KEY,
     nombre TEXT NOT NULL,
@@ -292,6 +302,10 @@ export async function ensureCaja() {
   ] as const) {
     await run("INSERT OR IGNORE INTO config (clave, valor) VALUES (?, ?)", [k, v]);
   }
+  await run(
+    "INSERT INTO config (clave, valor) VALUES ('caja_schema_ver', ?) ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor",
+    [CAJA_SCHEMA_VER],
+  );
   cajaReady = true;
 }
 

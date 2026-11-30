@@ -84,16 +84,108 @@ function toast(msg, error = false) {
   toast._t = setTimeout(() => { el.hidden = true; }, 3200);
 }
 
+const cargaUi = {
+  vis: false,
+  lock: false,
+  inflight: 0,
+  pct: 0,
+  titulo: "Cargando",
+  texto: "Preparando…",
+  timer: 0,
+};
+
+function etiquetaCargaRuta(seccion) {
+  return ({
+    inicio: "Abriendo el inicio",
+    cobrar: "Abriendo la caja",
+    facturar: "Abriendo facturación",
+    ventas: "Abriendo ventas",
+    deudas: "Abriendo cuentas corrientes",
+    cheques: "Abriendo cheques",
+    catalogo: "Abriendo el catálogo",
+    clientes: "Abriendo clientes",
+    proveedores: "Abriendo proveedores",
+    compras: "Abriendo compras",
+    caja: "Abriendo configuración de caja",
+    comprobante: "Armando el comprobante",
+    venta: "Armando el comprobante",
+    "recibo-cliente": "Armando el recibo",
+  })[seccion] || "Cargando la pantalla";
+}
+
+function pintarCarga() {
+  const el = $("#carga-overlay");
+  if (!el) return;
+  el.hidden = !cargaUi.vis;
+  if (!cargaUi.vis) return;
+  const tit = $("#carga-titulo");
+  const paso = $("#carga-paso");
+  const pct = $("#carga-pct");
+  const bar = $("#carga-bar");
+  if (tit) tit.textContent = cargaUi.titulo;
+  if (paso) paso.textContent = cargaUi.texto;
+  if (pct) pct.textContent = cargaUi.pct + " %";
+  if (bar) bar.style.width = cargaUi.pct + "%";
+}
+
+function mostrarCarga(titulo, texto, pct) {
+  cargaUi.vis = true;
+  if (titulo) cargaUi.titulo = titulo;
+  if (texto) cargaUi.texto = texto;
+  if (pct != null) cargaUi.pct = Math.max(0, Math.min(99, Math.round(pct)));
+  pintarCarga();
+}
+
+function pasoCarga(texto, pct) {
+  if (!cargaUi.vis) mostrarCarga(cargaUi.titulo, texto, pct);
+  else {
+    if (texto) cargaUi.texto = texto;
+    if (pct != null) cargaUi.pct = Math.max(cargaUi.pct, Math.min(99, Math.round(pct)));
+    pintarCarga();
+  }
+}
+
+function ocultarCarga() {
+  cargaUi.pct = 100;
+  pintarCarga();
+  clearTimeout(cargaUi.timer);
+  cargaUi.timer = setTimeout(() => {
+    cargaUi.vis = false;
+    cargaUi.pct = 0;
+    cargaUi.texto = "Preparando…";
+    pintarCarga();
+  }, 160);
+}
+
 async function api(path, opts = {}) {
+  const silent = !!opts.silent;
+  const label = opts.label || "";
+  const rest = { ...opts };
+  delete rest.silent;
+  delete rest.label;
+  if (!silent) {
+    cargaUi.inflight++;
+    if (label) pasoCarga(label, Math.min(88, cargaUi.pct + 10));
+    if (!cargaUi.vis) {
+      clearTimeout(cargaUi.timer);
+      cargaUi.timer = setTimeout(() => {
+        if (cargaUi.inflight > 0) mostrarCarga(cargaUi.titulo || "Cargando", label || "Consultando el servidor…", Math.max(cargaUi.pct, 15));
+      }, 180);
+    }
+  }
   let res;
   try {
     res = await fetch(path, {
       headers: { "Content-Type": "application/json" },
       credentials: "same-origin",
-      ...opts,
-      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      ...rest,
+      body: rest.body ? JSON.stringify(rest.body) : undefined,
     });
   } catch (e) {
+    if (!silent) {
+      cargaUi.inflight = Math.max(0, cargaUi.inflight - 1);
+      if (!cargaUi.inflight && !cargaUi.lock) ocultarCarga();
+    }
     const m = String(e && e.message || "");
     throw new Error(
       m === "Failed to fetch" || m === "fetch failed"
@@ -102,6 +194,11 @@ async function api(path, opts = {}) {
     );
   }
   const data = await res.json().catch(() => ({ ok: false, error: "Respuesta inválida" }));
+  if (!silent) {
+    cargaUi.inflight = Math.max(0, cargaUi.inflight - 1);
+    if (cargaUi.vis) pasoCarga(cargaUi.texto, Math.min(92, cargaUi.pct + 12));
+    if (!cargaUi.inflight && !cargaUi.lock) ocultarCarga();
+  }
   if (res.status === 401) {
     state.usuario = null;
     mostrarLogin(true);
@@ -187,13 +284,14 @@ function pedirUbicacion(manual) {
   navigator.geolocation.getCurrentPosition(async (pos) => {
     try {
       await api("/api/reparto/tracking", {
-        method: "POST",
-        body: {
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          precision: Math.round(pos.coords.accuracy || 0),
-        },
-      });
+          method: "POST",
+          silent: true,
+          body: {
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            precision: Math.round(pos.coords.accuracy || 0),
+          },
+        });
       const d = new Date();
       const p = (n) => String(n).padStart(2, "0");
       ponerEstadoGps("Ubicación guardada a las " + p(d.getHours()) + ":" + p(d.getMinutes()), false);
@@ -207,7 +305,7 @@ function pedirUbicacion(manual) {
 function seguirRepartidor() {
   if (rolActual() !== "reparto" || state._usoEnviado) return;
   state._usoEnviado = true;
-  api("/api/reparto/tracking", { method: "POST", body: { uso: 1 } }).catch(() => {});
+  api("/api/reparto/tracking", { method: "POST", body: { uso: 1 }, silent: true }).catch(() => {});
   pedirUbicacion(false);
 }
 
@@ -457,28 +555,10 @@ function selectedIds(root = document) {
 }
 
 async function cargarCatalogos() {
-  const rol = rolActual();
-  // Roles de celular: no bajar todo el padrón (traba el teléfono).
-  if (rol === "reparto" || rol === "despacho") {
-    const cfg = await api("/api/config");
-    state.config = cfg.config;
-    state.articulos = state.articulos || [];
-    state.clientes = state.clientes || [];
-  $("#brand-name").textContent = state.config.empresa || "Gasonor SRL";
-  const verCel = $("#brand-ver");
-  if (verCel && state.config.app_version_label) verCel.textContent = state.config.app_version_label;
-  aplicarPermisos();
-  actualizarBadgeVentas();
-  return;
-  }
-  const [arts, clis, cfg] = await Promise.all([
-    api("/api/articulos?tipo=tubo"),
-    api("/api/clientes"),
-    api("/api/config"),
-  ]);
-  state.articulos = arts.articulos;
-  state.clientes = clis.clientes;
-  state.config = cfg.config;
+  const cfg = await api("/api/config", { silent: true, label: "Leyendo configuración" }).catch(() => ({ config: state.config || {} }));
+  state.config = cfg.config || state.config || {};
+  state.articulos = state.articulos || [];
+  state.clientes = state.clientes || [];
   $("#brand-name").textContent = state.config.empresa || "Gasonor SRL";
   const ver = $("#brand-ver");
   if (ver && state.config.app_version_label) ver.textContent = state.config.app_version_label;
@@ -7108,36 +7188,48 @@ async function grabarCaja() {
     body.cliente_id = c.cliente.id;
   }
   try {
-    const r = await api("/api/caja/ventas", { method: "POST", body });
+    mostrarCarga("Registrando cobro", enBlanco ? "Emitiendo comprobante…" : "Grabando la venta…", 25);
+    const r = await api("/api/caja/ventas", { method: "POST", body, label: "Guardando en caja…" });
     if (navigator.vibrate) navigator.vibrate([30, 40, 30]);
+    const nro = r.comprobante?.numero_txt || "";
     if (r.afip_error) toast("Cobro grabado. AFIP no emitió: " + r.afip_error, true);
-    else if (r.comprobante && r.comprobante.cae) toast("Factura " + r.comprobante.numero_txt + " · CAE " + r.comprobante.cae);
-    else if (r.comprobante) toast((r.comprobante.tipo === "remito_interno" ? "Remito " : "Factura X ") + (r.comprobante.numero_txt || ""));
+    else if (r.comprobante && r.comprobante.cae) toast("Factura " + nro + " · CAE " + r.comprobante.cae);
+    else if (r.comprobante) toast((r.comprobante.tipo === "remito_interno" ? "Remito " : "Factura X ") + nro);
     else toast(c.modo === "salida" ? "Salida grabada" : "Venta grabada");
     const modo = c.modo;
     const medio = c.medioPago;
-    const ultimaId = r.venta?.id || null;
-    const cidPrint = r.comprobante?.id;
+    const ventasPrev = c.ventas || [];
+    const preciosPrev = c.precios || [];
     state.caja = cajaInicial();
     state.caja.modo = modo;
     state.caja.medioPago = medio || "efectivo";
-    state.caja.ultimaId = ultimaId;
-    if (cidPrint) {
-      location.hash = "#/comprobante/" + cidPrint + "/imprimir";
-      return;
+    state.caja.ultimaId = r.venta?.id || null;
+    state.caja.precios = preciosPrev;
+    state.caja.ventas = r.venta ? [r.venta, ...ventasPrev] : ventasPrev;
+    state.caja.resumen = c.resumen || {};
+    state.caja.recientes = c.recientes || [];
+    state.caja.alertas = c.alertas || [];
+    state.caja.histAbierto = true;
+    pintarCobrar();
+    if (r.comprobante?.id) {
+      const bar = document.querySelector(".caja-accion-bar") || app();
+      const a = document.createElement("a");
+      a.className = "btn secondary";
+      a.href = "#/comprobante/" + r.comprobante.id + "/imprimir";
+      a.textContent = "Ver / imprimir " + (nro || "comprobante");
+      a.style.marginTop = "8px";
+      bar?.appendChild(a);
     }
-    await vistaCobrar();
   } catch (err) { toast(err.message, true); }
 }
 
 async function vistaCobrar() {
   setNav("cobrar");
   const prev = state.caja || cajaInicial();
-  const desdeMes = primerDiaMes();
   const hastaHoy = hoyInput();
   const [data, alertas] = await Promise.all([
-    api("/api/caja/ventas?desde=" + desdeMes + "&hasta=" + hastaHoy),
-    api("/api/caja/alertas").catch(() => ({ alertas: [] })),
+    api("/api/caja/ventas?desde=" + hastaHoy + "&hasta=" + hastaHoy, { label: "Cargando cobros de hoy…" }),
+    api("/api/caja/alertas", { silent: true }).catch(() => ({ alertas: [] })),
   ]);
   state.caja = {
     ...cajaInicial(),
@@ -11139,6 +11231,10 @@ async function vistaProspeccionFicha(params) {
 }
 
 async function route() {
+  const { path: pathHash } = parseHash();
+  const seccionHash = (pathHash.split("/").filter(Boolean)[0] || "inicio");
+  cargaUi.lock = true;
+  mostrarCarga(etiquetaCargaRuta(seccionHash), "Preparando la pantalla…", 8);
   try {
     if (window.GasonorScan) {
       const corte = GasonorScan.stop();
@@ -11149,6 +11245,8 @@ async function route() {
     }
     if (!state.usuario) {
       mostrarLogin(true);
+      cargaUi.lock = false;
+      ocultarCarga();
       return;
     }
     mostrarLogin(false);
@@ -11335,6 +11433,9 @@ async function route() {
     return vistaInicio();
   } catch (err) {
     app().innerHTML = `<div class="card"><h2>No se pudo cargar</h2><p>${esc(err.message)}</p></div>`;
+  } finally {
+    cargaUi.lock = false;
+    if (!cargaUi.inflight) ocultarCarga();
   }
 }
 
@@ -11373,7 +11474,10 @@ $("#btn-salir")?.addEventListener("click", async () => {
 $("#form-login")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const fd = Object.fromEntries(new FormData(e.target).entries());
+  cargaUi.lock = true;
+  mostrarCarga("Iniciando sesión", "Validando usuario y clave…", 12);
   try {
+    pasoCarga("Validando usuario y clave…", 20);
     const r = await fetch("/api/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -11384,16 +11488,22 @@ $("#form-login")?.addEventListener("submit", async (e) => {
     if (!r.ok || !data.ok) throw new Error(data.error || "No se pudo entrar");
     state.usuario = data.usuario;
     mostrarLogin(false);
+    pasoCarga("Abriendo el interno…", 55);
+    aplicarPermisos();
+    cargarCatalogos().catch(() => {});
     if (rolActual() === "cobrador") {
-      aplicarPermisos();
       const okCaja = ["#/cobrar", "#/facturar", "#/deudas", "#/cheques", "#/facturacion", "#/ventas"].some((p) => (location.hash || "").startsWith(p));
       if (!okCaja) location.hash = "#/cobrar";
-      else route();
+      else await route();
       return;
     }
-    await cargarCatalogos().catch(() => {});
-    route();
-  } catch (err) { toast(err.message, true); }
+    pasoCarga("Cargando el inicio…", 70);
+    await route();
+  } catch (err) {
+    cargaUi.lock = false;
+    ocultarCarga();
+    toast(err.message, true);
+  }
 });
 
 window.quitarDeLista = quitarDeLista;
@@ -11402,6 +11512,8 @@ tickReloj();
 setInterval(tickReloj, 15000);
 
 (async function arranque() {
+  mostrarCarga("Iniciando Gasonor", "Comprobando la sesión…", 8);
+  cargaUi.lock = true;
   try {
     const s = await fetch("/api/sesion", { credentials: "same-origin" }).then((r) => r.json());
     state.usuario = s.usuario || null;
@@ -11409,16 +11521,25 @@ setInterval(tickReloj, 15000);
     state.usuario = null;
   }
   if (!state.usuario) {
+    cargaUi.lock = false;
+    ocultarCarga();
     mostrarLogin(true);
     return;
   }
   mostrarLogin(false);
+  pasoCarga("Abriendo el interno…", 40);
+  aplicarPermisos();
+  cargarCatalogos().catch(() => {});
   if (rolActual() === "cobrador") {
-    aplicarPermisos();
     const okCaja = ["#/cobrar", "#/facturar", "#/deudas", "#/cheques", "#/facturacion", "#/ventas"].some((p) => (location.hash || "").startsWith(p));
     if (!okCaja) location.hash = "#/cobrar";
-    else route();
+    else await route();
     return;
   }
-  await cargarCatalogos().then(route).catch((err) => toast(err.message, true));
+  pasoCarga("Cargando el inicio…", 65);
+  try {
+    await route();
+  } catch (err) {
+    toast(err.message, true);
+  }
 })();
