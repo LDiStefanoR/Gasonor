@@ -158,11 +158,13 @@ function ocultarCarga() {
 }
 
 async function api(path, opts = {}) {
-  const silent = !!opts.silent;
+  const method = String(opts.method || "GET").toUpperCase();
+  const silent = opts.silent != null ? !!opts.silent : (method === "GET" && !opts.overlay);
   const label = opts.label || "";
   const rest = { ...opts };
   delete rest.silent;
   delete rest.label;
+  delete rest.overlay;
   if (!silent) {
     cargaUi.inflight++;
     if (label) pasoCarga(label, Math.min(88, cargaUi.pct + 10));
@@ -2066,13 +2068,14 @@ async function vistaClienteFicha(id, params) {
         <h1>${esc(c.nombre)}</h1>
         <p class="lead">
           ${c.codigo ? "Código <b>" + esc(c.codigo) + "</b> · " : ""}
-          ${esc(c.direccion || "Sin dirección")}
+          ${esc(c.direccion_facturacion || c.direccion || "Sin dirección")}
           ${c.localidad ? " · " + esc(c.localidad) : ""}
           ${c.cuit ? " · CUIT " + esc(c.cuit) : ""}
           ${c.telefono ? " · " + esc(c.telefono) : ""}
           ${c.factura_tipo ? " · " + esc(etiquetaFacturaTipo(c.factura_tipo)) : ""}
           ${c.activo ? "" : " · <em>Inactivo</em>"}
         </p>
+        <p class="cli-alta">${c.creado_en ? "Alta " + esc(fmtFecha(c.creado_en, false)) : "Alta sin fecha"}${c.creado_por_nombre || c.creado_por_usuario ? " · " + esc(c.creado_por_nombre || c.creado_por_usuario) : " · usuario no registrado"}${c.notas ? " · " + esc(c.notas) : ""}</p>
       </div>
       <div class="toolbar">
         <button type="button" class="btn ${segOn ? "copper" : "secondary"}" id="btn-seg-head" title="Clientes en seguimiento">
@@ -2272,27 +2275,7 @@ async function vistaClienteFicha(id, params) {
       <div class="card">
         <h3 style="margin-top:0">Datos del cliente</h3>
         <form id="form-cli-edit" class="grid form">
-          <div class="field full"><label>Nombre</label><input name="nombre" value="${esc(c.nombre)}" required></div>
-          <div class="field"><label>Código</label><input name="codigo" value="${esc(c.codigo || "")}"></div>
-          ${htmlCampoCuit(c.cuit || "")}
-          <div class="field full"><label>Dirección</label><input name="direccion" value="${esc(c.direccion || "")}" required></div>
-          <div class="field"><label>Localidad</label><input name="localidad" value="${esc(c.localidad || "")}"></div>
-          <div class="field"><label>Provincia</label><input name="provincia" value="${esc(c.provincia || "")}"></div>
-          <div class="field"><label>Teléfono</label><input name="telefono" value="${esc(c.telefono || "")}"></div>
-          <div class="field"><label>Activo</label>
-            <select name="activo"><option value="1" ${c.activo ? "selected" : ""}>Sí</option><option value="0" ${c.activo ? "" : "selected"}>No</option></select>
-          </div>
-          <div class="field full"><label>Condición de pago</label>
-            <select name="condicion_pago_id">
-              <option value="">Sin condición</option>
-              ${conds.map((x) => `<option value="${x.id}" ${String(c.condicion_pago_id || "") === String(x.id) ? "selected" : ""}>${esc(x.nombre)}</option>`).join("")}
-            </select>
-            <small class="lead">En Facturar define si es cuenta corriente o contado, y si hay recargo/descuento.</small>
-          </div>
-          <div class="field full"><label>Tipo de factura</label>
-            ${htmlSelectFacturaTipo(c.factura_tipo || "")}
-            <small class="lead">RI / Exento / A / B / C / X. Facturar y Cobrar en blanco lo toman solos.</small>
-          </div>
+          ${htmlCamposCliente(c, conds, { activo: true })}
           <div class="field full"><button class="btn" type="submit">Guardar cambios</button></div>
         </form>
       </div>`;
@@ -2307,7 +2290,7 @@ async function vistaClienteFicha(id, params) {
         route();
       } catch (err) { toast(err.message, true); }
     };
-    vincularPadronCuit($("#form-cli-edit"));
+    vincularFichaCliente($("#form-cli-edit"));
   }
 }
 
@@ -2458,20 +2441,10 @@ async function vistaClientes(params) {
     abrirModal(`
       <h2>Nuevo cliente</h2>
       <form id="form-cli-nuevo" class="grid form">
-        ${htmlCampoCuit()}
-        <div class="field full"><label>Nombre</label><input name="nombre" required autocomplete="organization"></div>
-        <div class="field"><label>Código</label><input name="codigo" placeholder="Vacío = el siguiente"></div>
-        <div class="field full"><label>Dirección</label><input name="direccion" required autocomplete="street-address"></div>
-        <div class="field"><label>Localidad</label><input name="localidad" autocomplete="address-level2"></div>
-        <div class="field"><label>Provincia</label><input name="provincia" autocomplete="address-level1"></div>
-        <div class="field full"><label>Tipo de factura / IVA</label>${htmlSelectFacturaTipo("")}</div>
-        <div class="field full"><label>Condición de pago</label>
-          ${htmlSelectCondicionPago(conds, "")}
-          <small class="lead">Queda precargada cuando facturás a este cliente.</small>
-        </div>
+        ${htmlCamposCliente({}, conds)}
         <div class="field full"><button class="btn copper" type="submit">Crear cliente</button></div>
       </form>`);
-    vincularPadronCuit($("#form-cli-nuevo"));
+    vincularFichaCliente($("#form-cli-nuevo"));
     $("#form-cli-nuevo").onsubmit = async (e) => {
       e.preventDefault();
       try {
@@ -5852,6 +5825,67 @@ function htmlCampoCuit(valor = "", extra = "") {
     </div>`;
 }
 
+function htmlCamposCliente(c = {}, conds = [], opts = {}) {
+  const notas = c.notas || "";
+  const dirF = c.direccion_facturacion || c.direccion || "";
+  const dirR = c.direccion_reparto || "";
+  return `
+    ${htmlCampoCuit(c.cuit || "")}
+    <div class="field full"><label>Nombre</label><input name="nombre" value="${esc(c.nombre || "")}" required autocomplete="organization"></div>
+    <div class="field"><label>Código</label><input name="codigo" value="${esc(c.codigo || "")}" placeholder="Vacío = el siguiente"></div>
+    <div class="field"><label>Teléfono</label><input name="telefono" value="${esc(c.telefono || "")}"></div>
+    <div class="field full"><label>Dirección de facturación</label>
+      <input name="direccion_facturacion" value="${esc(dirF)}" required autocomplete="street-address">
+      <small class="lead">Domicilio fiscal de ARCA. Es el que sale en la factura.</small>
+    </div>
+    <div class="field full"><label>Dirección de reparto</label>
+      <input name="direccion_reparto" value="${esc(dirR)}" placeholder="Vacío = la misma que facturación" autocomplete="off">
+      <small class="lead">Solo si el envío no coincide con el domicilio fiscal.</small>
+    </div>
+    <div class="field"><label>Localidad</label><input name="localidad" value="${esc(c.localidad || "")}" autocomplete="address-level2"></div>
+    <div class="field"><label>Provincia</label><input name="provincia" value="${esc(c.provincia || "")}" autocomplete="address-level1"></div>
+    <div class="field full">
+      <div class="cli-nota-head">
+        <button type="button" class="btn ghost btn-nota" data-cli-nota title="Nota del cliente">📝</button>
+        <span>Nota interna</span>
+      </div>
+      <textarea name="notas" rows="3" ${notas ? "" : "hidden"} placeholder="Comentario de este cliente…">${esc(notas)}</textarea>
+    </div>
+    <div class="field full"><label>Tipo de factura / IVA</label>
+      ${htmlSelectFacturaTipo(c.factura_tipo || "")}
+      <small class="lead">RI / Exento / A / B / C / X. Facturar y Cobrar en blanco lo toman solos.</small>
+    </div>
+    <div class="field full"><label>Condición de pago</label>
+      ${htmlSelectCondicionPago(conds, c.condicion_pago_id || "")}
+      <small class="lead">Queda precargada cuando facturás a este cliente.</small>
+    </div>
+    ${opts.activo ? `<div class="field"><label>Activo</label>
+      <select name="activo"><option value="1" ${c.activo ? "selected" : ""}>Sí</option><option value="0" ${c.activo ? "" : "selected"}>No</option></select>
+    </div>` : ""}`;
+}
+
+function vincularNotaCliente(form) {
+  if (!form) return;
+  const btn = form.querySelector("[data-cli-nota]");
+  const ta = form.querySelector("textarea[name='notas']");
+  if (!btn || !ta) return;
+  const sync = () => {
+    btn.classList.toggle("copper", !ta.hidden || !!String(ta.value || "").trim());
+  };
+  if (String(ta.value || "").trim()) ta.hidden = false;
+  sync();
+  btn.onclick = () => {
+    ta.hidden = !ta.hidden;
+    if (!ta.hidden) ta.focus();
+    sync();
+  };
+}
+
+function vincularFichaCliente(form) {
+  vincularPadronCuit(form);
+  vincularNotaCliente(form);
+}
+
 function ponerValorForm(form, name, valor) {
   if (!form || valor == null || valor === "") return;
   const el = form.elements.namedItem(name);
@@ -5878,6 +5912,7 @@ function vincularPadronCuit(form) {
       const r = await api("/api/clientes/padron", { method: "POST", body: { cuit } });
       ponerValorForm(form, "nombre", r.nombre);
       ponerValorForm(form, "direccion", r.direccion);
+      ponerValorForm(form, "direccion_facturacion", r.direccion);
       ponerValorForm(form, "localidad", r.localidad);
       ponerValorForm(form, "provincia", r.provincia);
       ponerValorForm(form, "cuit", r.cuit);
@@ -6657,13 +6692,7 @@ function abrirModalClienteCobrar(opts = {}) {
     <details class="cli-nuevo-det">
       <summary>Cliente nuevo</summary>
       <form id="m-cli-nuevo" class="grid form" style="margin-top:8px">
-        ${htmlCampoCuit()}
-        <div class="field full"><label>Nombre</label><input name="nombre" required></div>
-        <div class="field"><label>Código</label><input name="codigo" placeholder="Auto"></div>
-        <div class="field full"><label>Dirección</label><input name="direccion" required></div>
-        <div class="field"><label>Localidad</label><input name="localidad"></div>
-        <div class="field"><label>Provincia</label><input name="provincia"></div>
-        <div class="field full"><label>Tipo de factura / IVA</label>${htmlSelectFacturaTipo("", "factura_tipo")}</div>
+        ${htmlCamposCliente({})}
         <div class="field full"><button class="btn copper" type="submit">Crear y elegir</button></div>
       </form>
     </details>`);
@@ -6702,7 +6731,7 @@ function abrirModalClienteCobrar(opts = {}) {
   };
   $("#m-cli-q").oninput = () => { clearTimeout(timer); timer = setTimeout(buscar, 180); };
   pintarLista(state.caja?.recientes || []);
-  vincularPadronCuit($("#m-cli-nuevo"));
+  vincularFichaCliente($("#m-cli-nuevo"));
   $("#m-cli-nuevo").onsubmit = async (e) => {
     e.preventDefault();
     const body = Object.fromEntries(new FormData(e.target));

@@ -210,6 +210,9 @@ h1 { margin: 8px 0 4px; font-size: 1.7rem; }
 .cuit-row { display: flex; gap: 8px; align-items: stretch; }
 .cuit-row input { flex: 1; min-width: 0; }
 .cuit-row .btn { white-space: nowrap; }
+.cli-nota-head { display: flex; align-items: center; gap: 8px; font-size: .82rem; font-weight: 600; color: var(--muted); }
+.btn-nota { min-width: 42px; font-size: 1.15rem; line-height: 1; padding: 6px 10px; }
+.cli-alta { margin: 4px 0 0; font-size: .86rem; color: var(--muted); }
 
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 8px 9px; border-bottom: 1px solid var(--line); vertical-align: top; }

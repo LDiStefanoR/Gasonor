@@ -137,7 +137,7 @@ CREATE INDEX IF NOT EXISTS idx_art_codprov ON articulos(codigo_proveedor);
 CREATE INDEX IF NOT EXISTS idx_mov_fecha ON movimientos(fecha);
 `;
 
-const SCHEMA_VER = "13";
+const SCHEMA_VER = "14";
 let ready = false;
 
 function ahora() {
@@ -198,6 +198,10 @@ export async function ensureSchema() {
     "ALTER TABLE clientes ADD COLUMN seguimiento_activo INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE clientes ADD COLUMN factura_tipo TEXT",
     "ALTER TABLE clientes ADD COLUMN condicion_pago_id INTEGER",
+    "ALTER TABLE clientes ADD COLUMN notas TEXT",
+    "ALTER TABLE clientes ADD COLUMN direccion_facturacion TEXT",
+    "ALTER TABLE clientes ADD COLUMN direccion_reparto TEXT",
+    "ALTER TABLE clientes ADD COLUMN creado_por INTEGER",
   ]) {
     try {
       await run(col);
@@ -206,6 +210,14 @@ export async function ensureSchema() {
     }
   }
   await run("UPDATE proveedores SET clase='planta' WHERE clase IS NULL OR TRIM(clase)=''");
+  try {
+    await run(
+      `UPDATE clientes SET direccion_facturacion = direccion
+       WHERE IFNULL(TRIM(direccion_facturacion),'')='' AND IFNULL(TRIM(direccion),'')!=''`,
+    );
+  } catch {
+    /* columnas nuevas */
+  }
   await run(`CREATE TABLE IF NOT EXISTS reparto_tracking (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     usuario_id INTEGER NOT NULL,

@@ -581,9 +581,9 @@ async function handleApiInner(ctx: APIContext) {
         args.push(`%${qq.replace(/\D/g, "")}%`);
       } else {
         where.push(
-          "(c.nombre LIKE ? OR IFNULL(c.codigo,'') LIKE ? OR IFNULL(c.localidad,'') LIKE ? OR IFNULL(c.cuit,'') LIKE ? OR IFNULL(c.direccion,'') LIKE ?)",
+          "(c.nombre LIKE ? OR IFNULL(c.codigo,'') LIKE ? OR IFNULL(c.localidad,'') LIKE ? OR IFNULL(c.cuit,'') LIKE ? OR IFNULL(c.direccion,'') LIKE ? OR IFNULL(c.direccion_facturacion,'') LIKE ? OR IFNULL(c.direccion_reparto,'') LIKE ?)",
         );
-        args.push(like, like, like, like, like);
+        args.push(like, like, like, like, like, like, like);
       }
     }
     const cuitQ = (q.get("cuit") || "").trim();
@@ -593,8 +593,8 @@ async function handleApiInner(ctx: APIContext) {
     }
     const dirQ = (q.get("direccion") || "").trim();
     if (dirQ) {
-      where.push("IFNULL(c.direccion,'') LIKE ?");
-      args.push(`%${dirQ}%`);
+      where.push("(IFNULL(c.direccion,'') LIKE ? OR IFNULL(c.direccion_facturacion,'') LIKE ? OR IFNULL(c.direccion_reparto,'') LIKE ?)");
+      args.push(`%${dirQ}%`, `%${dirQ}%`, `%${dirQ}%`);
     }
     if (q.get("con_tubos") === "1") {
       where.push(
@@ -637,9 +637,11 @@ async function handleApiInner(ctx: APIContext) {
     const data = await body(ctx);
     const nombre = String(data.nombre || "").trim().toUpperCase();
     if (!nombre) return err("El nombre del cliente es obligatorio.");
-    const direccion = String(data.direccion || "").trim();
+    const direccion = String(data.direccion_facturacion || data.direccion || "").trim();
+    const dirReparto = String(data.direccion_reparto || "").trim();
+    const notas = String(data.notas || "").trim();
     const cuit = String(data.cuit || "").trim();
-    if (!direccion) return err("La dirección es obligatoria.");
+    if (!direccion) return err("La dirección de facturación es obligatoria.");
     if (!cuit) return err("El CUIT es obligatorio.");
     let facturaTipo = String(data.factura_tipo || "").trim().toLowerCase();
     if (!["ri", "exento", "a", "b", "c", "x"].includes(facturaTipo)) facturaTipo = "";
@@ -659,7 +661,7 @@ async function handleApiInner(ctx: APIContext) {
     }
     try {
       const r = await run(
-        "INSERT INTO clientes (codigo, nombre, direccion, telefono, cuit, factura_tipo, localidad, provincia, condicion_pago_id, activo, creado_en) VALUES (?,?,?,?,?,?,?,?,?,1,?)",
+        "INSERT INTO clientes (codigo, nombre, direccion, telefono, cuit, factura_tipo, localidad, provincia, condicion_pago_id, notas, direccion_facturacion, direccion_reparto, activo, creado_en, creado_por) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)",
         [
           codigo,
           nombre,
@@ -670,7 +672,11 @@ async function handleApiInner(ctx: APIContext) {
           String(data.localidad || "").trim(),
           String(data.provincia || "").trim(),
           condPago,
+          notas,
+          direccion,
+          dirReparto,
           ahora(),
+          u.id,
         ],
       );
       return json({ ok: true, cliente: await one("SELECT * FROM clientes WHERE id=?", [Number(r.lastInsertRowid)]) });
@@ -683,7 +689,11 @@ async function handleApiInner(ctx: APIContext) {
   if (method === "GET" && cliGet) {
     const cid = Number(cliGet[1]);
     await ensureProspeccion();
-    const row = await one("SELECT * FROM clientes WHERE id=?", [cid]);
+    const row = await one(
+      `SELECT c.*, u.nombre AS creado_por_nombre, u.usuario AS creado_por_usuario
+       FROM clientes c LEFT JOIN usuarios u ON u.id=c.creado_por WHERE c.id=?`,
+      [cid],
+    );
     if (!row) return err("Cliente no encontrado.", 404);
     const tubos_en_cliente = await fetchTubos(
       "WHERE t.activo=1 AND t.cliente_id=? AND t.estado='en_cliente' AND IFNULL(a.es_tubo,1)=1 ORDER BY t.propiedad, t.numero",
@@ -741,12 +751,13 @@ async function handleApiInner(ctx: APIContext) {
       const n = Number(data.condicion_pago_id);
       condPago = Number.isFinite(n) && n > 0 ? n : null;
     }
+    const direccion = String(data.direccion_facturacion ?? data.direccion ?? row.direccion_facturacion ?? row.direccion ?? "").trim();
     await run(
-      `UPDATE clientes SET codigo=?, nombre=?, direccion=?, telefono=?, cuit=?, localidad=?, provincia=?, activo=?, factura_tipo=?, condicion_pago_id=? WHERE id=?`,
+      `UPDATE clientes SET codigo=?, nombre=?, direccion=?, telefono=?, cuit=?, localidad=?, provincia=?, activo=?, factura_tipo=?, condicion_pago_id=?, notas=?, direccion_facturacion=?, direccion_reparto=? WHERE id=?`,
       [
         String(data.codigo ?? row.codigo ?? "").trim(),
         nombre,
-        String(data.direccion ?? row.direccion ?? "").trim(),
+        direccion,
         String(data.telefono ?? row.telefono ?? "").trim(),
         String(data.cuit ?? row.cuit ?? "").trim(),
         String(data.localidad ?? row.localidad ?? "").trim(),
@@ -754,6 +765,9 @@ async function handleApiInner(ctx: APIContext) {
         data.activo === undefined ? Number(row.activo) : data.activo ? 1 : 0,
         facturaTipo,
         condPago,
+        String(data.notas ?? row.notas ?? "").trim(),
+        direccion,
+        String(data.direccion_reparto ?? row.direccion_reparto ?? "").trim(),
         cid,
       ],
     );

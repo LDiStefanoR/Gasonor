@@ -705,6 +705,7 @@ function datosDesdeCuitOnlineHtml(html: string, cuit: string) {
   if (!nombre) {
     nombre = decodeHtml(desc.match(/CuitOnline\.\s*(.+?)\s*-\s*\d{11}/i)?.[1] || "");
   }
+  if (/cuit\s*online/i.test(nombre) || /^search/i.test(nombre)) nombre = "";
   let localidad = (tit?.[2] || "").trim();
   let provincia = (tit?.[3] || "").trim();
   const locMeta = desc.match(/Localidad:\s*(.+)$/i)?.[1]?.trim();
@@ -742,8 +743,8 @@ function datosDesdeCuitOnlineHtml(html: string, cuit: string) {
 
 async function consultarCuitOnline(cuit: string) {
   const [search, print] = await Promise.all([
-    fetchHtml(`https://www.cuitonline.com/search.php?q=${cuit}`, 7000),
-    fetchHtml(`https://www.cuitonline.com/constancia/print/${cuit}`, 7000),
+    fetchHtml(`https://www.cuitonline.com/search.php?q=${cuit}`, 4500),
+    fetchHtml(`https://www.cuitonline.com/constancia/print/${cuit}`, 4500),
   ]);
   const base = search ? datosDesdeCuitOnlineHtml(search, cuit) : null;
   const fromPrint = print ? datosDesdeCuitOnlineHtml(print, cuit) : null;
@@ -751,10 +752,10 @@ async function consultarCuitOnline(cuit: string) {
   const slug = base?.nombre ? slugNombre(base.nombre) : "";
   let extra = null as ReturnType<typeof datosDesdeCuitOnlineHtml> | null;
   if (href) {
-    const detalle = await fetchHtml(`https://www.cuitonline.com${href}`, 7000);
+    const detalle = await fetchHtml(`https://www.cuitonline.com${href}`, 4500);
     extra = detalle ? datosDesdeCuitOnlineHtml(detalle, cuit) : null;
   } else if (slug && !(fromPrint?.direccion || base?.direccion)) {
-    const detalle = await fetchHtml(`https://www.cuitonline.com/detalle/${cuit}/${slug}.html`, 7000);
+    const detalle = await fetchHtml(`https://www.cuitonline.com/detalle/${cuit}/${slug}.html`, 4500);
     extra = detalle ? datosDesdeCuitOnlineHtml(detalle, cuit) : null;
   }
   const datos = mezclarPadron(base, extra, fromPrint);
@@ -962,43 +963,78 @@ function mezclarPadron(
   return out;
 }
 
+async function consultarPadronSoa(cuit: string) {
+  const raw = await httpsGet(`https://soa.afip.gob.ar/sr-padron/v2/persona/${cuit}`, 4500);
+  if (!raw) return null;
+  try {
+    const row = JSON.parse(raw) as Record<string, unknown>;
+    const data = (row.data || row.persona || row) as Record<string, unknown>;
+    const nombre = String(data.nombre || data.razonSocial || [data.apellido, data.nombre].filter(Boolean).join(" ") || "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const dom = (Array.isArray(data.domicilio) ? data.domicilio[0] : data.domicilioFiscal || data.domicilio || {}) as Record<string, unknown>;
+    const direccion = String(dom.direccion || dom.calle || data.domicilioFiscal || "").trim();
+    const localidad = String(dom.localidad || data.localidad || "").trim();
+    const provincia = String(dom.descripcionProvincia || dom.provincia || data.provincia || "").trim();
+    const iva = String(data.impuestoIVA || data.iva || "").trim();
+    const { factura_tipo, condicion_iva } = facturaDesdeIvaPublico(iva, String(data.monotributo || ""));
+    if (!nombre && !direccion) return null;
+    return {
+      cuit,
+      nombre,
+      direccion,
+      localidad,
+      provincia,
+      codigo_postal: String(dom.codPostal || dom.codigoPostal || "").trim(),
+      factura_tipo,
+      condicion_iva,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function consultarPadronCuit(cuitIn: string) {
   const cuit = String(cuitIn || "").replace(/\D/g, "");
   if (cuit.length !== 11) throw new AfipError("El CUIT tiene que tener 11 números.");
   if (!cuitValido(cuit)) {
     throw new AfipError("Ese CUIT no es válido: el dígito verificador no cierra. Revisá el número.");
   }
-  let avisoOficial = "";
-  const cfg = await cfgFromDb();
-  const oficialP = tieneCertificado(cfg)
-    ? conTope(
-      consultarPadronOficial(cfg, cuit).catch((e) => {
-        avisoOficial = e instanceof Error ? e.message : "";
-        return null;
-      }),
-      6000,
-    )
-    : Promise.resolve(null);
-  const [oficial, local, online, publico, arca] = await Promise.all([
-    oficialP,
+  const [local, online, publico, arca, soa] = await Promise.all([
     consultarPadronLocal(cuit),
     consultarCuitOnline(cuit),
     consultarPadronPublico(cuit),
     consultarPadronArca(cuit),
+    consultarPadronSoa(cuit),
   ]);
-  const datos = mezclarPadron(local, publico, arca, online, oficial);
+  let datos = mezclarPadron(soa, publico, arca, online, local);
   datos.cuit = cuit;
-  if (!datos.nombre && !datos.direccion) {
-    throw new AfipError(
-      avisoOficial
-        ? `AFIP no trajo datos (${avisoOficial}). Completá nombre y dirección a mano.`
-        : "No hay datos para ese CUIT. Completá nombre y dirección a mano.",
-    );
+  if (!datos.nombre || !datos.direccion) {
+    let avisoOficial = "";
+    const cfg = await cfgFromDb();
+    if (tieneCertificado(cfg)) {
+      const oficial = await conTope(
+        consultarPadronOficial(cfg, cuit).catch((e) => {
+          avisoOficial = e instanceof Error ? e.message : "";
+          return null;
+        }),
+        12000,
+      );
+      datos = mezclarPadron(oficial, datos);
+      datos.cuit = cuit;
+    }
+    if (!datos.nombre && !datos.direccion) {
+      throw new AfipError(
+        avisoOficial
+          ? `AFIP no trajo datos (${avisoOficial}). Completá nombre y dirección a mano.`
+          : "No hay datos para ese CUIT. Completá nombre y dirección a mano.",
+      );
+    }
   }
   return {
     ...datos,
     aviso: !datos.direccion
-      ? "Trajo el nombre. Completá el domicilio si no figura (el padrón público a veces no lo publica)."
+      ? "Trajo el nombre. Completá el domicilio de facturación si no figura."
       : "",
   };
 }
