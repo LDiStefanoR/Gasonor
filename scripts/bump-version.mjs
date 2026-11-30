@@ -20,4 +20,14 @@ writeFileSync(
   join(root, "public", "interno", "version.json"),
   JSON.stringify({ version: `${maj}.${min}`, label }, null, 2) + "\n",
 );
+writeFileSync(
+  join(root, "src", "lib", "version.ts"),
+  `export const APP_VERSION = "${maj}.${min}";
+export const APP_VERSION_LABEL = "${label}";
+
+export function versionApp() {
+  return { version: APP_VERSION, label: APP_VERSION_LABEL };
+}
+`,
+);
 process.stdout.write(label + "\n");

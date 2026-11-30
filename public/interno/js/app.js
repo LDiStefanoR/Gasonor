@@ -8368,9 +8368,13 @@ async function grabarFacturar() {
       cantidad: it.cantidad,
       precio_unitario: it.precio_unitario,
       tubo_id: it.tubo_id || undefined,
+      tubo_numero: it.tubo_numero || undefined,
+      rol: it.rol || undefined,
       articulo_id: it.articulo_id || undefined,
       precio_caja_clave: it.precio_caja_clave || undefined,
     })),
+    vacios: f.vacios || [],
+    llenos: f.llenos || [],
     fiscal: tipoAuto === "factura_x" ? "interno" : "afip",
   };
   if (f.condicion_pago_id) body.condicion_pago_id = Number(f.condicion_pago_id);
@@ -8385,7 +8389,15 @@ async function grabarFacturar() {
   const r = await api("/api/caja/comprobantes", { method: "POST", body });
   const n = r.comprobante?.numero_txt || "";
   const desp = (r.tubos_despachados || []).length;
-  toast(`Comprobante ${n} grabado` + (r.comprobante?.cae ? ` · CAE ${r.comprobante.cae}` : "") + (desp ? ` · ${desp} tubo(s) despachado(s)` : ""));
+  const rec = (r.tubos_recibidos || []).length;
+  const partes = [
+    `Comprobante ${n} grabado`,
+    r.comprobante?.cae ? `CAE ${r.comprobante.cae}` : "",
+    desp ? `${desp} lleno(s) despachado(s)` : "",
+    rec ? `${rec} vacío(s) recibido(s)` : "",
+  ].filter(Boolean);
+  toast(partes.join(" · "));
+  if ((r.avisos || []).length) toast(r.avisos.slice(0, 3).join(" "), true);
   document.removeEventListener("keydown", onFacturarKeyGlobal, true);
   const cid = r.comprobante?.id;
   const clienteId = f.cliente.id;

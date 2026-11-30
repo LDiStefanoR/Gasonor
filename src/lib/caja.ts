@@ -373,6 +373,136 @@ async function clienteConsumidorFinal() {
   }
 }
 
+function listaCodigos(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.map((x) => String(x || "").trim()).filter(Boolean);
+  }
+  return String(raw || "")
+    .split(/[,;\n]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+async function hallarTuboPorCodigo(codigo: string) {
+  const exact = String(codigo || "").trim().toUpperCase();
+  if (!exact) return null;
+  const sin0 = exact.replace(/^0+/, "") || exact;
+  return one(
+    `SELECT t.* FROM tubos t
+     WHERE t.activo=1 AND (
+       UPPER(TRIM(t.numero))=? OR LTRIM(UPPER(TRIM(t.numero)),'0')=?
+       OR UPPER(TRIM(IFNULL(t.codigo_proveedor,'')))=?
+       OR LTRIM(UPPER(TRIM(IFNULL(t.codigo_proveedor,''))),'0')=?
+     )
+     ORDER BY CASE WHEN UPPER(TRIM(t.numero))=? THEN 0 ELSE 1 END, t.id DESC LIMIT 1`,
+    [exact, sin0, exact, sin0, exact],
+  );
+}
+
+async function registrarMovimientoCaja(
+  tubo: Record<string, unknown>,
+  tipo: string,
+  estadoDesde: string | null,
+  estadoHasta: string | null,
+  fecha: string,
+  extra: {
+    cliente_id?: number | null;
+    observaciones?: string;
+    usuario_id?: number | null;
+  } = {},
+) {
+  await run(
+    `INSERT INTO movimientos (
+      tubo_id, fecha, tipo, estado_desde, estado_hasta, cliente_id,
+      articulo_id, numero, lote, fecha_vto, observaciones, creado_en, usuario_id
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [
+      Number(tubo.id),
+      fecha,
+      tipo,
+      estadoDesde,
+      estadoHasta,
+      extra.cliente_id ?? null,
+      Number(tubo.articulo_id),
+      String(tubo.numero || ""),
+      tubo.lote ?? null,
+      tubo.fecha_vto ?? null,
+      extra.observaciones || "",
+      ahora(),
+      extra.usuario_id ?? null,
+    ],
+  );
+}
+
+async function aplicarTubosFactura(opts: {
+  clienteId: number;
+  usuarioId: number;
+  fecha: string;
+  numeroTxt: string;
+  vacios: string[];
+  llenos: string[];
+}) {
+  const despachados: string[] = [];
+  const recibidos: string[] = [];
+  const avisos: string[] = [];
+  const etiqueta = `Factura ${opts.numeroTxt}`.trim();
+
+  for (const num of opts.llenos) {
+    const tubo = await hallarTuboPorCodigo(num);
+    if (!tubo) {
+      avisos.push(`Lleno ${num}: no está en la base (queda como referencia).`);
+      continue;
+    }
+    const est = String(tubo.estado || "");
+    if (est === "en_cliente" && Number(tubo.cliente_id) === opts.clienteId) {
+      avisos.push(`Lleno ${tubo.numero}: ya figuraba en este cliente.`);
+      despachados.push(String(tubo.numero));
+      continue;
+    }
+    await run(
+      "UPDATE tubos SET estado=?, cliente_id=?, actualizado_en=? WHERE id=?",
+      ["en_cliente", opts.clienteId, ahora(), Number(tubo.id)],
+    );
+    await registrarMovimientoCaja(tubo, "TRANSALI", est, "en_cliente", opts.fecha, {
+      cliente_id: opts.clienteId,
+      observaciones: etiqueta,
+      usuario_id: opts.usuarioId,
+    });
+    despachados.push(String(tubo.numero));
+  }
+
+  for (const num of opts.vacios) {
+    if (despachados.some((n) => n.toUpperCase() === String(num).toUpperCase())) {
+      avisos.push(`Vacío ${num}: es el mismo que un lleno de esta factura.`);
+      continue;
+    }
+    const tubo = await hallarTuboPorCodigo(num);
+    if (!tubo) {
+      avisos.push(`Vacío ${num}: no está en la base (queda como referencia).`);
+      continue;
+    }
+    const est = String(tubo.estado || "");
+    if (est === "vacio" && (tubo.cliente_id == null || Number(tubo.cliente_id) === opts.clienteId)) {
+      avisos.push(`Vacío ${tubo.numero}: ya estaba vacío.`);
+      recibidos.push(String(tubo.numero));
+      continue;
+    }
+    const cliPrev = tubo.cliente_id != null ? Number(tubo.cliente_id) : opts.clienteId;
+    await run(
+      "UPDATE tubos SET estado=?, cliente_id=NULL, actualizado_en=? WHERE id=?",
+      ["vacio", ahora(), Number(tubo.id)],
+    );
+    await registrarMovimientoCaja(tubo, "TRANSENT", est, "vacio", opts.fecha, {
+      cliente_id: cliPrev,
+      observaciones: etiqueta,
+      usuario_id: opts.usuarioId,
+    });
+    recibidos.push(String(tubo.numero));
+  }
+
+  return { despachados, recibidos, avisos };
+}
+
 async function insertarComprobanteVenta(opts: {
   tipo: string;
   vid: number;
@@ -557,6 +687,37 @@ export async function handleCaja(
   await ensureCaja();
   const q = ctx.url.searchParams;
   const key = `${method} ${path}`;
+
+  if (key === "GET /api/caja/buscar-tubo") {
+    if (!puede(u, "admin", "cobrador", "despacho", "reparto")) return err("No tiene permiso para esta acción.", 403);
+    const qq = String(q.get("q") || "").trim();
+    if (!qq) return json({ ok: true, tubos: [] });
+    const exact = qq.toUpperCase();
+    const sin0 = exact.replace(/^0+/, "") || exact;
+    const like = `%${qq}%`;
+    const tubos = await all(
+      `SELECT t.id, t.numero, t.estado, t.cliente_id, t.articulo_id, t.lote, t.fecha_vto, t.propiedad,
+              t.codigo_proveedor, a.codigo AS articulo_codigo, a.descripcion AS articulo_descripcion,
+              a.grupo, a.capacidad, c.nombre AS cliente_nombre
+       FROM tubos t
+       JOIN articulos a ON a.id=t.articulo_id
+       LEFT JOIN clientes c ON c.id=t.cliente_id
+       WHERE t.activo=1 AND IFNULL(a.es_tubo,1)=1 AND (
+         UPPER(TRIM(t.numero))=? OR LTRIM(UPPER(TRIM(t.numero)),'0')=?
+         OR UPPER(TRIM(IFNULL(t.codigo_proveedor,'')))=?
+         OR LTRIM(UPPER(TRIM(IFNULL(t.codigo_proveedor,''))),'0')=?
+         OR t.numero LIKE ? OR IFNULL(t.codigo_proveedor,'') LIKE ?
+         OR a.codigo LIKE ? OR a.descripcion LIKE ?
+       )
+       ORDER BY CASE
+         WHEN UPPER(TRIM(t.numero))=? THEN 0
+         WHEN LTRIM(UPPER(TRIM(t.numero)),'0')=? THEN 1
+         ELSE 2 END, t.numero
+       LIMIT 25`,
+      [exact, sin0, exact, sin0, like, like, like, like, exact, sin0],
+    );
+    return json({ ok: true, tubos });
+  }
 
   if (key === "GET /api/caja/cheques") {
     if (!puede(u, "admin", "cobrador")) return err("No tiene permiso para esta acción.", 403);
@@ -858,8 +1019,49 @@ export async function handleCaja(
     else if (estado === "facturado") sql += " AND v.estado_factura='facturado'";
     else if (estado === "contado") sql += " AND v.tipo!='salida' AND v.estado_factura='no'";
     else if (estado === "salida") sql += " AND v.tipo='salida'";
+    const qTxt = String(q.get("q") || "").trim();
+    if (qTxt) {
+      sql += " AND (v.descripcion LIKE ? OR IFNULL(v.cliente_nombre,'') LIKE ? OR IFNULL(v.cliente_cuit,'') LIKE ?)";
+      const like = `%${qTxt}%`;
+      args.push(like, like, like);
+    }
+    const medioF = String(q.get("medio") || "").trim().toLowerCase();
+    if (medioF) {
+      sql += " AND IFNULL(v.medio_pago,'efectivo')=?";
+      args.push(medioF);
+    }
+    const cliF = String(q.get("cliente") || "").trim();
+    if (cliF) {
+      sql += " AND (IFNULL(v.cliente_nombre,'') LIKE ? OR IFNULL(v.cliente_cuit,'') LIKE ?)";
+      const like = `%${cliF}%`;
+      args.push(like, like);
+    }
+    const gasF = String(q.get("gas") || "").trim().toLowerCase();
+    if (gasF && gasF !== "general") {
+      sql += " AND v.gas=?";
+      args.push(gasF);
+    } else if (gasF === "general") {
+      sql += " AND (v.gas IS NULL OR TRIM(v.gas)='')";
+    }
     sql += " ORDER BY v.fecha DESC, v.id DESC LIMIT 400";
     const ventas = await all(sql, args);
+    let porProducto: unknown[] = [];
+    try {
+      porProducto = await all(
+        `SELECT IFNULL(NULLIF(i.gas,''),'general') AS gas,
+                COALESCE(MAX(p.nombre), MAX(i.descripcion), 'Otros') AS nombre,
+                SUM(i.total) AS total, SUM(i.cantidad) AS cantidad, COUNT(*) AS n
+         FROM ventas_caja_items i
+         JOIN ventas_caja v ON v.id=i.venta_id
+         LEFT JOIN precios_caja p ON p.clave=i.precio_clave
+         WHERE v.fecha>=? AND v.fecha<=? AND v.tipo!='salida'
+         GROUP BY IFNULL(NULLIF(i.gas,''),'general')
+         ORDER BY total DESC`,
+        [desde, hasta],
+      );
+    } catch {
+      porProducto = [];
+    }
     const recientes = await all(
       `SELECT c.id, c.nombre, c.cuit, c.direccion, c.telefono, c.codigo, c.factura_tipo
        FROM ventas_caja v JOIN clientes c ON c.id=v.cliente_id
@@ -873,6 +1075,7 @@ export async function handleCaja(
       precios: await preciosLista(),
       resumen: await resumenCaja(desde, hasta),
       recientes,
+      por_producto: porProducto,
     });
   }
 
@@ -1711,7 +1914,9 @@ export async function handleCaja(
     if (!tiposOk.includes(tipo)) return err("Tipo de comprobante inválido.");
     const fecha = parseFecha(String(data.fecha || ""));
     const itemsIn = Array.isArray(data.items) ? data.items : [];
-    if (!itemsIn.length) return err("Agregá al menos una línea.");
+    if (!itemsIn.length && !listaCodigos(data.vacios).length && !listaCodigos(data.llenos).length) {
+      return err("Agregá al menos una línea o un tubo.");
+    }
     let modoPago = String(data.modo_pago || "cuenta").trim().toLowerCase();
     const medio = String(data.medio_pago || "efectivo").trim().toLowerCase() || "efectivo";
     const obs = String(data.observaciones || "").trim();
@@ -1732,6 +1937,7 @@ export async function handleCaja(
       if (!(cant > 0) || !Number.isFinite(pu)) return err("Cantidad o precio inválido en una línea.");
       const sub = Math.round(cant * pu * 100) / 100;
       subtotal += sub;
+      const rol = String(raw.rol || "").trim().toLowerCase();
       items.push({
         descripcion: desc,
         cantidad: cant,
@@ -1740,7 +1946,17 @@ export async function handleCaja(
         tubo_id: raw.tubo_id ? Number(raw.tubo_id) : null,
         articulo_id: raw.articulo_id ? Number(raw.articulo_id) : null,
         precio_caja_clave: raw.precio_caja_clave ? String(raw.precio_caja_clave) : null,
+        rol,
+        tubo_numero: String(raw.tubo_numero || "").trim(),
       });
+    }
+    const llenos = new Set(listaCodigos(data.llenos));
+    const vacios = new Set(listaCodigos(data.vacios));
+    for (const it of items) {
+      const n = String(it.tubo_numero || "").trim();
+      if (!n) continue;
+      if (String(it.rol) === "vacio") vacios.add(n);
+      else if (String(it.rol) === "lleno" || it.tubo_id) llenos.add(n);
     }
     subtotal = Math.round(subtotal * 100) / 100;
     let recargo = 0;
@@ -1752,7 +1968,8 @@ export async function handleCaja(
       if (dp) descuento = Math.round(subtotal * dp) / 100;
     }
     let total = Math.round((subtotal + recargo - descuento) * 100) / 100;
-    if (total <= 0) return err("El total debe ser mayor a 0.");
+    if (total < 0) return err("El total no puede ser negativo.");
+    if (total <= 0 && !llenos.size && !vacios.size) return err("El total debe ser mayor a 0.");
 
     const cfgRows = await all("SELECT clave, valor FROM config");
     const cfgMap: Record<string, string> = {};
@@ -1860,8 +2077,86 @@ export async function handleCaja(
         ],
       );
     }
+
+    const mov = await aplicarTubosFactura({
+      clienteId,
+      usuarioId: Number(u.id),
+      fecha,
+      numeroTxt,
+      vacios: [...vacios],
+      llenos: [...llenos],
+    });
+
+    let vid: number | null = null;
+    try {
+      const descVenta = items
+        .filter((it) => Number(it.precio_unitario) > 0 || String(it.rol) !== "vacio")
+        .map((it) => String(it.descripcion))
+        .slice(0, 4)
+        .join(" · ") || `Comprobante ${numeroTxt}`;
+      const insV = await run(
+        `INSERT INTO ventas_caja (
+          fecha, hora, tipo, gas, descripcion, cantidad, precio_unitario, total,
+          medio_pago, facturar, estado_factura, cliente_id, cliente_nombre, cliente_cuit,
+          usuario_id, creado_en, actualizado_en
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [
+          fecha,
+          tnow.slice(11, 16),
+          "general",
+          "",
+          descVenta,
+          1,
+          total,
+          total,
+          medio,
+          1,
+          "facturado",
+          clienteId,
+          String(cli.nombre || ""),
+          cli.cuit ? String(cli.cuit) : null,
+          u.id,
+          tnow,
+          tnow,
+        ],
+      );
+      vid = Number((insV as { lastInsertRowid?: number | bigint }).lastInsertRowid || 0) || null;
+      if (vid) {
+        await run("UPDATE comprobantes SET venta_caja_id=? WHERE id=?", [vid, cid]);
+        for (const it of items) {
+          const clave = String(it.precio_caja_clave || "");
+          const gas = clave.startsWith("gas:") ? clave.slice(4) : "";
+          try {
+            await run(
+              `INSERT INTO ventas_caja_items (
+                venta_id, tipo, gas, descripcion, cantidad, precio_unitario, total, precio_clave
+              ) VALUES (?,?,?,?,?,?,?,?)`,
+              [
+                vid,
+                gas ? "gas" : "general",
+                gas,
+                it.descripcion,
+                it.cantidad,
+                it.precio_unitario,
+                it.subtotal,
+                clave,
+              ],
+            );
+          } catch { /* tabla opcional */ }
+        }
+      }
+    } catch {
+      /* la venta de caja no debe impedir el comprobante */
+    }
+
     const comp = await one("SELECT * FROM comprobantes WHERE id=?", [cid]);
-    return json({ ok: true, comprobante: comp, tubos_despachados: [] });
+    return json({
+      ok: true,
+      comprobante: comp,
+      tubos_despachados: mov.despachados,
+      tubos_recibidos: mov.recibidos,
+      avisos: mov.avisos,
+    });
   }
 
   const compMatch = path.match(/^\/api\/caja\/comprobantes\/(\d+)$/);

@@ -709,6 +709,47 @@ async function handleApiInner(ctx: APIContext) {
       "SELECT * FROM seguimiento WHERE cliente_id=? ORDER BY fecha DESC, id DESC LIMIT 100",
       [cid],
     );
+    const movimientos = await all(
+      `SELECT m.*, IFNULL(t.numero, m.numero) AS tubo_numero, a.codigo AS articulo_codigo
+       FROM movimientos m
+       LEFT JOIN tubos t ON t.id=m.tubo_id
+       LEFT JOIN articulos a ON a.id=m.articulo_id
+       WHERE m.cliente_id=? ORDER BY m.id DESC LIMIT 200`,
+      [cid],
+    );
+    const comprobantes = await all(
+      "SELECT * FROM comprobantes WHERE cliente_id=? ORDER BY fecha DESC, id DESC LIMIT 150",
+      [cid],
+    );
+    let cobros: Record<string, unknown>[] = [];
+    try {
+      cobros = await all("SELECT * FROM cobros WHERE cliente_id=? ORDER BY id DESC LIMIT 100", [cid]);
+    } catch {
+      cobros = [];
+    }
+    const ventas = await all(
+      "SELECT * FROM ventas_caja WHERE cliente_id=? ORDER BY id DESC LIMIT 150",
+      [cid],
+    );
+    const deudas = await all(
+      `SELECT * FROM comprobantes
+       WHERE cliente_id=? AND saldo>0.009 AND tipo LIKE 'factura%'
+       ORDER BY fecha DESC, id DESC`,
+      [cid],
+    );
+    const hace3 = (() => {
+      const d = new Date();
+      d.setMonth(d.getMonth() - 3);
+      const p = (n: number) => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    })();
+    const compra = await one(
+      `SELECT COALESCE(SUM(total),0) AS s, COUNT(*) AS n FROM comprobantes
+       WHERE cliente_id=? AND fecha>=? AND tipo LIKE 'factura%' AND IFNULL(estado,'')!='anulado'`,
+      [cid, hace3],
+    );
+    const deudaTotal = deudas.reduce((s, d) => s + Number(d.saldo || 0), 0);
+    const ultMov = movimientos[0] || null;
     return json({
       ok: true,
       cliente: row,
@@ -719,16 +760,21 @@ async function handleApiInner(ctx: APIContext) {
         registrados_propios: tubos_propios.length,
         propios_en_poder: propios_en_poder.length,
         seguimiento_activo: Number(row.seguimiento_activo || 0),
-        compra_3m: 0,
-        n_compra_3m: 0,
-        deuda_total: 0,
+        compra_3m: Math.round(Number(compra?.s || 0) * 100) / 100,
+        n_compra_3m: Number(compra?.n || 0),
+        deuda_total: Math.round(deudaTotal * 100) / 100,
+        ultimo_movimiento: ultMov
+          ? { fecha: ultMov.fecha, tipo: ultMov.tipo, detalle: ultMov.tubo_numero ? `Tubo ${ultMov.tubo_numero}` : ultMov.observaciones }
+          : null,
       },
       tubos_gn,
       tubos_en_cliente,
       tubos_propios,
-      movimientos: [],
-      ventas: [],
-      deudas: [],
+      movimientos,
+      comprobantes,
+      cobros,
+      ventas,
+      deudas,
       seguimiento,
     });
   }
@@ -1374,7 +1420,7 @@ async function handleApiInner(ctx: APIContext) {
   if (method === "POST" && op) {
     const accion = op[1];
     if (accion === "enviar-cliente" || accion === "recibir-cliente") {
-      if (!puede(u, "admin", "despacho", "reparto")) return err("No tiene permiso para esta acción.", 403);
+      if (!puede(u, "admin", "despacho", "reparto", "cobrador")) return err("No tiene permiso para esta acción.", 403);
     } else if (!puede(u, "admin", "despacho")) {
       return err("No tiene permiso para esta acción.", 403);
     }
@@ -1757,7 +1803,7 @@ async function handleApiInner(ctx: APIContext) {
   }
 
   if (key === "POST /api/cliente/identificar") {
-    if (!puede(u, "admin", "despacho", "reparto")) return err("No tiene permiso para esta acción.", 403);
+    if (!puede(u, "admin", "despacho", "reparto", "cobrador")) return err("No tiene permiso para esta acción.", 403);
     const data = await body(ctx);
     const codigo = String(data.codigo || "").trim();
     const modo = String(data.modo || "despacho");
@@ -1811,7 +1857,7 @@ async function handleApiInner(ctx: APIContext) {
   }
 
   if (key === "GET /api/cliente/deuda") {
-    if (!puede(u, "admin", "despacho", "reparto")) return err("No tiene permiso para esta acción.", 403);
+    if (!puede(u, "admin", "despacho", "reparto", "cobrador")) return err("No tiene permiso para esta acción.", 403);
     const clienteId = Number(q.get("cliente_id"));
     if (!Number.isFinite(clienteId)) return err("Elegí el cliente.");
     const tubos = await fetchTubos(
