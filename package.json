@@ -1,7 +1,7 @@
 {
   "name": "gasonor",
   "type": "module",
-  "version": "0.0.1",
+  "version": "1.0.0",
   "engines": {
     "node": ">=22.12.0"
   },
@@ -12,7 +12,9 @@
     "start": "astro preview",
     "astro": "astro",
     "dump-db": "node scripts/dump-turso-a-sqlite.mjs",
-    "migrate": "node scripts/migrate-sqlite.mjs"
+    "migrate": "node scripts/migrate-sqlite.mjs",
+    "postinstall": "node scripts/install-git-hooks.mjs",
+    "bump-version": "node scripts/bump-version.mjs"
   },
   "dependencies": {
     "@astrojs/vercel": "^10.0.8",

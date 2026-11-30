@@ -229,7 +229,7 @@ export async function ensureSchema() {
   )`);
   await run(`CREATE TABLE IF NOT EXISTS pagos_proveedor (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    proveedor_id INTEGER NOT NULL,
+    proveedor_id INTEGER,
     fecha TEXT NOT NULL,
     importe REAL NOT NULL DEFAULT 0,
     medio TEXT NOT NULL,
@@ -239,6 +239,8 @@ export async function ensureSchema() {
     usuario_id INTEGER,
     creado_en TEXT NOT NULL
   )`);
+  try { await run("ALTER TABLE pagos_proveedor ADD COLUMN tipo TEXT DEFAULT 'recibo'"); } catch { /* ok */ }
+  try { await run("ALTER TABLE pagos_proveedor ADD COLUMN concepto TEXT"); } catch { /* ok */ }
   await run(`CREATE TABLE IF NOT EXISTS cheques (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     tipo TEXT NOT NULL DEFAULT 'cheque',

@@ -465,6 +465,8 @@ async function cargarCatalogos() {
     state.articulos = state.articulos || [];
     state.clientes = state.clientes || [];
   $("#brand-name").textContent = state.config.empresa || "Gasonor SRL";
+  const verCel = $("#brand-ver");
+  if (verCel && state.config.app_version_label) verCel.textContent = state.config.app_version_label;
   aplicarPermisos();
   actualizarBadgeVentas();
   return;
@@ -478,6 +480,8 @@ async function cargarCatalogos() {
   state.clientes = clis.clientes;
   state.config = cfg.config;
   $("#brand-name").textContent = state.config.empresa || "Gasonor SRL";
+  const ver = $("#brand-ver");
+  if (ver && state.config.app_version_label) ver.textContent = state.config.app_version_label;
   aplicarPermisos();
   actualizarBadgeVentas();
 }
@@ -2369,7 +2373,8 @@ async function vistaClientes(params) {
   const cerrarDl = () => { panel.hidden = true; };
   setTimeout(() => document.addEventListener("click", cerrarDl, { once: true }), 0);
   $("#btn-excel-cli")?.addEventListener("click", abrirAyudaExcelClientes);
-  $("#btn-nuevo-cli").onclick = () => {
+  $("#btn-nuevo-cli").onclick = async () => {
+    const conds = (await api("/api/caja/condiciones").catch(() => ({ condiciones: [] }))).condiciones || [];
     abrirModal(`
       <h2>Nuevo cliente</h2>
       <form id="form-cli-nuevo" class="grid form">
@@ -2380,6 +2385,10 @@ async function vistaClientes(params) {
         <div class="field"><label>Localidad</label><input name="localidad" autocomplete="address-level2"></div>
         <div class="field"><label>Provincia</label><input name="provincia" autocomplete="address-level1"></div>
         <div class="field full"><label>Tipo de factura / IVA</label>${htmlSelectFacturaTipo("")}</div>
+        <div class="field full"><label>Condición de pago</label>
+          ${htmlSelectCondicionPago(conds, "")}
+          <small class="lead">Queda precargada cuando facturás a este cliente.</small>
+        </div>
         <div class="field full"><button class="btn copper" type="submit">Crear cliente</button></div>
       </form>`);
     vincularPadronCuit($("#form-cli-nuevo"));
@@ -5736,6 +5745,13 @@ function cbteDesdeFacturaTipo(t) {
   return m[String(t || "").toLowerCase()] || "factura_b";
 }
 
+function htmlSelectCondicionPago(conds, valor, name = "condicion_pago_id") {
+  const opts = (conds || []).map((c) =>
+    `<option value="${c.id}" ${String(valor || "") === String(c.id) ? "selected" : ""}>${esc(c.nombre)}</option>`
+  ).join("");
+  return `<select name="${esc(name)}"><option value="">Sin condición</option>${opts}</select>`;
+}
+
 function htmlSelectFacturaTipo(valor, name = "factura_tipo", id = "") {
   const opts = FACTURA_TIPOS_CLIENTE.map(([v, l]) =>
     `<option value="${esc(v)}" ${String(valor || "") === v ? "selected" : ""}>${esc(l)}</option>`
@@ -5786,9 +5802,22 @@ function vincularPadronCuit(form) {
       ponerValorForm(form, "cuit", r.cuit);
       if (r.factura_tipo) ponerValorForm(form, "factura_tipo", r.factura_tipo);
       if (msg) {
-        msg.textContent = (r.condicion_iva ? r.condicion_iva + ". " : "") + "Revisá y corregí si AFIP lo trajo mal.";
+        msg.textContent = [
+          r.condicion_iva || "",
+          r.aviso || "",
+          "Revisá y corregí si hace falta.",
+        ].filter(Boolean).join(" ");
       }
-      toast("Datos de AFIP cargados. Revisalos.");
+      const faltan = [];
+      if (!r.nombre) faltan.push("nombre");
+      if (!r.direccion) faltan.push("domicilio");
+      if (!r.factura_tipo) faltan.push("IVA");
+      toast(
+        faltan.length
+          ? "AFIP trajo datos parciales. Completá " + faltan.join(", ") + "."
+          : "Datos de AFIP cargados. Revisalos.",
+        faltan.length > 1,
+      );
     } catch (err) {
       toast(err.message, true);
     } finally {
@@ -6127,6 +6156,15 @@ function calcTotalOrdenServicio(form) {
       total += precio;
     }
   }
+  const extras = form.extras || [];
+  const precios = (state.caja && state.caja.precios) || [];
+  extras.forEach((clave) => {
+    const p = precios.find((x) => x.clave === clave);
+    if (!p) return;
+    const precio = Number(p.precio) || 0;
+    lineas.push({ desc: p.nombre || clave, precio });
+    total += precio;
+  });
   return { total: Math.round(total * 100) / 100, lineas, capacidad: cap };
 }
 
@@ -6148,6 +6186,7 @@ function abrirModalOrdenServicio(opts = {}) {
     facturar: false,
     medio_pago: "efectivo",
     paga_al_retirar: true,
+    extras: [],
   };
 
   const pintarTotal = () => {
@@ -6173,6 +6212,7 @@ function abrirModalOrdenServicio(opts = {}) {
     st.cambio_gas = !!$("#os-cambio")?.checked;
     st.robinete = !!$("#os-rob")?.checked;
     st.otro = !!$("#os-otro")?.checked;
+    st.extras = [...document.querySelectorAll("[data-os-extra]:checked")].map((el) => el.dataset.osExtra);
     st.detalle = $("#os-detalle")?.value || "";
     st.otro_monto = $("#os-otro-monto")?.value || "";
     st.telefono = $("#os-tel")?.value || st.telefono;
@@ -6222,6 +6262,9 @@ function abrirModalOrdenServicio(opts = {}) {
             <label class="check-inline"><input type="checkbox" id="os-cambio" ${st.cambio_gas ? "checked" : ""}> Cambio de gas</label>
             <label class="check-inline"><input type="checkbox" id="os-rob" ${st.robinete ? "checked" : ""}> Cambio de robinete</label>
             <label class="check-inline"><input type="checkbox" id="os-otro" ${st.otro ? "checked" : ""}> Otro</label>
+            ${((state.caja && state.caja.precios) || []).filter((p) => p.tipo === "servicio" && !["serv:robinete", "serv:ph_chico", "serv:ph_grande", "serv:cambio_gas_chico", "serv:cambio_gas_grande"].includes(p.clave)).map((p) =>
+              `<label class="check-inline"><input type="checkbox" data-os-extra="${esc(p.clave)}" ${st.extras.includes(p.clave) ? "checked" : ""}> ${esc(p.nombre)}</label>`
+            ).join("")}
           </div>
         </div>
         <div class="field full" id="os-otro-wrap" ${st.otro ? "" : "hidden"}>
@@ -6263,6 +6306,9 @@ function abrirModalOrdenServicio(opts = {}) {
       $("#os-otro-wrap").hidden = !st.otro;
       pintarTotal();
     };
+    document.querySelectorAll("[data-os-extra]").forEach((el) => {
+      el.addEventListener("change", bindCalc);
+    });
     ["os-cap", "os-ph", "os-cambio", "os-rob", "os-otro", "os-otro-monto", "os-detalle", "os-fc", "os-medio"].forEach((id) => {
       const el = document.getElementById(id);
       if (el) el.addEventListener("change", bindCalc);
@@ -6293,7 +6339,7 @@ function abrirModalOrdenServicio(opts = {}) {
       if (!st.telefono.trim()) { toast("Falta el teléfono", true); return; }
       if (!st.direccion.trim()) { toast("Falta la dirección", true); return; }
       if (!st.descripcion_item.trim()) { toast("Describí qué deja el cliente", true); return; }
-      if (!st.ph && !st.cambio_gas && !st.robinete && !st.otro) {
+      if (!st.ph && !st.cambio_gas && !st.robinete && !st.otro && !(st.extras || []).length) {
         toast("Elegí al menos un trabajo", true);
         return;
       }
@@ -6314,6 +6360,7 @@ function abrirModalOrdenServicio(opts = {}) {
             capacidad: st.capacidad,
             trabajos,
             robinete: st.robinete,
+            servicios: st.extras || [],
             detalle: st.detalle,
             otro_monto: st.otro_monto,
             facturar: st.facturar,
@@ -9258,6 +9305,7 @@ function tabsCompras(activo) {
     ["compras", "🧾 Factura proveedor", "#/compras"],
     ["ordenes", "📋 Órdenes de compra", "#/compras/ordenes"],
     ["notas", "📄 NC / ND", "#/compras/notas"],
+    ["pagos", "💸 Órdenes de pago", "#/compras/pagos"],
     ["cuenta", "📉 Cuentas corrientes", "#/compras/cuenta"],
     ["stats", "📊 Estadística y búsqueda", "#/compras/estadisticas"],
     ["proveedores", "🏭 Proveedores", "#/proveedores"],
@@ -9284,11 +9332,21 @@ function membreteLineas(cfg) {
 }
 
 function codAfipTipo(tipo) {
-  return ({ factura_a: "01", factura_b: "06", factura_c: "11", factura_x: "99", recibo: "15", remito_interno: "91", orden_pago: "99" })[tipo] || "00";
+  return ({
+    factura_a: "01", factura_b: "06", factura_c: "11", factura_x: "99",
+    nota_debito_a: "02", nota_debito_b: "07", nota_debito_c: "12",
+    nota_credito_a: "03", nota_credito_b: "08", nota_credito_c: "13",
+    recibo: "15", remito_interno: "91", orden_pago: "99",
+  })[tipo] || "00";
 }
 
 function letraDocTipo(tipo) {
-  return ({ factura_a: "A", factura_b: "B", factura_c: "C", factura_x: "X", recibo: "R", remito_interno: "R", orden_pago: "OP" })[tipo] || "X";
+  return ({
+    factura_a: "A", factura_b: "B", factura_c: "C", factura_x: "X",
+    nota_debito_a: "A", nota_debito_b: "B", nota_debito_c: "C",
+    nota_credito_a: "A", nota_credito_b: "B", nota_credito_c: "C",
+    recibo: "R", remito_interno: "R", orden_pago: "OP",
+  })[tipo] || "X";
 }
 
 function labelDocTipo(tipo) {
@@ -9297,6 +9355,12 @@ function labelDocTipo(tipo) {
     factura_b: "FACTURA B",
     factura_c: "FACTURA C",
     factura_x: "FACTURA X",
+    nota_credito_a: "NOTA DE CRÉDITO A",
+    nota_credito_b: "NOTA DE CRÉDITO B",
+    nota_credito_c: "NOTA DE CRÉDITO C",
+    nota_debito_a: "NOTA DE DÉBITO A",
+    nota_debito_b: "NOTA DE DÉBITO B",
+    nota_debito_c: "NOTA DE DÉBITO C",
     recibo: "RECIBO",
     remito_interno: "REMITO",
     orden_pago: "ORDEN DE PAGO",
@@ -9629,6 +9693,105 @@ async function vistaCompraCuentas() {
     </div>`;
 }
 
+async function vistaOrdenesPago() {
+  setNav("compras-pagos");
+  const [pagos, cuentas, cheques] = await Promise.all([
+    api("/api/compras/pagos"),
+    api("/api/compras/cuentas"),
+    api("/api/caja/cheques?estado=en_cartera").catch(() => ({ cheques: [] })),
+  ]);
+  const lista = pagos.pagos || [];
+  const provs = cuentas.cuentas || [];
+  const cartera = cheques.cheques || [];
+  app().innerHTML = `
+    <h1>Órdenes de pago</h1>
+    ${tabsCompras("pagos")}
+    <p class="lead">Imputá a la cuenta corriente de un proveedor (descuenta deuda) o emití una orden genérica (alquiler, servicios, etc.).</p>
+    <div class="card">
+      <h3 style="margin-top:0">Nueva orden</h3>
+      <form id="form-op" class="grid form">
+        <div class="field full">
+          <label class="check-inline"><input type="checkbox" id="op-gen"> Orden genérica (sin proveedor / no toca una cuenta)</label>
+        </div>
+        <div class="field" id="op-wrap-prov"><label>Proveedor</label>
+          <select name="proveedor_id" id="op-prov">
+            <option value="">Elegir…</option>
+            ${provs.map((p) => `<option value="${p.proveedor_id}">${esc(p.nombre)} · deuda ${money(p.deuda)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="field full"><label>Concepto</label><input name="concepto" id="op-concepto" required placeholder="Ej. Pago factura 0003-00000012 / Alquiler noviembre"></div>
+        <div class="field"><label>Fecha</label><input name="fecha" type="date" value="${hoyInput()}" required></div>
+        <div class="field"><label>Medio</label>
+          <select name="medio" id="op-medio">
+            <option value="transferencia">Transferencia</option>
+            <option value="efectivo">Efectivo</option>
+            <option value="cheque">Cheque / ECHEQ de cartera</option>
+          </select>
+        </div>
+        <div class="field" id="op-wrap-imp"><label>Importe</label><input name="importe" inputmode="decimal" required placeholder="0,00"></div>
+        <div class="field" id="op-wrap-ch" hidden><label>Cheque</label>
+          <select name="cheque_id">
+            <option value="">Elegir…</option>
+            ${cartera.map((c) => `<option value="${c.id}" data-tipo="${esc(c.tipo || "cheque")}">${c.tipo === "echeq" ? "ECHEQ" : "Cheque"} ${esc(c.numero)} · ${money(c.monto)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="field full"><button class="btn copper" type="submit">Emitir orden de pago</button></div>
+      </form>
+    </div>
+    <div class="card table-wrap" style="margin-top:12px">
+      <table>
+        <thead><tr><th>Fecha</th><th>Número</th><th>Proveedor / concepto</th><th>Medio</th><th>Importe</th><th></th></tr></thead>
+        <tbody>
+          ${lista.length ? lista.map((p) => `<tr>
+            <td class="mono">${fmtFecha(p.fecha)}</td>
+            <td class="mono"><a href="#/compras/recibo/${p.id}">${esc(p.numero)}</a></td>
+            <td>${esc(p.proveedor_nombre || "Genérica")} ${p.concepto ? `<br><small>${esc(p.concepto)}</small>` : ""}</td>
+            <td>${esc(medioPagoLabel(p.medio))}</td>
+            <td class="mono">${money(p.importe)}</td>
+            <td><a class="btn ghost" href="#/compras/recibo/${p.id}">Ver</a></td>
+          </tr>`).join("") : `<tr><td colspan="6" class="empty">Todavía no hay órdenes de pago.</td></tr>`}
+        </tbody>
+      </table>
+    </div>`;
+  const gen = $("#op-gen");
+  const medio = $("#op-medio");
+  const sync = () => {
+    $("#op-wrap-prov").hidden = !!gen.checked;
+    const ch = medio.value === "cheque";
+    $("#op-wrap-imp").hidden = ch;
+    $("#op-wrap-ch").hidden = !ch;
+  };
+  gen.onchange = sync;
+  medio.onchange = sync;
+  $("#form-op").onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = Object.fromEntries(new FormData(e.target).entries());
+    const body = {
+      fecha: fd.fecha,
+      medio: fd.medio,
+      concepto: fd.concepto,
+      observaciones: fd.concepto,
+      generica: gen.checked,
+      tipo: "orden_pago",
+    };
+    if (!gen.checked) {
+      if (!fd.proveedor_id) return toast("Elegí el proveedor o marcá orden genérica", true);
+      body.proveedor_id = Number(fd.proveedor_id);
+    }
+    if (fd.medio === "cheque") {
+      if (!fd.cheque_id) return toast("Elegí un cheque", true);
+      body.cheque_id = Number(fd.cheque_id);
+    } else {
+      body.importe = fd.importe;
+    }
+    try {
+      const r = await api("/api/compras/pagos", { method: "POST", body });
+      toast("Orden " + (r.numero || "") + " emitida");
+      location.hash = "#/compras/recibo/" + r.id;
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
 async function vistaCompraCuenta(pid) {
   setNav("compras-cuenta");
   const [data, cheques] = await Promise.all([
@@ -9809,12 +9972,13 @@ async function vistaConfigCaja() {
           if (!serv.length) return "";
           return `
             <h3 style="margin:18px 0 8px">🔧 Órdenes de servicio</h3>
-            <p class="lead">PH, cambio de gas y robinete. Se usan en Cobrar → Orden de servicio.</p>
-            <div class="precio-grid precio-grid-2" style="margin-bottom:8px"><strong>Concepto</strong><strong>Precio</strong></div>
+            <p class="lead">Artículos que se marcan en Cobrar → Orden de servicio. Podés agregar o quitar.</p>
+            <div class="precio-grid precio-grid-3" style="margin-bottom:8px"><strong>Concepto</strong><strong>Precio</strong><strong></strong></div>
             ${serv.map((s) => `
-              <div class="precio-grid precio-grid-2">
+              <div class="precio-grid precio-grid-3">
                 <div><strong>${esc(s.nombre)}</strong><br><small class="mono">${esc(s.clave)}</small></div>
                 <div class="field"><input name="${esc(s.clave)}" inputmode="decimal" value="${esc(s.precio)}"></div>
+                <div><button type="button" class="btn ghost" data-del-serv="${esc(s.clave)}" style="color:#9b2c2c">Quitar</button></div>
               </div>`).join("")}`;
         })()}
         <div class="toolbar" style="margin-top:12px"><button class="btn copper" type="submit">Guardar precios</button></div>
@@ -9835,6 +9999,13 @@ async function vistaConfigCaja() {
         <div class="field"><label>Precio gas</label><input name="precio" inputmode="decimal" value="0"></div>
         <div class="field"><label>Precio regulador</label><input name="precio_regulador" inputmode="decimal" value="0"></div>
         <div class="field full"><button class="btn copper" type="submit">Agregar gas</button></div>
+      </form>
+      <form id="form-serv-nuevo" class="grid form" style="margin-top:18px;padding-top:14px;border-top:1px solid var(--line)">
+        <div class="field"><label>Nuevo artículo de orden de servicio</label>
+          <input name="nombre" required placeholder="Ej. Pintura de tubo" autocomplete="off">
+        </div>
+        <div class="field"><label>Precio</label><input name="precio" inputmode="decimal" value="0"></div>
+        <div class="field full"><button class="btn copper" type="submit">Agregar artículo</button></div>
       </form>
     </div>
 
@@ -9886,6 +10057,25 @@ async function vistaConfigCaja() {
       route();
     } catch (err) { toast(err.message, true); }
   };
+  $("#form-serv-nuevo")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const body = Object.fromEntries(new FormData(e.target).entries());
+    try {
+      await api("/api/caja/precios/servicio", { method: "POST", body });
+      toast("Artículo de servicio agregado");
+      route();
+    } catch (err) { toast(err.message, true); }
+  });
+  app().querySelectorAll("[data-del-serv]").forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm("¿Quitar este artículo de las órdenes de servicio?")) return;
+      try {
+        await api("/api/caja/precios/servicio/" + encodeURIComponent(b.dataset.delServ), { method: "DELETE" });
+        toast("Artículo quitado");
+        route();
+      } catch (err) { toast(err.message, true); }
+    };
+  });
   $("#form-gas-nuevo").onsubmit = async (e) => {
     e.preventDefault();
     const body = Object.fromEntries(new FormData(e.target).entries());
@@ -10039,7 +10229,7 @@ async function vistaComprobanteImprimir(id) {
   const c = data.comprobante || {};
   const cfg = data.empresa || {};
   const lineas = membreteLineas(cfg);
-  const letra = ({ factura_a: "A", factura_b: "B", factura_c: "C", factura_x: "X", recibo: "R", remito_interno: "R" })[c.tipo] || "X";
+  const letra = letraDocTipo(c.tipo);
   const cod = codAfipTipo(c.tipo);
   const items = c.items || [];
   const nomArchivo = `${c.tipo_label || "Comprobante"}_${c.numero_txt || id}`;
@@ -10050,6 +10240,7 @@ async function vistaComprobanteImprimir(id) {
       <a class="btn ghost" href="#/deudas?cliente_id=${c.cliente_id}">Cuenta corriente</a>
       <a class="btn ghost" href="#/ventas">Ventas</a>
       <a class="btn ghost" href="#/facturar">Nueva factura</a>
+      ${["factura_a", "factura_b", "factura_c"].includes(c.tipo) ? `<button type="button" class="btn secondary" id="btn-nc">Nota de crédito AFIP</button>` : ""}
     </div>
     <article class="recibo comprobante-print" id="art-comp-print">
       <div class="comp-copia">ORIGINAL</div>
@@ -10109,6 +10300,14 @@ async function vistaComprobanteImprimir(id) {
     <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF». O <b>Descargar</b> el HTML y abrilo después.</p>`;
   $("#btn-print-comp").onclick = () => window.print();
   $("#btn-dl-comp").onclick = () => descargarArticuloPrint("#art-comp-print", nomArchivo);
+  $("#btn-nc")?.addEventListener("click", async () => {
+    if (!confirm("¿Emitir nota de crédito por el total de esta factura en ARCA?")) return;
+    try {
+      const r = await api("/api/caja/comprobantes/" + id + "/nota-credito", { method: "POST", body: {} });
+      toast("NC " + (r.comprobante?.numero_txt || "") + (r.comprobante?.cae ? " · CAE " + r.comprobante.cae : ""));
+      if (r.comprobante?.id) location.hash = "#/comprobante/" + r.comprobante.id + "/imprimir";
+    } catch (err) { toast(err.message, true); }
+  });
 }
 
 async function vistaReciboCliente(id) {
@@ -10813,6 +11012,7 @@ async function route() {
       if (!puede("admin")) return vistaInicio();
       if (parts[1] === "cuenta" && parts[2]) return vistaCompraCuenta(parts[2]);
       if (parts[1] === "cuenta") return vistaCompraCuentas();
+      if (parts[1] === "pagos") return vistaOrdenesPago();
       if (parts[1] === "historial") return vistaCompraHistorial(params);
       if (parts[1] === "recibo" && parts[2]) return vistaReciboPago(parts[2]);
       if (parts[1] === "ordenes") return vistaCompras(params, "ordenes");

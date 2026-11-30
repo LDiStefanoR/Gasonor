@@ -362,7 +362,8 @@ async function handleApiInner(ctx: APIContext) {
   }
 
   if (key === "GET /api/sesion") {
-    return json({ ok: true, usuario: u });
+    const { versionApp } = await import("./version");
+    return json({ ok: true, usuario: u, ...versionApp() });
   }
 
   if (!u) return err("Debe iniciar sesión.", 401);
@@ -378,6 +379,14 @@ async function handleApiInner(ctx: APIContext) {
       Object.assign(config, await resumenAfip());
     } catch {
       /* AFIP opcional */
+    }
+    try {
+      const { versionApp } = await import("./version");
+      const v = versionApp();
+      config.app_version = v.version;
+      config.app_version_label = v.label;
+    } catch {
+      /* ok */
     }
     return json({ ok: true, config });
   }
@@ -630,6 +639,11 @@ async function handleApiInner(ctx: APIContext) {
     if (!cuit) return err("El CUIT es obligatorio.");
     let facturaTipo = String(data.factura_tipo || "").trim().toLowerCase();
     if (!["ri", "exento", "a", "b", "c", "x"].includes(facturaTipo)) facturaTipo = "";
+    let condPago: number | null = null;
+    if (data.condicion_pago_id != null && String(data.condicion_pago_id) !== "") {
+      const n = Number(data.condicion_pago_id);
+      if (Number.isFinite(n) && n > 0) condPago = n;
+    }
     let codigo = String(data.codigo || "").trim();
     if (!codigo) {
       const rows = await all("SELECT codigo FROM clientes");
@@ -641,7 +655,7 @@ async function handleApiInner(ctx: APIContext) {
     }
     try {
       const r = await run(
-        "INSERT INTO clientes (codigo, nombre, direccion, telefono, cuit, factura_tipo, localidad, provincia, activo, creado_en) VALUES (?,?,?,?,?,?,?,?,1,?)",
+        "INSERT INTO clientes (codigo, nombre, direccion, telefono, cuit, factura_tipo, localidad, provincia, condicion_pago_id, activo, creado_en) VALUES (?,?,?,?,?,?,?,?,?,1,?)",
         [
           codigo,
           nombre,
@@ -651,6 +665,7 @@ async function handleApiInner(ctx: APIContext) {
           facturaTipo || null,
           String(data.localidad || "").trim(),
           String(data.provincia || "").trim(),
+          condPago,
           ahora(),
         ],
       );
@@ -717,8 +732,13 @@ async function handleApiInner(ctx: APIContext) {
       const v = String(data.factura_tipo || "").trim().toLowerCase();
       facturaTipo = ["ri", "exento", "a", "b", "c", "x"].includes(v) ? v : null;
     }
+    let condPago = row.condicion_pago_id != null ? Number(row.condicion_pago_id) : null;
+    if ("condicion_pago_id" in data) {
+      const n = Number(data.condicion_pago_id);
+      condPago = Number.isFinite(n) && n > 0 ? n : null;
+    }
     await run(
-      `UPDATE clientes SET codigo=?, nombre=?, direccion=?, telefono=?, cuit=?, localidad=?, provincia=?, activo=?, factura_tipo=? WHERE id=?`,
+      `UPDATE clientes SET codigo=?, nombre=?, direccion=?, telefono=?, cuit=?, localidad=?, provincia=?, activo=?, factura_tipo=?, condicion_pago_id=? WHERE id=?`,
       [
         String(data.codigo ?? row.codigo ?? "").trim(),
         nombre,
@@ -729,6 +749,7 @@ async function handleApiInner(ctx: APIContext) {
         String(data.provincia ?? row.provincia ?? "").trim(),
         data.activo === undefined ? Number(row.activo) : data.activo ? 1 : 0,
         facturaTipo,
+        condPago,
         cid,
       ],
     );
@@ -2141,7 +2162,7 @@ async function handleApiInner(ctx: APIContext) {
 
   if (key === "GET /api/compras/cuentas") {
     if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
-    const provs = await all("SELECT id, nombre, cuit FROM proveedores WHERE activo=1 ORDER BY nombre");
+    const provs = await all("SELECT id, nombre, cuit FROM proveedores WHERE activo=1 AND IFNULL(clase,'')!='gasto' ORDER BY nombre");
     const cuentas = [];
     let deudaTotal = 0;
     for (const p of provs) {
@@ -2190,14 +2211,32 @@ async function handleApiInner(ctx: APIContext) {
   if (key === "POST /api/compras/pagos") {
     if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
     const data = await body(ctx);
-    const pid = Number(data.proveedor_id);
-    if (!pid) return err("Elegí el proveedor.");
-    const prov = await one("SELECT * FROM proveedores WHERE id=? AND activo=1", [pid]);
-    if (!prov) return err("Proveedor no encontrado.");
+    const generica = [1, true, "1", "true", "si", "sí"].includes(data.generica as never)
+      || String(data.tipo || "") === "orden_pago_generica";
+    let pid = Number(data.proveedor_id) || 0;
+    let prov: Record<string, unknown> | null = null;
+    if (!generica) {
+      if (!pid) return err("Elegí el proveedor o marcá orden de pago genérica.");
+      prov = await one("SELECT * FROM proveedores WHERE id=? AND activo=1", [pid]);
+      if (!prov) return err("Proveedor no encontrado.");
+    } else {
+      let gen = await one("SELECT * FROM proveedores WHERE nombre=? LIMIT 1", ["OP GENÉRICA"]);
+      if (!gen) {
+        const insG = await run(
+          "INSERT INTO proveedores (nombre, direccion, telefono, activo, creado_en, clase) VALUES (?,?,?,1,?,?)",
+          ["OP GENÉRICA", "", "", ahora(), "gasto"],
+        );
+        gen = await one("SELECT * FROM proveedores WHERE id=?", [Number(insG.lastInsertRowid)]);
+      }
+      pid = Number(gen?.id || 0);
+      prov = gen;
+    }
     let medio = String(data.medio || "efectivo").trim().toLowerCase();
     if (!["efectivo", "transferencia", "cheque", "echeq"].includes(medio)) return err("Medio de pago inválido.");
     const fecha = parseFecha(String(data.fecha || ""));
+    const concepto = String(data.concepto || data.observaciones || "").trim();
     const obs = String(data.observaciones || "").trim();
+    if (generica && !concepto) return err("En una orden genérica escribí el concepto.");
     let chequeId: number | null = null;
     let importe = 0;
     if (medio === "cheque" || medio === "echeq") {
@@ -2213,23 +2252,35 @@ async function handleApiInner(ctx: APIContext) {
       if (importe <= 0) return err("Ingresá el importe del pago.");
     }
     const nxt = await one("SELECT COALESCE(MAX(id),0)+1 AS n FROM pagos_proveedor");
-    const numero = `R-${String(Number(nxt?.n || 1)).padStart(6, "0")}`;
+    const pref = generica || String(data.tipo || "").includes("orden") ? "OP" : "R";
+    const numero = `${pref}-${String(Number(nxt?.n || 1)).padStart(6, "0")}`;
+    const tipoPago = generica ? "orden_pago_generica" : "orden_pago";
     const ins = await run(
       `INSERT INTO pagos_proveedor (
-        proveedor_id, fecha, importe, medio, numero, cheque_id, observaciones, usuario_id, creado_en
-      ) VALUES (?,?,?,?,?,?,?,?,?)`,
-      [pid, fecha, importe, medio, numero, chequeId, obs, u.id, ahora()],
+        proveedor_id, fecha, importe, medio, numero, cheque_id, observaciones, usuario_id, creado_en, tipo, concepto
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      [pid || null, fecha, importe, medio, numero, chequeId, obs, u.id, ahora(), tipoPago, concepto],
     );
     const pagoId = Number(ins.lastInsertRowid);
     if (chequeId) {
       await run(
         `INSERT INTO cheque_endosos (cheque_id, fecha, endosatario, observaciones, usuario_id, creado_en)
          VALUES (?,?,?,?,?,?)`,
-        [chequeId, fecha, String(prov.nombre), `Pago ${numero}`, u.id, ahora()],
+        [chequeId, fecha, String(prov?.nombre || concepto || "Orden de pago"), `Pago ${numero}`, u.id, ahora()],
       );
       await run("UPDATE cheques SET estado='endosado', actualizado_en=? WHERE id=?", [ahora(), chequeId]);
     }
     return json({ ok: true, id: pagoId, numero });
+  }
+
+  if (key === "GET /api/compras/pagos") {
+    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    const pagos = await all(
+      `SELECT g.*, p.nombre AS proveedor_nombre
+       FROM pagos_proveedor g LEFT JOIN proveedores p ON p.id=g.proveedor_id
+       ORDER BY g.id DESC LIMIT 250`,
+    );
+    return json({ ok: true, pagos });
   }
 
   const pagoUno = path.match(/^\/api\/compras\/pagos\/(\d+)$/);
@@ -2240,7 +2291,7 @@ async function handleApiInner(ctx: APIContext) {
               p.direccion AS proveedor_direccion, p.telefono AS proveedor_telefono,
               u.nombre AS usuario_nombre
        FROM pagos_proveedor g
-       JOIN proveedores p ON p.id=g.proveedor_id
+       LEFT JOIN proveedores p ON p.id=g.proveedor_id
        LEFT JOIN usuarios u ON u.id=g.usuario_id
        WHERE g.id=?`,
       [Number(pagoUno[1])],
