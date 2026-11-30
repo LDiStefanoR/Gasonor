@@ -261,7 +261,170 @@ export async function ensureCaja() {
     total REAL NOT NULL DEFAULT 0,
     precio_clave TEXT
   )`);
+  await run(`CREATE TABLE IF NOT EXISTS cobros (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    numero INTEGER NOT NULL,
+    numero_txt TEXT NOT NULL,
+    fecha TEXT NOT NULL,
+    hora TEXT NOT NULL,
+    cliente_id INTEGER,
+    cliente_nombre TEXT,
+    cliente_cuit TEXT,
+    total REAL NOT NULL DEFAULT 0,
+    medio_pago TEXT NOT NULL DEFAULT 'efectivo',
+    observaciones TEXT,
+    usuario_id INTEGER,
+    creado_en TEXT NOT NULL
+  )`);
+  await run(`CREATE TABLE IF NOT EXISTS cobro_aplicaciones (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cobro_id INTEGER NOT NULL,
+    comprobante_id INTEGER NOT NULL,
+    monto REAL NOT NULL DEFAULT 0
+  )`);
+  await run("INSERT OR IGNORE INTO comprobante_series (tipo, siguiente) VALUES ('recibo_interno', 1)");
+  for (const [k, v] of [
+    ["iibb", "021-080347-7"],
+    ["inicio_actividades", "1980-04-20"],
+    ["web", "www.gasonorsrl.com.ar"],
+    ["email", "info@gasonorsrl.com.ar"],
+    ["telefono", "(0341) 464-9500/04"],
+  ] as const) {
+    await run("INSERT OR IGNORE INTO config (clave, valor) VALUES (?, ?)", [k, v]);
+  }
   cajaReady = true;
+}
+
+const LABELS_CBTE: Record<string, string> = {
+  factura_a: "Factura A", factura_b: "Factura B", factura_c: "Factura C", factura_x: "Factura X",
+  nota_credito_a: "Nota de crédito A", nota_credito_b: "Nota de crédito B", nota_credito_c: "Nota de crédito C",
+  nota_debito_a: "Nota de débito A", nota_debito_b: "Nota de débito B", nota_debito_c: "Nota de débito C",
+  recibo: "Recibo", remito_interno: "Remito interno",
+};
+
+async function cfgEmpresa() {
+  const cfgRows = await all("SELECT clave, valor FROM config");
+  const empresa: Record<string, string> = {};
+  for (const r of cfgRows) empresa[String(r.clave)] = String(r.valor ?? "");
+  delete empresa.afip_cert;
+  delete empresa.afip_key;
+  return empresa;
+}
+
+function conLabel(row: Record<string, unknown> | null) {
+  if (!row) return row;
+  return { ...row, tipo_label: LABELS_CBTE[String(row.tipo || "")] || String(row.tipo || "") };
+}
+
+function tipoCbteDeFicha(facturaTipo: string, fiscalBlanco: boolean, doc: string) {
+  const d = String(doc || "").trim().toLowerCase();
+  if (d === "remito" || d === "remito_interno" || d === "remito_x") return "remito_interno";
+  if (!fiscalBlanco) return "factura_x";
+  const m: Record<string, string> = {
+    ri: "factura_a",
+    a: "factura_a",
+    exento: "factura_b",
+    b: "factura_b",
+    c: "factura_c",
+    x: "factura_x",
+  };
+  return m[String(facturaTipo || "").trim().toLowerCase()] || "factura_b";
+}
+
+async function siguienteNumeroInterno(tipo: string) {
+  const ser = await one("SELECT siguiente FROM comprobante_series WHERE tipo=?", [tipo]);
+  const numero = Number(ser?.siguiente || 1);
+  await run("UPDATE comprobante_series SET siguiente=? WHERE tipo=?", [numero + 1, tipo]);
+  return { numero, numeroTxt: `0001-${String(numero).padStart(8, "0")}` };
+}
+
+async function clienteConsumidorFinal() {
+  const exist = await one(
+    `SELECT * FROM clientes
+     WHERE activo=1 AND (
+       UPPER(IFNULL(codigo,'')) IN ('CF','C.F.','CONS.FINAL')
+       OR UPPER(IFNULL(nombre,'')) IN ('CONSUMIDOR FINAL','CONSUMIDOR FIN','CF')
+     )
+     ORDER BY id LIMIT 1`,
+  );
+  if (exist) return exist;
+  try {
+    const r = await run(
+      "INSERT INTO clientes (codigo, nombre, factura_tipo, activo, creado_en) VALUES (?,?,?,?,?)",
+      ["CF", "CONSUMIDOR FINAL", "x", 1, ahora()],
+    );
+    return await one("SELECT * FROM clientes WHERE id=?", [Number(r.lastInsertRowid)]);
+  } catch {
+    return await one("SELECT * FROM clientes WHERE UPPER(IFNULL(nombre,'')) LIKE 'CONSUMIDOR%' LIMIT 1");
+  }
+}
+
+async function insertarComprobanteVenta(opts: {
+  tipo: string;
+  vid: number;
+  fecha: string;
+  clienteId: number | null;
+  clienteNombre: string;
+  clienteCuit: string;
+  total: number;
+  saldo: number;
+  estado: string;
+  obs: string;
+  usuarioId: number;
+  items: Array<{ descripcion: string; cantidad: number; precio: number; total: number; precio_clave?: string }>;
+  afip?: {
+    cae: string;
+    cae_vto: string;
+    numero: number;
+    numero_txt: string;
+    punto_venta: string;
+    tipo_afip: string;
+    neto?: number;
+    iva?: number;
+    alicuota?: number;
+  } | null;
+}) {
+  const t = ahora();
+  let numero = opts.afip?.numero || 0;
+  let numeroTxt = opts.afip?.numero_txt || "";
+  if (!numeroTxt) {
+    const n = await siguienteNumeroInterno(opts.tipo);
+    numero = n.numero;
+    numeroTxt = n.numeroTxt;
+  }
+  const neto = opts.afip?.neto ?? opts.total;
+  const iva = opts.afip?.iva ?? 0;
+  const alic = opts.afip?.alicuota ?? (opts.tipo === "factura_a" || opts.tipo === "factura_b" ? 21 : 0);
+  const ins = await run(
+    `INSERT INTO comprobantes (
+      tipo, numero, numero_txt, fecha, cliente_id, cliente_nombre, cliente_cuit,
+      estado, total, saldo, observaciones, venta_caja_id,
+      cae, cae_vto, punto_venta_afip, tipo_afip,
+      usuario_id, creado_en, actualizado_en,
+      fecha_vencimiento, condicion_pago_id, recargo, descuento, subtotal,
+      neto, iva, iva_alicuota
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [
+      opts.tipo, numero, numeroTxt, opts.fecha, opts.clienteId, opts.clienteNombre, opts.clienteCuit || null,
+      opts.estado, opts.total, opts.saldo, opts.obs, opts.vid,
+      opts.afip?.cae || null, opts.afip?.cae_vto || null, opts.afip?.punto_venta || null, opts.afip?.tipo_afip || null,
+      opts.usuarioId, t, t,
+      opts.fecha, null, 0, 0, opts.total,
+      neto, iva, alic,
+    ],
+  );
+  const cid = Number((ins as { lastInsertRowid?: number | bigint }).lastInsertRowid || 0);
+  if (!cid) return null;
+  for (const it of opts.items) {
+    await run(
+      `INSERT INTO comprobante_items (
+        comprobante_id, descripcion, cantidad, precio_unitario, subtotal,
+        tubo_id, articulo_id, precio_caja_clave
+      ) VALUES (?,?,?,?,?,?,?,?)`,
+      [cid, it.descripcion, it.cantidad, it.precio, it.total, null, null, it.precio_clave || ""],
+    );
+  }
+  return await one("SELECT * FROM comprobantes WHERE id=?", [cid]);
 }
 
 function parseMonto(valor: unknown): number {
@@ -1058,8 +1221,13 @@ export async function handleCaja(
     }
 
     const fiscal = String(data.fiscal || "").trim().toLowerCase();
-    const cbte = String(data.cbte || "factura_b").trim().toLowerCase();
-    const quiereAfip = facturar && ["afip", "blanco", "blanca"].includes(fiscal) && ["factura_a", "factura_b", "factura_c"].includes(cbte);
+    const docPedido = String(data.doc || data.cbte || "").trim().toLowerCase();
+    const fiscalBlanco = facturar && ["afip", "blanco", "blanca"].includes(fiscal);
+    if (fiscalBlanco && !cliente_id) {
+      return err("En blanco hay que elegir el cliente: el tipo de factura sale de su ficha de IVA.");
+    }
+    const cbte = tipoCbteDeFicha(clienteFacturaTipo, fiscalBlanco, docPedido);
+    const quiereAfip = fiscalBlanco && ["factura_a", "factura_b", "factura_c"].includes(cbte);
     let afipComp: {
       cae: string;
       cae_vto: string;
@@ -1158,43 +1326,53 @@ export async function handleCaja(
       try { await run("UPDATE ventas_caja SET cheque_id=? WHERE id=?", [chequeId, vid]); } catch { /* ok */ }
     }
     let comprobanteOut: Record<string, unknown> | null = null;
-    if (afipComp) {
-      const insFc = await run(
-        `INSERT INTO comprobantes (
-          tipo, numero, numero_txt, fecha, cliente_id, cliente_nombre, cliente_cuit,
-          estado, total, saldo, observaciones, venta_caja_id,
-          cae, cae_vto, punto_venta_afip, tipo_afip,
-          usuario_id, creado_en, actualizado_en,
-          fecha_vencimiento, condicion_pago_id, recargo, descuento, subtotal,
-          neto, iva, iva_alicuota
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [
-          cbte, afipComp.numero, afipComp.numero_txt, hoy(), cliente_id, cliente_nombre, cliente_cuit || null,
-          "pagado", total, 0, descripcion, vid,
-          afipComp.cae, afipComp.cae_vto, afipComp.punto_venta, afipComp.tipo_afip,
-          u.id, t, t,
-          hoy(), null, 0, 0, total,
-          afipComp.neto ?? total, afipComp.iva ?? 0, afipComp.alicuota ?? 21,
-        ],
-      );
-      const cid = Number((insFc as { lastInsertRowid?: number | bigint }).lastInsertRowid || 0);
-      if (cid) {
-        for (const it of aGuardar) {
+    if (tipo !== "salida") {
+      if (!cliente_id) {
+        const cf = await clienteConsumidorFinal();
+        if (cf) {
+          cliente_id = Number(cf.id);
+          cliente_nombre = String(cf.nombre || "CONSUMIDOR FINAL");
+          cliente_cuit = String(cf.cuit || "");
           await run(
-            `INSERT INTO comprobante_items (
-              comprobante_id, descripcion, cantidad, precio_unitario, subtotal,
-              tubo_id, articulo_id, precio_caja_clave
-            ) VALUES (?,?,?,?,?,?,?,?)`,
-            [cid, it.descripcion, it.cantidad, it.precio, it.total, null, null, it.precio_clave || ""],
+            "UPDATE ventas_caja SET cliente_id=?, cliente_nombre=?, cliente_cuit=? WHERE id=?",
+            [cliente_id, cliente_nombre, cliente_cuit || null, vid],
           );
+        } else {
+          cliente_nombre = cliente_nombre || "CONSUMIDOR FINAL";
         }
-        comprobanteOut = await one("SELECT * FROM comprobantes WHERE id=?", [cid]);
-      } else {
-        comprobanteOut = {
-          cae: afipComp.cae,
-          numero_txt: afipComp.numero_txt,
-          cae_vto: afipComp.cae_vto,
-        };
+      }
+      comprobanteOut = await insertarComprobanteVenta({
+        tipo: cbte,
+        vid,
+        fecha: hoy(),
+        clienteId: cliente_id,
+        clienteNombre: cliente_nombre || "CONSUMIDOR FINAL",
+        clienteCuit: cliente_cuit,
+        total,
+        saldo: 0,
+        estado: "pagado",
+        obs: descripcion,
+        usuarioId: Number(u.id),
+        items: aGuardar.map((it) => ({
+          descripcion: it.descripcion,
+          cantidad: it.cantidad,
+          precio: it.precio,
+          total: it.total,
+          precio_clave: it.precio_clave,
+        })),
+        afip: afipComp,
+      });
+      if (afipComp && comprobanteOut) {
+        try {
+          await run(
+            "UPDATE ventas_caja SET afip_cae=?, afip_numero=?, estado_factura=? WHERE id=?",
+            [afipComp.cae, afipComp.numero_txt, "facturado", vid],
+          );
+        } catch { /* columnas opcionales */ }
+      } else if (comprobanteOut) {
+        try {
+          await run("UPDATE ventas_caja SET estado_factura=? WHERE id=?", ["facturado", vid]);
+        } catch { /* ok */ }
       }
     }
     return json({ ok: true, venta: await filaVenta(vid), comprobante: comprobanteOut });
@@ -1346,36 +1524,141 @@ export async function handleCaja(
         subtotal: it.subtotal != null ? it.subtotal : it.total,
       }));
     }
-    const cfgRows = await all("SELECT clave, valor FROM config");
-    const empresa: Record<string, string> = {};
-    for (const r of cfgRows) empresa[String(r.clave)] = String(r.valor ?? "");
+    const empresa = await cfgEmpresa();
     const doc = String(venta.tipo || "") === "salida" ? "orden_pago" : "factura";
+    const comprobante = await one(
+      "SELECT * FROM comprobantes WHERE venta_caja_id=? ORDER BY id DESC LIMIT 1",
+      [vid],
+    );
     return json({
       ok: true,
       venta,
       items,
       empresa,
-      comprobante: null,
+      comprobante: comprobante ? conLabel(comprobante) : null,
       doc,
     });
   }
 
+  const aComp = path.match(/^\/api\/caja\/ventas\/(\d+)\/a-comprobante$/);
+  if (method === "POST" && aComp) {
+    if (!puede(u, "admin", "cobrador")) return err("No tiene permiso para esta acción.", 403);
+    const vid = Number(aComp[1]);
+    const venta = await filaVenta(vid);
+    if (!venta) return err("Venta no encontrada.", 404);
+    if (String(venta.tipo) === "salida") return err("Una salida no es factura.");
+    const ya = await one("SELECT * FROM comprobantes WHERE venta_caja_id=? ORDER BY id DESC LIMIT 1", [vid]);
+    if (ya) return json({ ok: true, comprobante: conLabel(ya) });
+    const data = (await ctx.request.json().catch(() => ({}))) as Record<string, unknown>;
+    let clienteId = venta.cliente_id != null ? Number(venta.cliente_id) : null;
+    let clienteNombre = String(venta.cliente_nombre || "");
+    let clienteCuit = String(venta.cliente_cuit || "");
+    let facturaTipo = "";
+    if (clienteId) {
+      const cli = await one("SELECT * FROM clientes WHERE id=?", [clienteId]);
+      if (cli) {
+        facturaTipo = String(cli.factura_tipo || "");
+        clienteNombre = String(cli.nombre || clienteNombre);
+        clienteCuit = String(cli.cuit || clienteCuit);
+      }
+    }
+    if (!clienteId) {
+      const cf = await clienteConsumidorFinal();
+      if (cf) {
+        clienteId = Number(cf.id);
+        clienteNombre = String(cf.nombre || "CONSUMIDOR FINAL");
+        clienteCuit = String(cf.cuit || "");
+        facturaTipo = String(cf.factura_tipo || "x");
+      } else {
+        clienteNombre = clienteNombre || "CONSUMIDOR FINAL";
+      }
+    }
+    const fiscalBlanco = ["afip", "blanco", "blanca"].includes(String(data.fiscal || "").toLowerCase());
+    const tipoDoc = tipoCbteDeFicha(facturaTipo, fiscalBlanco, String(data.tipo || data.doc || "factura_x"));
+    let items = await all("SELECT * FROM ventas_caja_items WHERE venta_id=? ORDER BY id", [vid]);
+    if (!items.length) {
+      items = [{
+        descripcion: venta.descripcion,
+        cantidad: Number(venta.cantidad || 1),
+        precio_unitario: Number(venta.precio_unitario || venta.total || 0),
+        total: Number(venta.total || 0),
+        precio_clave: "",
+      }];
+    }
+    const total = Number(venta.total || 0);
+    const creado = await insertarComprobanteVenta({
+      tipo: tipoDoc,
+      vid,
+      fecha: String(venta.fecha || hoy()),
+      clienteId,
+      clienteNombre: clienteNombre || "CONSUMIDOR FINAL",
+      clienteCuit,
+      total,
+      saldo: 0,
+      estado: "pagado",
+      obs: String(venta.descripcion || ""),
+      usuarioId: Number(u.id),
+      items: items.map((it) => ({
+        descripcion: String(it.descripcion || ""),
+        cantidad: Number(it.cantidad || 1),
+        precio: Number(it.precio_unitario || it.precio || 0),
+        total: Number(it.total || it.subtotal || 0),
+        precio_clave: String(it.precio_clave || ""),
+      })),
+      afip: null,
+    });
+    return json({ ok: true, comprobante: conLabel(creado) });
+  }
+
   if (key === "GET /api/caja/alertas") {
     if (!puede(u, "admin", "cobrador")) return err("No tiene permiso para esta acción.", 403);
-    return json({ ok: true, alertas: [] });
+    const rows = await all(
+      `SELECT c.cliente_id, MAX(c.cliente_nombre) AS cliente_nombre,
+              COALESCE(SUM(c.saldo),0) AS saldo, MIN(c.fecha) AS desde
+       FROM comprobantes c
+       WHERE c.saldo > 0.009 AND c.tipo LIKE 'factura%'
+       GROUP BY c.cliente_id
+       ORDER BY saldo DESC LIMIT 20`,
+    );
+    const hoyIso = hoy();
+    const alertas = rows.map((r) => {
+      const desde = String(r.desde || hoyIso);
+      const d0 = new Date(desde.slice(0, 10) + "T12:00:00");
+      const d1 = new Date(hoyIso + "T12:00:00");
+      const dias = Math.max(0, Math.round((d1.getTime() - d0.getTime()) / 86400000));
+      return { ...r, dias };
+    });
+    return json({ ok: true, alertas });
   }
 
   if (key === "GET /api/caja/deudas") {
     if (!puede(u, "admin", "cobrador")) return err("No tiene permiso para esta acción.", 403);
+    const rows = await all(
+      `SELECT c.cliente_id, MAX(c.cliente_nombre) AS cliente_nombre,
+              COALESCE(SUM(c.saldo),0) AS saldo, MIN(c.fecha) AS desde,
+              COUNT(*) AS n_comprobantes
+       FROM comprobantes c
+       WHERE c.saldo > 0.009 AND c.tipo LIKE 'factura%'
+       GROUP BY c.cliente_id
+       ORDER BY saldo DESC`,
+    );
+    const hoyIso = hoy();
+    const deudas = rows.map((r) => {
+      const desde = String(r.desde || hoyIso);
+      const d0 = new Date(desde.slice(0, 10) + "T12:00:00");
+      const d1 = new Date(hoyIso + "T12:00:00");
+      const dias = Math.max(0, Math.round((d1.getTime() - d0.getTime()) / 86400000));
+      return { ...r, dias };
+    });
     return json({
       ok: true,
-      deudas: [],
-      vencidos: [],
-      proximos: [],
-      total: 0,
-      n_clientes: 0,
-      n_vencidos: 0,
-      n_proximos: 0,
+      deudas,
+      vencidos: deudas.filter((d) => Number(d.dias) > 30),
+      proximos: deudas.filter((d) => Number(d.dias) > 0 && Number(d.dias) <= 7),
+      total: deudas.reduce((s, d) => s + Number(d.saldo || 0), 0),
+      n_clientes: deudas.length,
+      n_vencidos: deudas.filter((d) => Number(d.dias) > 30).length,
+      n_proximos: deudas.filter((d) => Number(d.dias) > 0 && Number(d.dias) <= 7).length,
     });
   }
 
@@ -1393,17 +1676,25 @@ export async function handleCaja(
   if (key === "POST /api/caja/comprobantes") {
     if (!puede(u, "admin", "cobrador")) return err("No tiene permiso para esta acción.", 403);
     const data = (await ctx.request.json().catch(() => ({}))) as Record<string, unknown>;
-    const tipo = String(data.tipo || "factura_x").trim().toLowerCase();
     const tiposOk = [
       "factura_a", "factura_b", "factura_c", "factura_x", "recibo", "remito_interno",
       "nota_credito_a", "nota_credito_b", "nota_credito_c",
       "nota_debito_a", "nota_debito_b", "nota_debito_c",
     ];
-    if (!tiposOk.includes(tipo)) return err("Tipo de comprobante inválido.");
     const clienteId = Number(data.cliente_id);
     if (!clienteId) return err("Debe elegir un cliente.");
     const cli = await one("SELECT * FROM clientes WHERE id=? AND activo=1", [clienteId]);
     if (!cli) return err("Cliente inválido.");
+    const fiscalHint = String(data.fiscal || "").trim().toLowerCase();
+    const quiereAfipHint = ["afip", "blanco", "blanca"].includes(fiscalHint);
+    const tipoPedido = String(data.tipo || "").trim().toLowerCase();
+    let tipo = tipoPedido;
+    if (tipoPedido === "recibo" || tipoPedido === "remito_interno") {
+      tipo = tipoPedido;
+    } else {
+      tipo = tipoCbteDeFicha(String(cli.factura_tipo || ""), quiereAfipHint, tipoPedido);
+    }
+    if (!tiposOk.includes(tipo)) return err("Tipo de comprobante inválido.");
     const fecha = parseFecha(String(data.fecha || ""));
     const itemsIn = Array.isArray(data.items) ? data.items : [];
     if (!itemsIn.length) return err("Agregá al menos una línea.");
@@ -1478,10 +1769,7 @@ export async function handleCaja(
     let numero = 0;
     let numeroTxt = "";
 
-    if (quiereAfip) {
-      if (!["factura_a", "factura_b", "factura_c"].includes(tipo)) {
-        return err("Para facturar en blanco elegí factura A, B o C.");
-      }
+    if (quiereAfip && ["factura_a", "factura_b", "factura_c"].includes(tipo)) {
       try {
         const { emitirAfip, AfipError } = await import("./afip");
         const af = await emitirAfip({
@@ -1511,7 +1799,7 @@ export async function handleCaja(
       const ser = await one("SELECT siguiente FROM comprobante_series WHERE tipo=?", [tipo]);
       numero = Number(ser?.siguiente || 1);
       await run("UPDATE comprobante_series SET siguiente=? WHERE tipo=?", [numero + 1, tipo]);
-      numeroTxt = `00001-${String(numero).padStart(8, "0")}`;
+      numeroTxt = `0001-${String(numero).padStart(8, "0")}`;
     }
 
     const tnow = ahora();
@@ -1578,19 +1866,37 @@ export async function handleCaja(
     const cid = Number(printComp[1]);
     const comp = await one("SELECT * FROM comprobantes WHERE id=?", [cid]);
     if (!comp) return err("Comprobante no encontrado.", 404);
-    const items = await all("SELECT * FROM comprobante_items WHERE comprobante_id=? ORDER BY id", [cid]);
-    const cfgRows = await all("SELECT clave, valor FROM config");
-    const empresa: Record<string, string> = {};
-    for (const r of cfgRows) empresa[String(r.clave)] = String(r.valor ?? "");
-    const labels: Record<string, string> = {
-      factura_a: "Factura A", factura_b: "Factura B", factura_c: "Factura C", factura_x: "Factura X",
-      nota_credito_a: "Nota de crédito A", nota_credito_b: "Nota de crédito B", nota_credito_c: "Nota de crédito C",
-      nota_debito_a: "Nota de débito A", nota_debito_b: "Nota de débito B", nota_debito_c: "Nota de débito C",
-      recibo: "Recibo", remito_interno: "Remito interno",
-    };
+    const items = await all(
+      `SELECT i.*, IFNULL(p.codigo,'') AS codigo
+       FROM comprobante_items i
+       LEFT JOIN precios_caja p ON p.clave=i.precio_caja_clave
+       WHERE i.comprobante_id=? ORDER BY i.id`,
+      [cid],
+    );
+    const empresa = await cfgEmpresa();
+    const cli = comp.cliente_id
+      ? await one("SELECT * FROM clientes WHERE id=?", [comp.cliente_id])
+      : null;
+    const cond = comp.condicion_pago_id
+      ? await one("SELECT * FROM condiciones_pago WHERE id=?", [comp.condicion_pago_id])
+      : null;
+    const usr = comp.usuario_id
+      ? await one("SELECT nombre FROM usuarios WHERE id=?", [comp.usuario_id])
+      : null;
     return json({
       ok: true,
-      comprobante: { ...comp, items, tipo_label: labels[String(comp.tipo)] || String(comp.tipo) },
+      comprobante: {
+        ...conLabel(comp),
+        items,
+        cliente_direccion: cli?.direccion || "",
+        cliente_localidad: cli?.localidad || "",
+        cliente_provincia: cli?.provincia || "",
+        cliente_telefono: cli?.telefono || "",
+        cliente_codigo: cli?.codigo || "",
+        cliente_factura_tipo: cli?.factura_tipo || "",
+        condicion: cond,
+        usuario_nombre: usr?.nombre || "",
+      },
       empresa,
     });
   }
@@ -1654,7 +1960,7 @@ export async function handleCaja(
       const ser = await one("SELECT siguiente FROM comprobante_series WHERE tipo=?", [tipoNc]);
       numero = Number(ser?.siguiente || 1);
       await run("UPDATE comprobante_series SET siguiente=? WHERE tipo=?", [numero + 1, tipoNc]);
-      numeroTxt = `00001-${String(numero).padStart(8, "0")}`;
+      numeroTxt = `0001-${String(numero).padStart(8, "0")}`;
     }
     const tnow = ahora();
     const ins = await run(
@@ -1725,13 +2031,121 @@ export async function handleCaja(
     const cid = Number(ccMatch[1]);
     const cli = await one("SELECT * FROM clientes WHERE id=?", [cid]);
     if (!cli) return err("Cliente no encontrado.", 404);
+    const comprobantes = (await all(
+      "SELECT * FROM comprobantes WHERE cliente_id=? ORDER BY id DESC LIMIT 200",
+      [cid],
+    )).map((r) => conLabel(r));
+    const abiertos = comprobantes.filter((c) => Number(c?.saldo || 0) > 0.009);
+    const cobros = await all(
+      "SELECT * FROM cobros WHERE cliente_id=? ORDER BY id DESC LIMIT 200",
+      [cid],
+    );
+    const saldo = abiertos.reduce((s, c) => s + Number(c?.saldo || 0), 0);
     return json({
       ok: true,
       cliente: cli,
-      saldo: 0,
-      abiertos: [],
-      comprobantes: [],
-      cobros: [],
+      saldo: Math.round(saldo * 100) / 100,
+      abiertos,
+      comprobantes,
+      cobros,
+    });
+  }
+
+  if (key === "POST /api/caja/cobros") {
+    if (!puede(u, "admin", "cobrador")) return err("No tiene permiso para esta acción.", 403);
+    const data = (await ctx.request.json().catch(() => ({}))) as Record<string, unknown>;
+    const clienteId = Number(data.cliente_id);
+    if (!clienteId) return err("Elegí el cliente.");
+    const cli = await one("SELECT * FROM clientes WHERE id=?", [clienteId]);
+    if (!cli) return err("Cliente no encontrado.");
+    const appsIn = Array.isArray(data.aplicaciones) ? data.aplicaciones as Array<Record<string, unknown>> : [];
+    const apps: Array<{ comprobante_id: number; monto: number; row: Record<string, unknown> }> = [];
+    let total = 0;
+    for (const a of appsIn) {
+      const idc = Number(a.comprobante_id);
+      let monto = 0;
+      try { monto = parseMonto(a.monto); } catch { return err("Importe de imputación inválido."); }
+      if (!idc || monto <= 0) continue;
+      const row = await one("SELECT * FROM comprobantes WHERE id=? AND cliente_id=?", [idc, clienteId]);
+      if (!row) return err("Hay un comprobante que no es de este cliente.");
+      const saldo = Math.round(Number(row.saldo || 0) * 100) / 100;
+      if (monto - saldo > 0.009) return err(`El importe supera el saldo de ${row.numero_txt}.`);
+      apps.push({ comprobante_id: idc, monto, row });
+      total += monto;
+    }
+    total = Math.round(total * 100) / 100;
+    if (total <= 0) return err("Marcá al menos una factura a cobrar.");
+    const medio = normalizarMedio(data.medio_pago || "efectivo", "gas");
+    const ser = await one("SELECT siguiente FROM comprobante_series WHERE tipo='recibo_interno'");
+    const numero = Number(ser?.siguiente || 1);
+    await run("UPDATE comprobante_series SET siguiente=? WHERE tipo='recibo_interno'", [numero + 1]);
+    const numeroTxt = `0001-${String(numero).padStart(8, "0")}`;
+    const tnow = ahora();
+    const fecha = parseFecha(String(data.fecha || ""));
+    const hora = tnow.slice(11, 16);
+    const ins = await run(
+      `INSERT INTO cobros (
+        numero, numero_txt, fecha, hora, cliente_id, cliente_nombre, cliente_cuit,
+        total, medio_pago, observaciones, usuario_id, creado_en
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [
+        numero, numeroTxt, fecha, hora, clienteId, String(cli.nombre || ""),
+        cli.cuit ? String(cli.cuit) : null, total, medio,
+        String(data.observaciones || "").trim(), u.id, tnow,
+      ],
+    );
+    const cobroId = Number((ins as { lastInsertRowid?: number | bigint }).lastInsertRowid || 0);
+    if (!cobroId) return err("No se pudo grabar el recibo.");
+    for (const a of apps) {
+      await run(
+        "INSERT INTO cobro_aplicaciones (cobro_id, comprobante_id, monto) VALUES (?,?,?)",
+        [cobroId, a.comprobante_id, a.monto],
+      );
+      const nuevo = Math.max(0, Math.round((Number(a.row.saldo || 0) - a.monto) * 100) / 100);
+      await run(
+        "UPDATE comprobantes SET saldo=?, estado=?, actualizado_en=? WHERE id=?",
+        [nuevo, nuevo <= 0.009 ? "pagado" : String(a.row.estado || "abierto"), tnow, a.comprobante_id],
+      );
+    }
+    return json({ ok: true, cobro_id: cobroId, numero: numeroTxt, total });
+  }
+
+  const printCobro = path.match(/^\/api\/caja\/cobros\/(\d+)\/imprimir$/);
+  if (method === "GET" && printCobro) {
+    if (!puede(u, "admin", "cobrador")) return err("No tiene permiso para esta acción.", 403);
+    const id = Number(printCobro[1]);
+    const cobro = await one("SELECT * FROM cobros WHERE id=?", [id]);
+    if (!cobro) return err("Recibo no encontrado.", 404);
+    const apps = await all(
+      `SELECT a.monto, c.tipo, c.numero_txt, c.fecha, c.total AS factura_total, c.saldo
+       FROM cobro_aplicaciones a
+       JOIN comprobantes c ON c.id=a.comprobante_id
+       WHERE a.cobro_id=? ORDER BY a.id`,
+      [id],
+    );
+    const cli = cobro.cliente_id
+      ? await one("SELECT * FROM clientes WHERE id=?", [cobro.cliente_id])
+      : null;
+    const usr = cobro.usuario_id
+      ? await one("SELECT nombre FROM usuarios WHERE id=?", [cobro.usuario_id])
+      : null;
+    return json({
+      ok: true,
+      cobro: {
+        ...cobro,
+        cliente_direccion: cli?.direccion || "",
+        cliente_localidad: cli?.localidad || "",
+        cliente_provincia: cli?.provincia || "",
+        cliente_telefono: cli?.telefono || "",
+        cliente_codigo: cli?.codigo || "",
+        cliente_factura_tipo: cli?.factura_tipo || "",
+        usuario_nombre: usr?.nombre || "",
+      },
+      aplicaciones: apps.map((a) => ({
+        ...a,
+        tipo_label: LABELS_CBTE[String(a.tipo || "")] || String(a.tipo || ""),
+      })),
+      empresa: await cfgEmpresa(),
     });
   }
 

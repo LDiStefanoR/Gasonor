@@ -5543,7 +5543,8 @@ function cajaInicial() {
     ultimaId: null,
     items: [],
     fiscal: "negro",
-    cbte: "factura_b",
+    cbte: "factura_x",
+    doc: "factura_x",
     libreAbierto: false,
     libreDesc: "",
     libreCant: "1",
@@ -5859,26 +5860,28 @@ function htmlClienteResumen() {
 function htmlFacturarCaja() {
   if (state.caja.modo === "salida") return "";
   const f = state.caja.fiscal || "negro";
-  const cbte = state.caja.cbte || "factura_b";
+  const doc = state.caja.doc || "factura_x";
+  const cli = state.caja.cliente;
+  const tipoBlanco = cli?.factura_tipo
+    ? etiquetaFacturaTipo(cli.factura_tipo)
+    : "según IVA de la ficha";
   return `
     <div class="fiscal-switch">
       <button type="button" class="btn big-soft ${f === "negro" ? "on" : ""}" data-act="fiscal" data-f="negro">En negro</button>
-      <button type="button" class="btn big-soft ${f === "blanco" ? "on" : ""}" data-act="fiscal" data-f="blanco">En blanco</button>
+      <button type="button" class="btn big-soft ${f === "blanco" ? "on" : ""}" data-act="fiscal" data-f="blanco">En blanco (AFIP)</button>
     </div>
-    ${f === "blanco" ? `
+    ${f === "negro" ? `
+      <div class="fiscal-blanco-row">
+        <p class="lead" style="margin:0">Sale <b>${doc === "remito_interno" ? "Remito X" : "Factura X"}</b> (no fiscal), misma plantilla Gasonor.</p>
+        <button type="button" class="btn big-soft ${doc !== "remito_interno" ? "on" : ""}" data-act="doc-x" data-d="factura_x">Factura X</button>
+        <button type="button" class="btn big-soft ${doc === "remito_interno" ? "on" : ""}" data-act="doc-x" data-d="remito_interno">Remito X</button>
+      </div>
+    ` : `
       <div class="fiscal-blanco-row">
         ${htmlClienteResumen()}
-        <div class="field field-cbte-mini">
-          <label>Comprobante</label>
-          <select id="caja-cbte">
-            <option value="factura_a" ${cbte === "factura_a" ? "selected" : ""}>Factura A</option>
-            <option value="factura_b" ${cbte === "factura_b" ? "selected" : ""}>Factura B</option>
-            <option value="factura_c" ${cbte === "factura_c" ? "selected" : ""}>Factura C</option>
-            <option value="factura_x" ${cbte === "factura_x" ? "selected" : ""}>Factura X</option>
-          </select>
-        </div>
+        <p class="lead" style="margin:0">ARCA emite <b>${esc(tipoBlanco)}</b> solo con la condición IVA del cliente. No se elige A/B/C a mano.</p>
       </div>
-    ` : ""}`;
+    `}`;
 }
 
 function precioAcetilenoKg() {
@@ -6946,12 +6949,14 @@ function onCajaClick(e) {
     c.items.splice(Number(btn.dataset.i), 1);
     c.totalOverride = null;
     pintarCobrar();
+  } else if (act === "doc-x") {
+    c.doc = btn.dataset.d === "remito_interno" ? "remito_interno" : "factura_x";
+    c.cbte = c.doc;
+    pintarCobrar();
   } else if (act === "fiscal") {
     c.fiscal = btn.dataset.f === "blanco" ? "blanco" : "negro";
     c.facturar = c.fiscal === "blanco";
     if (c.fiscal !== "blanco") {
-      c.cliente = null;
-      c.nuevo = false;
       pintarCobrar();
     } else {
       pintarCobrar();
@@ -7044,15 +7049,14 @@ async function grabarCaja() {
       return;
     }
   }
-  const cbte = c.cbte || "factura_b";
   const enBlanco = c.fiscal === "blanco" && c.modo !== "salida";
   const body = {
     tipo: c.modo,
     gas: c.gas,
     cantidad: c.cantidad,
     facturar: enBlanco,
-    fiscal: enBlanco && cbte !== "factura_x" ? "afip" : "interno",
-    cbte,
+    fiscal: enBlanco ? "afip" : "interno",
+    doc: enBlanco ? "" : (c.doc || "factura_x"),
     descripcion: c.descripcion,
     medio_pago: c.medioPago || "efectivo",
   };
@@ -7097,6 +7101,10 @@ async function grabarCaja() {
       abrirModalClienteCobrar();
       return;
     }
+    if (!c.cliente.factura_tipo) {
+      toast("En la ficha del cliente falta la condición IVA. Con eso se emite sola la Factura A, B o C.", true);
+      return;
+    }
     body.cliente_id = c.cliente.id;
   }
   try {
@@ -7104,14 +7112,20 @@ async function grabarCaja() {
     if (navigator.vibrate) navigator.vibrate([30, 40, 30]);
     if (r.afip_error) toast("Cobro grabado. AFIP no emitió: " + r.afip_error, true);
     else if (r.comprobante && r.comprobante.cae) toast("Factura " + r.comprobante.numero_txt + " · CAE " + r.comprobante.cae);
+    else if (r.comprobante) toast((r.comprobante.tipo === "remito_interno" ? "Remito " : "Factura X ") + (r.comprobante.numero_txt || ""));
     else toast(c.modo === "salida" ? "Salida grabada" : "Venta grabada");
     const modo = c.modo;
     const medio = c.medioPago;
     const ultimaId = r.venta?.id || null;
+    const cidPrint = r.comprobante?.id;
     state.caja = cajaInicial();
     state.caja.modo = modo;
     state.caja.medioPago = medio || "efectivo";
     state.caja.ultimaId = ultimaId;
+    if (cidPrint) {
+      location.hash = "#/comprobante/" + cidPrint + "/imprimir";
+      return;
+    }
     await vistaCobrar();
   } catch (err) { toast(err.message, true); }
 }
@@ -8202,6 +8216,12 @@ function onFacturarClick(ev) {
 async function grabarFacturar() {
   const f = state.facturar;
   if (!f.cliente) { toast("Elegí un cliente", true); f.paso = 1; pintarFacturar(); return; }
+  if (!f.cliente.factura_tipo) {
+    toast("Completá la condición IVA en la ficha del cliente. De ahí sale sola la Factura A, B, C o X.", true);
+    f.paso = 1;
+    pintarFacturar();
+    return;
+  }
   const itemsCobro = (f.items || []).filter((it) => Number(it.precio_unitario) > 0 || !it.es_tubo || it.rol === "lleno");
   const items = (f.items || []).filter((it) => it.descripcion);
   if (!items.length) { toast("Agregá líneas", true); f.paso = 3; pintarFacturar(); return; }
@@ -8213,8 +8233,11 @@ async function grabarFacturar() {
     const extra = [vac ? "Vacíos: " + vac : "", lle ? "Llenos: " + lle : ""].filter(Boolean).join(" · ");
     obs = obs ? obs + " · " + extra : extra;
   }
+  const tipoAuto = cbteDesdeFacturaTipo(f.cliente.factura_tipo);
+  f.tipo = tipoAuto;
+  f.fiscal = tipoAuto === "factura_x" ? "negro" : "blanco";
   const body = {
-    tipo: f.tipo,
+    tipo: tipoAuto,
     cliente_id: f.cliente.id,
     modo_pago: f.modoPago,
     medio_pago: f.medioPago,
@@ -8227,14 +8250,12 @@ async function grabarFacturar() {
       articulo_id: it.articulo_id || undefined,
       precio_caja_clave: it.precio_caja_clave || undefined,
     })),
-    fiscal: f.fiscal === "blanco" ? "afip" : "interno",
+    fiscal: tipoAuto === "factura_x" ? "interno" : "afip",
   };
   if (f.condicion_pago_id) body.condicion_pago_id = Number(f.condicion_pago_id);
   if (f.fiscal === "blanco" && !["factura_a", "factura_b", "factura_c"].includes(body.tipo)) {
-    toast("En blanco usá factura A, B o C", true);
-    f.paso = 2;
-    pintarFacturar();
-    return;
+    body.fiscal = "interno";
+    body.tipo = body.tipo === "remito_interno" ? "remito_interno" : "factura_x";
   }
   if (f.modoPago === "contado" && (f.medioPago === "cheque" || f.medioPago === "echeq")) {
     body.cheque = leerChequeForm("fac");
@@ -9345,8 +9366,129 @@ function letraDocTipo(tipo) {
     factura_a: "A", factura_b: "B", factura_c: "C", factura_x: "X",
     nota_debito_a: "A", nota_debito_b: "B", nota_debito_c: "C",
     nota_credito_a: "A", nota_credito_b: "B", nota_credito_c: "C",
-    recibo: "R", remito_interno: "R", orden_pago: "OP",
+    recibo: "I", remito_interno: "X", orden_pago: "OP",
   })[tipo] || "X";
+}
+
+function ivaClienteLabel(t) {
+  const k = String(t || "").toLowerCase();
+  if (k === "ri" || k === "a") return "Responsable Inscripto";
+  if (k === "exento") return "Exento";
+  if (k === "c" || k.includes("mono")) return "Monotributo";
+  if (k === "b" || k === "x" || k === "cf" || !k) return "Consumidor Final";
+  return "Consumidor Final";
+}
+
+function fmtCuit(v) {
+  const d = String(v || "").replace(/\D/g, "");
+  if (d.length !== 11) return String(v || "");
+  return `${d.slice(0, 2)}-${d.slice(2, 10)}-${d.slice(10)}`;
+}
+
+function fmtNroCbte(txt) {
+  const m = String(txt || "").match(/^(\d+)-(\d+)$/);
+  if (!m) return String(txt || "");
+  return `${m[1].slice(-4).padStart(4, "0")}-${m[2].padStart(8, "0")}`;
+}
+
+function docImporte(n) {
+  return (Number(n) || 0).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function unidadALetras(n) {
+  const u = ["cero", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve"];
+  const d = ["", "diez", "veinte", "treinta", "cuarenta", "cincuenta", "sesenta", "setenta", "ochenta", "noventa"];
+  const e = ["", "once", "doce", "trece", "catorce", "quince", "dieciséis", "diecisiete", "dieciocho", "diecinueve"];
+  const c = ["", "ciento", "doscientos", "trescientos", "cuatrocientos", "quinientos", "seiscientos", "setecientos", "ochocientos", "novecientos"];
+  n = Math.floor(n);
+  if (n === 0) return "cero";
+  if (n === 100) return "cien";
+  if (n < 10) return u[n];
+  if (n < 20) return n === 10 ? "diez" : e[n - 10];
+  if (n < 30) return n === 20 ? "veinte" : "veinti" + (n === 21 ? "uno" : u[n - 20]);
+  if (n < 100) return d[Math.floor(n / 10)] + (n % 10 ? " y " + u[n % 10] : "");
+  if (n < 1000) return (c[Math.floor(n / 100)] + (n % 100 ? " " + unidadALetras(n % 100) : "")).trim();
+  if (n < 1000000) {
+    const m = Math.floor(n / 1000);
+    const r = n % 1000;
+    const mil = m === 1 ? "mil" : unidadALetras(m).replace(/\buno$/, "un") + " mil";
+    return (mil + (r ? " " + unidadALetras(r) : "")).trim();
+  }
+  const mill = Math.floor(n / 1000000);
+  const r = n % 1000000;
+  const t = mill === 1 ? "un millón" : unidadALetras(mill).replace(/\buno$/, "un") + " millones";
+  return (t + (r ? " " + unidadALetras(r) : "")).trim();
+}
+
+function numeroALetras(n) {
+  const v = Math.round((Number(n) || 0) * 100) / 100;
+  const ent = Math.floor(v);
+  const cts = Math.round((v - ent) * 100);
+  const txt = unidadALetras(ent).toUpperCase().replace("VEINTIUNO", "VEINTIÚN");
+  return `${txt} CON ${String(cts).padStart(2, "0")}/100 CENTAVOS`;
+}
+
+function urlQrAfip(opts) {
+  const cuit = Number(String(opts.cuit || "").replace(/\D/g, "") || 0);
+  const doc = Number(String(opts.docRec || "").replace(/\D/g, "") || 0);
+  const payload = {
+    ver: 1,
+    fecha: String(opts.fecha || "").slice(0, 10),
+    cuit,
+    ptoVta: Number(opts.ptoVta || 0),
+    tipoCmp: Number(opts.tipoCmp || 0),
+    nroCmp: Number(opts.nroCmp || 0),
+    importe: Number(opts.importe || 0),
+    moneda: "PES",
+    ctz: 1,
+    tipoDocRec: doc ? 80 : 99,
+    nroDocRec: doc || 0,
+    tipoCodAut: "E",
+    codAut: Number(String(opts.cae || "").replace(/\D/g, "") || 0),
+  };
+  return "https://www.afip.gob.ar/fe/qr/?p=" + btoa(JSON.stringify(payload));
+}
+
+function htmlQrCae(url) {
+  if (!url) return "";
+  try {
+    if (typeof qrcode === "function") {
+      const qr = qrcode(0, "M");
+      qr.addData(url);
+      qr.make();
+      return `<div class="gn-qr">${qr.createSvgTag(2, 1)}</div>`;
+    }
+  } catch { /* fallback */ }
+  return `<div class="gn-qr"><img alt="QR CAE" src="https://api.qrserver.com/v1/create-qr-code/?size=120x120&margin=0&data=${encodeURIComponent(url)}"></div>`;
+}
+
+function codigoDeItem(it) {
+  if (it.codigo) return String(it.codigo);
+  const k = String(it.precio_caja_clave || it.precio_clave || it.gas || "");
+  const part = k.includes(":") ? k.split(":")[1] : k;
+  return String(part || "").replace(/_/g, " ").toUpperCase();
+}
+
+function htmlCajasPieGn(medio) {
+  const m = String(medio || "").toLowerCase();
+  const ef = !m || m === "efectivo";
+  const ch = m === "cheque" || m === "echeq";
+  const tr = m === "transferencia" || m === "tarjeta";
+  return `
+    <div class="gn-pie-boxes">
+      <div class="gn-mini"><div class="tit">Devolución de cilindros</div></div>
+      <div class="gn-mini">
+        <div class="tit">Forma de pago</div>
+        <div class="gn-pago-line">
+          <span class="gn-chk ${ef ? "on" : ""}"><i></i> Efvo.</span>
+          <span class="gn-chk ${ch ? "on" : ""}"><i></i> Ch. Banco</span>
+        </div>
+        <div>Nro. ${tr ? "Transf. / tarjeta" : ""}</div>
+      </div>
+      <div class="gn-mini">
+        <div class="gn-firmas-mini"><span>Firma</span><span>Aclaración</span></div>
+      </div>
+    </div>`;
 }
 
 function labelDocTipo(tipo) {
@@ -9367,74 +9509,171 @@ function labelDocTipo(tipo) {
   })[tipo] || "COMPROBANTE";
 }
 
-/** Plantilla tipo factura argentina / orden de pago. */
-function htmlPlantillaComprobante(opts) {
+function htmlDocGn(opts) {
   const cfg = opts.cfg || {};
-  const lineas = membreteLineas(cfg);
   const tipo = opts.tipo || "factura_x";
   const letra = opts.letra || letraDocTipo(tipo);
-  const cod = opts.cod || codAfipTipo(tipo);
-  const items = opts.items || [];
+  const cod = opts.cod || (tipo === "recibo" ? "" : codAfipTipo(tipo));
   const cliente = opts.cliente || {};
+  const items = opts.items || [];
+  const modo = opts.modo || (tipo === "recibo" ? "recibo" : tipo === "orden_pago" ? "op" : "factura");
+  const cuitEmp = fmtCuit(cfg.cuit || cfg.afip_cuit || "30586832596");
+  const iibb = cfg.iibb || "021-080347-7";
+  const inicio = cfg.inicio_actividades
+    ? (/^\d{4}-\d{2}-\d{2}/.test(cfg.inicio_actividades) ? fmtFecha(cfg.inicio_actividades, false) : cfg.inicio_actividades)
+    : "20/04/1980";
+  const tel = cfg.telefono || "(0341) 464-9500/04";
+  const dir = cfg.direccion || "Dr. Riva 1215";
+  const loc = cfg.localidad || "Rosario";
+  const mail = cfg.email || "info@gasonorsrl.com.ar";
+  const web = (cfg.web || "www.gasonorsrl.com.ar").replace(/^https?:\/\//, "");
+  const nro = fmtNroCbte(opts.numero);
+  const locCli = [cliente.cp, cliente.localidad, cliente.provincia].filter(Boolean).join(" - ");
+  const nomCli = cliente.codigo
+    ? `${cliente.nombre} (${cliente.codigo})`
+    : (cliente.nombre || "Consumidor final");
+  const ivaCli = ivaClienteLabel(cliente.factura_tipo);
+  const medio = opts.medio || "";
+  const total = Number(opts.total || 0);
+  const neto = opts.neto != null ? Number(opts.neto) : null;
+  const iva = opts.iva != null ? Number(opts.iva) : null;
+  const alic = opts.ivaAlic != null ? Number(opts.ivaAlic) : 21;
+  const titulo = String(opts.titulo || labelDocTipo(tipo))
+    .replace(/^FACTURA [ABCX]$/i, "FACTURA")
+    .replace(/^REMITO.*/i, "REMITO")
+    .replace(/^RECIBO.*/i, "RECIBO");
+  const copia = opts.copia || "ORIGINAL";
+  let qrHtml = "";
+  if (opts.cae && modo === "factura") {
+    const pto = Number(String(opts.puntoVenta || nro.split("-")[0] || "").replace(/\D/g, "") || 0);
+    const nroN = Number(String(opts.nroCmp || nro.split("-")[1] || "").replace(/\D/g, "") || 0);
+    qrHtml = htmlQrCae(urlQrAfip({
+      fecha: opts.fechaIso || "",
+      cuit: cfg.cuit || cfg.afip_cuit,
+      ptoVta: pto,
+      tipoCmp: Number(opts.tipoAfip || codAfipTipo(tipo)),
+      nroCmp: nroN,
+      importe: total,
+      docRec: cliente.cuit,
+      cae: opts.cae,
+    }));
+  }
+  const filasFactura = items.map((it) => `
+    <tr>
+      <td class="cen">${Number(it.cantidad || 0).toFixed(2)}</td>
+      <td>${esc(codigoDeItem(it))}</td>
+      <td>${esc(it.descripcion || "")}</td>
+      <td class="der">${docImporte(it.precio_unitario)}</td>
+      <td class="der">${docImporte(it.subtotal != null ? it.subtotal : it.total)}</td>
+    </tr>`).join("");
+  const rec = opts.recibo || {};
+  const cuerpoRecibo = `
+    <div class="gn-sec">Detalle del comprobante <span></span></div>
+    <div class="gn-imp-line"><span></span><span>${docImporte(total)}</span></div>
+    <div class="gn-sec">Detalle de imputaciones <span></span></div>
+    ${(rec.imputaciones || []).map((a) => `
+      <div class="gn-imp-line">
+        <span>${esc(a.tipo_label || a.tipo || "FACTURA")} ${esc(fmtNroCbte(a.numero_txt))} ${esc(fmtFecha(a.fecha))} PESO</span>
+        <span>${docImporte(a.monto)}</span>
+      </div>`).join("") || `<div class="gn-imp-line"><span>—</span><span></span></div>`}
+    <div class="gn-sec">Detalle del ${esc((rec.medioLabel || etiquetaMedio(medio) || "efectivo").toLowerCase())} <span></span></div>
+    <div class="gn-imp-line">
+      <span>PESO ${docImporte(total)} COTIZ.: 1.000</span>
+      <span>${docImporte(total)}</span>
+    </div>
+    ${rec.obs ? `<p class="gn-son">${esc(rec.obs)}</p>` : ""}`;
+  const cuerpoOp = `
+    <div class="gn-sec">Detalle del pago <span></span></div>
+    <div class="gn-imp-line"><span>${esc(opts.obs || "Orden de pago")}</span><span>${docImporte(total)}</span></div>
+    <div class="gn-sec">Medio <span></span></div>
+    <div class="gn-imp-line"><span>PESO ${esc(etiquetaMedio(medio) || "Efectivo")} COTIZ.: 1.000</span><span>${docImporte(total)}</span></div>`;
   return `
-    <article class="recibo comprobante-print" id="${esc(opts.artId || "art-comp-print")}">
-      <div class="comp-copia">${esc(opts.copia || "ORIGINAL")}</div>
-      <div class="comp-cabecera">
-        <div class="comp-emisor">
-          <h2>${esc(cfg.empresa || "Gasonor SRL")}</h2>
-          ${lineas.map((l) => `<p>${esc(l)}</p>`).join("")}
-          ${cfg.iibb ? `<p>IIBB ${esc(cfg.iibb)}</p>` : ""}
-          ${cfg.inicio_actividades ? `<p>Inicio act. ${esc(fmtFecha(cfg.inicio_actividades))}</p>` : ""}
+    <article class="gn-doc" id="${esc(opts.artId || "art-comp-print")}">
+      <div class="gn-marca"><img src="/interno/img/membrete-marca.png" alt=""></div>
+      <div class="gn-front">
+        <div class="gn-top">
+          <div class="gn-box gn-emisor">
+            <img src="/interno/img/membrete-logo.png" alt="GASO'NOR S.R.L." onerror="this.style.display='none';var t=this.nextElementSibling;if(t)t.hidden=false;">
+            <div class="gn-logo-txt" hidden>GASO'NOR S.R.L.</div>
+            <div class="gn-serv">Adecuaciones · Reparaciones · Cilindros nuevos y usados<br>Insumos para soldaduras · Venta y service de reductores de presión</div>
+            <div class="gn-contacto">Teléfonos: ${esc(tel)} · Adm. y Planta: ${esc(dir)} - ${esc(loc)}<br>E-mail: ${esc(mail)} · ${esc(web)}</div>
+            <div class="gn-iva-emp">I.V.A. RESPONSABLE INSCRIPTO</div>
+          </div>
+          <div class="gn-box gn-letra-box">
+            <div class="gn-letra">${esc(letra)}</div>
+            ${cod && /^\d{1,2}$/.test(String(cod)) && Number(cod) > 0 && Number(cod) < 90 && modo !== "recibo" ? `<div class="gn-cod">${esc(String(cod).padStart(2, "0"))}</div>` : ""}
+          </div>
+          <div class="gn-box gn-docdatos">
+            <div class="gn-tipo">${esc(titulo)}</div>
+            <div class="gn-nro">Nro. ${esc(nro)}</div>
+            <div>Fecha: ${esc(opts.fechaTxt || "")}</div>
+            <div>C.U.I.T: ${esc(cuitEmp)}${modo === "recibo" ? "" : ` · ${esc(copia)}`}</div>
+            <div>Ing. Brutos: ${esc(iibb)}</div>
+            <div>Fecha Inicio de Actividades: ${esc(inicio)}</div>
+          </div>
         </div>
-        <div class="comp-letra-box">
-          <div class="comp-letra">${esc(letra)}</div>
-          <small>COD. ${esc(cod)}</small>
+        <div class="gn-box gn-cli">
+          <div class="gn-cli-grid">
+            <div>
+              <div>Nombre &nbsp;: ${esc(nomCli)}</div>
+              <div>Dirección: ${esc(cliente.direccion || "—")}</div>
+              <div>Localidad: ${esc(locCli || cliente.localidad || "—")}</div>
+              ${cliente.telefono ? `<div>Teléfono : ${esc(cliente.telefono)}</div>` : ""}
+              <div>I.V.A. &nbsp;: ${esc(ivaCli)}${modo !== "recibo" && cliente.cuit ? ` - CUIT: ${esc(fmtCuit(cliente.cuit))}` : ""}</div>
+              ${modo !== "recibo" && opts.condicion ? `<div>Condición: ${esc(opts.condicion)}</div>` : ""}
+            </div>
+            <div>
+              ${opts.vendedor ? `<div>Vendedor : ${esc(opts.vendedor)}</div>` : ""}
+              ${modo === "recibo" && cliente.cuit ? `<div>CUIT: ${esc(fmtCuit(cliente.cuit))}</div>` : ""}
+            </div>
+          </div>
         </div>
-        <div class="comp-datos-doc">
-          <strong>${esc(opts.titulo || labelDocTipo(tipo))}</strong>
-          <p class="comp-nro">Nº ${esc(opts.numero || "")}</p>
-          <p>Fecha: <b>${esc(opts.fechaTxt || "")}</b></p>
-          ${opts.extraDerecha || ""}
+        <div class="gn-items-wrap">
+          ${modo === "recibo" ? cuerpoRecibo : modo === "op" ? cuerpoOp : `
+            <table class="gn-items">
+              <thead><tr>
+                <th style="width:8%">CANT.</th>
+                <th style="width:12%">CODIGO</th>
+                <th>DESCRIPCION</th>
+                <th class="der" style="width:16%">PREC. UNITARIO</th>
+                <th class="der" style="width:16%">PREC. TOTAL $</th>
+              </tr></thead>
+              <tbody>${filasFactura}</tbody>
+            </table>`}
+          <div class="gn-nota-com">Los cilindros en comodato se entregan por 30 días corridos. Pasado dicho término se factura un nuevo cargo por cada 30 días.</div>
+          ${htmlCajasPieGn(medio)}
         </div>
-      </div>
-      <div class="comp-cliente">
-        ${opts.clienteHtml || `
-          <p><strong>${tipo === "orden_pago" ? "Pagado a / Concepto:" : "Señor/es:"}</strong> ${esc(cliente.nombre || "Consumidor final")}</p>
-          <p><strong>CUIT / DNI:</strong> ${esc(cliente.cuit || "—")}
-            ${cliente.direccion ? ` · <strong>Domicilio:</strong> ${esc(cliente.direccion)}` : ""}</p>
-          ${opts.condicion ? `<p><strong>Condición:</strong> ${esc(opts.condicion)}</p>` : ""}
-        `}
-      </div>
-      <table class="comp-items">
-        <thead><tr>
-          ${opts.colsHtml || `<th>Cant.</th><th>Detalle</th><th>P. unitario</th><th>Importe</th>`}
-        </tr></thead>
-        <tbody>
-          ${opts.bodyHtml || items.map((it) => `
-            <tr>
-              <td class="mono">${esc(it.cantidad)}</td>
-              <td>${esc(it.descripcion)}</td>
-              <td class="mono der">${money(it.precio_unitario)}</td>
-              <td class="mono der">${money(it.subtotal != null ? it.subtotal : it.total)}</td>
-            </tr>`).join("") || `<tr><td colspan="4" class="empty">Sin ítems</td></tr>`}
-        </tbody>
-      </table>
-      <div class="comp-totales">
-        ${(opts.totalesExtra || "")}
-        <div class="comp-total-final"><span>${esc(opts.totalLabel || "TOTAL")}</span><b>${money(opts.total)}</b></div>
-        ${opts.saldoHtml || ""}
-      </div>
-      ${opts.obs ? `<p class="comp-obs">Obs.: ${esc(opts.obs)}</p>` : ""}
-      <div class="comp-pie">
-        ${opts.pieHtml || (opts.cae
-          ? `<div><strong>CAE N°</strong> ${esc(opts.cae)}${opts.caeVto ? `<br><strong>Vto. CAE</strong> ${esc(fmtFecha(opts.caeVto))}` : ""}</div>`
-          : `<div><em>${tipo === "orden_pago" ? "Orden de pago interna" : tipo === "factura_x" ? "Comprobante no fiscal (Factura X)" : "Comprobante"}</em></div>`)}
-        <div class="firmas">
-          <div>${esc(opts.firmaIzqLabel || "Emisor")}<br>${esc(opts.firmaIzq || cfg.empresa || "Gasonor SRL")}</div>
-          <div>${esc(opts.firmaDerLabel || "Receptor")}<br>${esc(opts.firmaDer || cliente.nombre || "")}</div>
-        </div>
+        ${modo === "recibo" ? `
+          <div class="gn-mov">
+            <span>Cantidad de días promedio de pago con Total del Movimiento: 0.00</span>
+            <span><b>$ ${docImporte(total)}</b></span>
+          </div>
+          <div class="gn-son">Son: ${esc(numeroALetras(total).toLowerCase())}</div>
+          <div class="gn-foot">
+            <div class="gn-legal">La recepción de este pago no implica renuncia a reclamar y/o debitar los intereses correspondientes al pago fuera de los términos convenidos.<br>(Art. 624 del Código Civil)</div>
+            <div class="gn-recibi">Recibí conforme:<br><b>GASONOR SRL</b><br><br>Aclaración:<br>Judith Lefelman<br>Socio Gerente</div>
+          </div>` : `
+          <div class="gn-foot">
+            <div>
+              ${opts.cae ? `<div class="gn-cae-row">${qrHtml}<div class="gn-cae">Nro. de CAE: ${esc(opts.cae)}${opts.caeVto ? ` - Fecha de Vto.: ${esc(fmtFecha(opts.caeVto))}` : ""}</div></div>` : `<div class="gn-cae"><em>${modo === "op" ? "Orden de pago interna" : "Comprobante interno — no fiscal AFIP"}</em></div>`}
+              <div class="gn-son">Son: ${esc(numeroALetras(total))}</div>
+            </div>
+            <div class="gn-totales">
+              ${neto != null && modo === "factura" && tipo !== "factura_c" && tipo !== "factura_x" && tipo !== "remito_interno" ? `<div>Neto %${alic.toFixed(1)}: &nbsp; ${docImporte(neto)}</div>` : ""}
+              ${iva != null && modo === "factura" && tipo !== "factura_c" && tipo !== "factura_x" && tipo !== "remito_interno" ? `<div>I.V.A.%${alic.toFixed(1)}: &nbsp; ${docImporte(iva)}</div>` : ""}
+              <div class="tot">Total &nbsp; : &nbsp; ${docImporte(total)}</div>
+            </div>
+          </div>`}
       </div>
     </article>`;
+}
+
+function htmlPlantillaComprobante(opts) {
+  return htmlDocGn({
+    ...opts,
+    modo: opts.tipo === "orden_pago" ? "op" : opts.tipo === "recibo" ? "recibo" : "factura",
+    medio: opts.medio || "",
+  });
 }
 
 function descargarArticuloPrint(selector, nombreArchivo) {
@@ -10146,6 +10385,23 @@ async function vistaVentaImprimir(id, params) {
   setNav("ventas");
   const data = await api("/api/caja/ventas/" + id + "/imprimir");
   const v = data.venta || {};
+  if (data.comprobante && data.comprobante.id && params.get("forzar") !== "1") {
+    location.hash = "#/comprobante/" + data.comprobante.id + "/imprimir";
+    return;
+  }
+  const esSalida = v.tipo === "salida" || data.doc === "orden_pago";
+  if (!esSalida && params.get("forzar") !== "1") {
+    try {
+      const r2 = await api("/api/caja/ventas/" + id + "/a-comprobante", {
+        method: "POST",
+        body: { tipo: "factura_x", fiscal: "interno" },
+      });
+      if (r2.comprobante?.id) {
+        location.hash = "#/comprobante/" + r2.comprobante.id + "/imprimir";
+        return;
+      }
+    } catch (e) { /* sigue plantilla local */ }
+  }
   const cfg = data.empresa || {};
   const items = (data.items || []).map((it) => ({
     descripcion: it.descripcion,
@@ -10153,74 +10409,44 @@ async function vistaVentaImprimir(id, params) {
     precio_unitario: it.precio_unitario,
     subtotal: it.subtotal != null ? it.subtotal : it.total,
   }));
-  if (data.comprobante && data.comprobante.id && params.get("forzar") !== "1") {
-    location.hash = "#/comprobante/" + data.comprobante.id + "/imprimir";
-    return;
-  }
-  const esSalida = v.tipo === "salida" || data.doc === "orden_pago";
-  let tipo = esSalida
-    ? "orden_pago"
-    : (params.get("tipo") || (v.afip_cae ? "factura_b" : "factura_x"));
-  if (!esSalida && !["factura_a", "factura_b", "factura_c", "factura_x"].includes(tipo)) {
-    tipo = "factura_x";
-  }
+  const tipo = esSalida ? "orden_pago" : "factura_x";
   const nro = v.afip_numero
     || (esSalida ? ("OP-" + String(v.id).padStart(8, "0")) : ("0001-" + String(v.id).padStart(8, "0")));
   const cliente = {
     nombre: v.cliente_nombre || (esSalida ? v.descripcion : "Consumidor final"),
     cuit: v.cliente_cuit || "",
     direccion: "",
+    factura_tipo: esSalida ? "" : "x",
   };
-  const pintar = () => {
-    const nomArchivo = `${labelDocTipo(tipo).replace(/\s+/g, "_")}_${nro}`;
-    app().innerHTML = `
-      <div class="toolbar no-print">
-        <button type="button" class="btn copper" id="btn-print-v">🖨 Imprimir / Guardar PDF</button>
-        <button type="button" class="btn secondary" id="btn-dl-v">⬇ Descargar</button>
-        <a class="btn ghost" href="#/ventas">← Ventas</a>
-        <a class="btn ghost" href="#/cobrar">Cobrar</a>
-      </div>
-      ${esSalida ? "" : `
-      <div class="toolbar no-print fiscal-switch" style="margin-bottom:8px">
-        <span class="lead" style="margin:0">Formato:</span>
-        ${[["factura_x","X"],["factura_a","A"],["factura_b","B"],["factura_c","C"]].map(([t, l]) =>
-          `<button type="button" class="btn big-soft ${tipo === t ? "on" : ""}" data-vt="${t}">Factura ${l}</button>`
-        ).join("")}
-      </div>`}
-      ${htmlPlantillaComprobante({
-        artId: "art-venta-print",
-        cfg,
-        tipo,
-        numero: nro,
-        fechaTxt: `${fmtFecha(v.fecha)}${v.hora ? " " + v.hora : ""}`,
-        cliente,
-        items: esSalida ? [{ descripcion: v.descripcion, cantidad: 1, precio_unitario: v.total, subtotal: v.total }] : items,
-        total: v.total,
-        totalLabel: esSalida ? "IMPORTE PAGADO" : "TOTAL",
-        condicion: esSalida
-          ? `Orden de pago · ${etiquetaMedio(v.medio_pago) || "Efectivo"}`
-          : `Contado · ${etiquetaMedio(v.medio_pago) || "Efectivo"}`,
-        cae: v.afip_cae || "",
-        caeVto: "",
-        obs: v.usuario_nombre ? ("Registró: " + v.usuario_nombre) : "",
-        firmaIzqLabel: esSalida ? "Autorizó" : "Emisor",
-        firmaDerLabel: esSalida ? "Recibió" : "Cliente",
-        firmaDer: esSalida ? (v.descripcion || "") : (v.cliente_nombre || "Consumidor final"),
-        extraDerecha: esSalida
-          ? `<p>Medio: <b>${esc(etiquetaMedio(v.medio_pago) || "Efectivo")}</b></p>`
-          : (v.estado_factura === "facturado" ? `<p>Estado: <b>Facturado</b></p>` : ""),
-      })}
-      <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF». Las salidas se emiten como <b>Orden de pago</b>; las ventas como Factura X/A/B/C.</p>`;
-    $("#btn-print-v").onclick = () => window.print();
-    $("#btn-dl-v").onclick = () => descargarArticuloPrint("#art-venta-print", nomArchivo);
-    document.querySelectorAll("[data-vt]").forEach((b) => {
-      b.onclick = () => {
-        tipo = b.dataset.vt;
-        location.hash = "#/venta/" + id + "/imprimir?tipo=" + tipo;
-      };
-    });
-  };
-  pintar();
+  const nomArchivo = `${labelDocTipo(tipo).replace(/\s+/g, "_")}_${nro}`;
+  app().innerHTML = `
+    <div class="toolbar no-print">
+      <button type="button" class="btn copper" id="btn-print-v">🖨 Imprimir / Guardar PDF</button>
+      <button type="button" class="btn secondary" id="btn-dl-v">⬇ Descargar</button>
+      <a class="btn ghost" href="#/ventas">← Ventas</a>
+      <a class="btn ghost" href="#/cobrar">Cobrar</a>
+    </div>
+    ${htmlDocGn({
+      artId: "art-venta-print",
+      cfg,
+      tipo,
+      numero: nro,
+      fechaTxt: `${fmtFecha(v.fecha)}${v.hora ? " " + v.hora : ""}`,
+      fechaIso: v.fecha,
+      cliente,
+      items: esSalida ? [{ descripcion: v.descripcion, cantidad: 1, precio_unitario: v.total, subtotal: v.total }] : items,
+      total: v.total,
+      medio: v.medio_pago,
+      condicion: esSalida ? "ORDEN DE PAGO" : "CONTADO",
+      cae: v.afip_cae || "",
+      caeVto: "",
+      vendedor: v.usuario_nombre || "",
+      obs: v.descripcion || "",
+      modo: esSalida ? "op" : "factura",
+    })}
+    <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF».</p>`;
+  $("#btn-print-v").onclick = () => window.print();
+  $("#btn-dl-v").onclick = () => descargarArticuloPrint("#art-venta-print", nomArchivo);
 }
 
 async function vistaComprobanteImprimir(id) {
@@ -10228,11 +10454,10 @@ async function vistaComprobanteImprimir(id) {
   const data = await api("/api/caja/comprobantes/" + id + "/imprimir");
   const c = data.comprobante || {};
   const cfg = data.empresa || {};
-  const lineas = membreteLineas(cfg);
-  const letra = letraDocTipo(c.tipo);
-  const cod = codAfipTipo(c.tipo);
   const items = c.items || [];
   const nomArchivo = `${c.tipo_label || "Comprobante"}_${c.numero_txt || id}`;
+  const condNom = c.condicion?.nombre
+    || (Number(c.saldo) > 0.009 ? "CUENTA CORRIENTE" : "CONTADO");
   app().innerHTML = `
     <div class="toolbar no-print">
       <button type="button" class="btn copper" id="btn-print-comp">🖨 Imprimir / Guardar PDF</button>
@@ -10242,62 +10467,40 @@ async function vistaComprobanteImprimir(id) {
       <a class="btn ghost" href="#/facturar">Nueva factura</a>
       ${["factura_a", "factura_b", "factura_c"].includes(c.tipo) ? `<button type="button" class="btn secondary" id="btn-nc">Nota de crédito AFIP</button>` : ""}
     </div>
-    <article class="recibo comprobante-print" id="art-comp-print">
-      <div class="comp-copia">ORIGINAL</div>
-      <div class="comp-cabecera">
-        <div class="comp-emisor">
-          <h2>${esc(cfg.empresa || "Gasonor SRL")}</h2>
-          ${lineas.map((l) => `<p>${esc(l)}</p>`).join("")}
-          ${cfg.iibb ? `<p>IIBB ${esc(cfg.iibb)}</p>` : ""}
-          ${cfg.inicio_actividades ? `<p>Inicio act. ${esc(fmtFecha(cfg.inicio_actividades))}</p>` : ""}
-        </div>
-        <div class="comp-letra-box">
-          <div class="comp-letra">${esc(letra)}</div>
-          <small>COD. ${esc(cod)}</small>
-        </div>
-        <div class="comp-datos-doc">
-          <strong>${esc(c.tipo_label || c.tipo)}</strong>
-          <p class="comp-nro">Nº ${esc(c.numero_txt)}</p>
-          <p>Fecha: <b>${fmtFecha(c.fecha)}</b></p>
-          ${c.fecha_vencimiento ? `<p>Vencimiento: <b>${fmtFecha(c.fecha_vencimiento)}</b></p>` : ""}
-          ${c.punto_venta_afip ? `<p>Punto de venta: ${esc(c.punto_venta_afip)}</p>` : ""}
-        </div>
-      </div>
-      <div class="comp-cliente">
-        <p><strong>Señor/es:</strong> ${esc(c.cliente_nombre || "")}</p>
-        <p><strong>CUIT / DNI:</strong> ${esc(c.cliente_cuit || "—")}
-          ${c.cliente_direccion ? ` · <strong>Domicilio:</strong> ${esc(c.cliente_direccion)}` : ""}</p>
-        ${c.condicion?.nombre ? `<p><strong>Condición de venta:</strong> ${esc(c.condicion.nombre)}</p>` : ""}
-      </div>
-      <table class="comp-items">
-        <thead><tr><th>Cant.</th><th>Detalle</th><th>P. unitario</th><th>Importe</th></tr></thead>
-        <tbody>
-          ${items.map((it) => `
-            <tr>
-              <td class="mono">${esc(it.cantidad)}</td>
-              <td>${esc(it.descripcion)}</td>
-              <td class="mono der">${money(it.precio_unitario)}</td>
-              <td class="mono der">${money(it.subtotal)}</td>
-            </tr>`).join("") || `<tr><td colspan="4" class="empty">Sin ítems</td></tr>`}
-        </tbody>
-      </table>
-      <div class="comp-totales">
-        ${Number(c.subtotal) && Number(c.subtotal) !== Number(c.total) ? `<div><span>Subtotal</span><b>${money(c.subtotal)}</b></div>` : ""}
-        ${Number(c.recargo) ? `<div><span>Recargo</span><b>${money(c.recargo)}</b></div>` : ""}
-        ${Number(c.descuento) ? `<div><span>Descuento</span><b>−${money(c.descuento)}</b></div>` : ""}
-        <div class="comp-total-final"><span>TOTAL</span><b>${money(c.total)}</b></div>
-        <div><span>Saldo</span><b>${money(c.saldo)}</b> <small>(${esc(c.estado)})</small></div>
-      </div>
-      ${c.observaciones ? `<p class="comp-obs">Obs.: ${esc(c.observaciones)}</p>` : ""}
-      <div class="comp-pie">
-        ${c.cae ? `<div><strong>CAE N°</strong> ${esc(c.cae)}${c.cae_vto ? `<br><strong>Vto. CAE</strong> ${esc(fmtFecha(c.cae_vto))}` : ""}</div>` : `<div><em>Comprobante interno — no fiscal AFIP</em></div>`}
-        <div class="firmas">
-          <div>Emisor<br>${esc(cfg.empresa || "Gasonor SRL")}</div>
-          <div>Receptor<br>${esc(c.cliente_nombre || "")}</div>
-        </div>
-      </div>
-    </article>
-    <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF». O <b>Descargar</b> el HTML y abrilo después.</p>`;
+    ${htmlDocGn({
+      artId: "art-comp-print",
+      cfg,
+      tipo: c.tipo,
+      titulo: String(c.tipo_label || "").toUpperCase().replace(/ FACTURA/, "").replace(/^NOTA.*/, (x) => x),
+      numero: c.numero_txt,
+      fechaTxt: fmtFecha(c.fecha),
+      fechaIso: c.fecha,
+      cliente: {
+        nombre: c.cliente_nombre,
+        codigo: c.cliente_codigo,
+        cuit: c.cliente_cuit,
+        direccion: c.cliente_direccion,
+        localidad: c.cliente_localidad,
+        provincia: c.cliente_provincia,
+        telefono: c.cliente_telefono,
+        factura_tipo: c.cliente_factura_tipo || (c.tipo === "factura_a" ? "ri" : c.tipo === "factura_c" ? "c" : "b"),
+      },
+      items,
+      total: c.total,
+      neto: c.neto,
+      iva: c.iva,
+      ivaAlic: c.iva_alicuota,
+      condicion: String(condNom || "").toUpperCase(),
+      cae: c.cae,
+      caeVto: c.cae_vto,
+      puntoVenta: c.punto_venta_afip,
+      tipoAfip: c.tipo_afip,
+      nroCmp: c.numero,
+      vendedor: c.usuario_nombre,
+      medio: Number(c.saldo) > 0.009 ? "" : "efectivo",
+      modo: String(c.tipo || "").startsWith("recibo") ? "recibo" : "factura",
+    })}
+    <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF». El QR del CAE es el de AFIP (RG 4892).</p>`;
   $("#btn-print-comp").onclick = () => window.print();
   $("#btn-dl-comp").onclick = () => descargarArticuloPrint("#art-comp-print", nomArchivo);
   $("#btn-nc")?.addEventListener("click", async () => {
@@ -10316,8 +10519,7 @@ async function vistaReciboCliente(id) {
   const cobro = data.cobro || {};
   const cfg = data.empresa || {};
   const apps = data.aplicaciones || [];
-  const lineas = membreteLineas(cfg);
-  const nro = String(cobro.id).padStart(8, "0");
+  const nro = cobro.numero_txt || ("0001-" + String(cobro.id).padStart(8, "0"));
   const nomArchivo = `Recibo_${nro}`;
   app().innerHTML = `
     <div class="toolbar no-print">
@@ -10326,48 +10528,33 @@ async function vistaReciboCliente(id) {
       <a class="btn secondary" href="#/deudas?cliente_id=${cobro.cliente_id}">Volver a la cuenta</a>
       <a class="btn ghost" href="#/deudas?recibo=1">Otro recibo</a>
     </div>
-    <article class="recibo comprobante-print" id="art-recibo-print">
-      <div class="comp-copia">ORIGINAL</div>
-      <div class="comp-cabecera">
-        <div class="comp-emisor">
-          <h2>${esc(cfg.empresa || "Gasonor SRL")}</h2>
-          ${lineas.map((l) => `<p>${esc(l)}</p>`).join("")}
-        </div>
-        <div class="comp-letra-box">
-          <div class="comp-letra">X</div>
-          <small>RECIBO</small>
-        </div>
-        <div class="comp-datos-doc">
-          <strong>RECIBO DE COBRO</strong>
-          <p class="comp-nro">Nº ${esc(nro)}</p>
-          <p>Fecha: <b>${fmtFecha(cobro.fecha)}</b> ${esc(cobro.hora || "")}</p>
-        </div>
-      </div>
-      <div class="comp-cliente">
-        <p>Recibimos de <strong>${esc(cobro.cliente_nombre || "")}</strong>${cobro.cliente_cuit ? `, CUIT ${esc(cobro.cliente_cuit)}` : ""}${cobro.cliente_direccion ? `, ${esc(cobro.cliente_direccion)}` : ""} la suma de <strong>${money(cobro.total)}</strong>.</p>
-        <p><strong>Medio de pago:</strong> ${esc(etiquetaMedio(cobro.medio_pago))}</p>
-      </div>
-      <table class="comp-items">
-        <thead><tr><th>Comprobante imputado</th><th>Fecha</th><th>Importe aplicado</th></tr></thead>
-        <tbody>
-          ${apps.map((a) => `
-            <tr>
-              <td>${esc(a.tipo_label)} ${esc(a.numero_txt)}</td>
-              <td class="mono">${esc(fmtFecha(a.fecha))}</td>
-              <td class="mono der">${money(a.monto)}</td>
-            </tr>`).join("") || `<tr><td colspan="3">Sin imputaciones</td></tr>`}
-        </tbody>
-      </table>
-      <div class="comp-totales">
-        <div class="comp-total-final"><span>TOTAL RECIBIDO</span><b>${money(cobro.total)}</b></div>
-      </div>
-      ${cobro.observaciones ? `<p class="comp-obs">Obs.: ${esc(cobro.observaciones)}</p>` : ""}
-      <p style="margin-top:12px">Emitido por ${esc(cobro.usuario_nombre || "")}.</p>
-      <div class="firmas">
-        <div>Recibió<br>${esc(cfg.empresa || "")}</div>
-        <div>Entregó<br>${esc(cobro.cliente_nombre || "")}</div>
-      </div>
-    </article>
+    ${htmlDocGn({
+      artId: "art-recibo-print",
+      cfg,
+      tipo: "recibo",
+      modo: "recibo",
+      titulo: "RECIBO",
+      numero: nro,
+      fechaTxt: fmtFecha(cobro.fecha),
+      cliente: {
+        nombre: cobro.cliente_nombre,
+        codigo: cobro.cliente_codigo,
+        cuit: cobro.cliente_cuit,
+        direccion: cobro.cliente_direccion,
+        localidad: cobro.cliente_localidad,
+        provincia: cobro.cliente_provincia,
+        telefono: cobro.cliente_telefono,
+        factura_tipo: cobro.cliente_factura_tipo,
+      },
+      total: cobro.total,
+      medio: cobro.medio_pago,
+      vendedor: cobro.usuario_nombre,
+      recibo: {
+        imputaciones: apps,
+        medioLabel: etiquetaMedio(cobro.medio_pago),
+        obs: cobro.observaciones || "",
+      },
+    })}
     <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF».</p>`;
   $("#btn-print-rc").onclick = () => window.print();
   $("#btn-dl-rc").onclick = () => descargarArticuloPrint("#art-recibo-print", nomArchivo);
