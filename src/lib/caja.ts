@@ -50,11 +50,14 @@ function err(mensaje: string, codigo = 400) {
   return json({ ok: false, error: mensaje }, codigo);
 }
 
-const CAJA_SCHEMA_VER = "8";
+const CAJA_SCHEMA_VER = "9";
 let cajaReady = false;
 
 export async function ensureCaja() {
   if (cajaReady) return;
+  try {
+    await run("ALTER TABLE ventas_caja ADD COLUMN anulada INTEGER NOT NULL DEFAULT 0");
+  } catch { /* ya existe */ }
   try {
     const row = await one("SELECT valor FROM config WHERE clave=?", ["caja_schema_ver"]);
     if (String(row?.valor || "") === CAJA_SCHEMA_VER) {
@@ -157,6 +160,7 @@ export async function ensureCaja() {
   try { await run("CREATE INDEX IF NOT EXISTS idx_os_fecha ON ordenes_servicio(fecha)"); } catch { /* ok */ }
   try { await run("CREATE INDEX IF NOT EXISTS idx_os_estado ON ordenes_servicio(estado)"); } catch { /* ok */ }
   try { await run("ALTER TABLE precios_caja ADD COLUMN codigo TEXT"); } catch { /* ok */ }
+  try { await run("ALTER TABLE ventas_caja ADD COLUMN anulada INTEGER NOT NULL DEFAULT 0"); } catch { /* ok */ }
   const codigosGas: Record<string, string> = {
     oxigeno: "OXIG",
     oxigeno_medicinal: "OXIMED",
@@ -600,13 +604,18 @@ async function preciosLista() {
   }));
 }
 
+function esNotaCreditoTipo(tipo: string) {
+  return String(tipo || "").startsWith("nota_credito");
+}
+
 async function resumenCaja(desde: string, hasta: string) {
   const grupos = await all(
     `SELECT tipo, estado_factura, IFNULL(medio_pago,'efectivo') AS medio,
+            IFNULL(anulada,0) AS anulada,
             COALESCE(SUM(total),0) AS s, COUNT(*) AS n
      FROM ventas_caja
      WHERE fecha>=? AND fecha<=?
-     GROUP BY tipo, estado_factura, IFNULL(medio_pago,'efectivo')`,
+     GROUP BY tipo, estado_factura, IFNULL(medio_pago,'efectivo'), IFNULL(anulada,0)`,
     [desde, hasta],
   );
   let ventas = 0;
@@ -614,19 +623,19 @@ async function resumenCaja(desde: string, hasta: string) {
   let para = 0;
   let facturado = 0;
   let nPara = 0;
-  const porMedio = { efectivo: 0, transferencia: 0, tarjeta: 0 };
+  const porMedio = { efectivo: 0, transferencia: 0, tarjeta: 0, cheque: 0, echeq: 0 };
   for (const r of grupos) {
     const s = Number(r.s || 0);
-    if (String(r.tipo) === "salida") salidas += s;
-    else {
-      ventas += s;
-      const medio = String(r.medio || "efectivo");
-      if (medio in porMedio) porMedio[medio as keyof typeof porMedio] += s;
-      if (String(r.estado_factura) === "pendiente") {
-        para += s;
-        nPara += Number(r.n || 0);
-      } else if (String(r.estado_factura) === "facturado") facturado += s;
+    if (String(r.tipo) === "salida") {
+      if (!Number(r.anulada)) salidas += s;
+      continue;
     }
+    if (Number(r.anulada)) continue;
+    const signed = esNotaCreditoTipo(String(r.tipo)) ? -Math.abs(s) : s;
+    ventas += signed;
+    const medio = String(r.medio || "efectivo");
+    if (medio in porMedio) porMedio[medio as keyof typeof porMedio] += signed;
+    if (String(r.estado_factura) === "facturado" && !esNotaCreditoTipo(String(r.tipo))) facturado += signed;
   }
   const pend = await one(
     "SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS s FROM ventas_caja WHERE estado_factura='pendiente'",
@@ -641,6 +650,8 @@ async function resumenCaja(desde: string, hasta: string) {
     para_facturar: Math.round(para * 100) / 100,
     n_para_facturar: nPara,
     facturado: Math.round(facturado * 100) / 100,
+    cheque: Math.round(porMedio.cheque * 100) / 100,
+    echeq: Math.round(porMedio.echeq * 100) / 100,
     pendientes_total: Number(pend?.n || 0),
     pendientes_importe: Math.round(Number(pend?.s || 0) * 100) / 100,
   };
@@ -1011,13 +1022,21 @@ export async function handleCaja(
     let hasta = parseFecha(q.get("hasta") || q.get("fecha") || desde);
     if (hasta < desde) [desde, hasta] = [hasta, desde];
     const estado = String(q.get("estado") || "").trim();
-    let sql = `SELECT v.*, u.nombre AS usuario_nombre
-      FROM ventas_caja v LEFT JOIN usuarios u ON u.id=v.usuario_id
+    let sql = `SELECT v.*, u.nombre AS usuario_nombre,
+        c.id AS comprobante_id, c.tipo AS comprobante_tipo, c.cae AS comprobante_cae,
+        c.numero_txt AS comprobante_numero, c.estado AS comprobante_estado,
+        c.saldo AS comprobante_saldo, c.asoc_id AS comprobante_asoc
+      FROM ventas_caja v
+      LEFT JOIN usuarios u ON u.id=v.usuario_id
+      LEFT JOIN comprobantes c ON c.id=(SELECT MAX(x.id) FROM comprobantes x WHERE x.venta_caja_id=v.id)
       WHERE v.fecha>=? AND v.fecha<=?`;
     const args: (string | number)[] = [desde, hasta];
     if (estado === "pendiente") sql += " AND v.estado_factura='pendiente'";
-    else if (estado === "facturado") sql += " AND v.estado_factura='facturado'";
-    else if (estado === "contado") sql += " AND v.tipo!='salida' AND v.estado_factura='no'";
+    else if (estado === "facturado") sql += " AND IFNULL(c.cae,'')!=''";
+    else if (estado === "contado") sql += " AND v.tipo!='salida' AND IFNULL(c.cae,'')='' AND v.tipo NOT LIKE 'nota_credito%'";
+    else if (estado === "caja") sql += " AND v.tipo NOT LIKE 'nota_credito%' AND IFNULL(c.cae,'')=''";
+    else if (estado === "comprobantes") sql += " AND c.id IS NOT NULL";
+    else if (estado === "nc") sql += " AND v.tipo LIKE 'nota_credito%'";
     else if (estado === "salida") sql += " AND v.tipo='salida'";
     const qTxt = String(q.get("q") || "").trim();
     if (qTxt) {
@@ -1054,7 +1073,7 @@ export async function handleCaja(
          FROM ventas_caja_items i
          JOIN ventas_caja v ON v.id=i.venta_id
          LEFT JOIN precios_caja p ON p.clave=i.precio_clave
-         WHERE v.fecha>=? AND v.fecha<=? AND v.tipo!='salida'
+         WHERE v.fecha>=? AND v.fecha<=? AND v.tipo!='salida' AND IFNULL(v.anulada,0)=0
          GROUP BY IFNULL(NULLIF(i.gas,''),'general')
          ORDER BY total DESC`,
         [desde, hasta],
@@ -1077,6 +1096,30 @@ export async function handleCaja(
       recientes,
       por_producto: porProducto,
     });
+  }
+
+  if (key === "GET /api/caja/producto-movimientos") {
+    if (!puede(u, "admin", "cobrador")) return err("No tiene permiso para esta acción.", 403);
+    const desde = parseFecha(q.get("desde") || `${hoy().slice(0, 8)}01`);
+    const hasta = parseFecha(q.get("hasta") || hoy());
+    const term = String(q.get("q") || q.get("gas") || "").trim().toLowerCase();
+    if (term.length < 1) return err("Indicá el producto a buscar.");
+    const like = `%${term}%`;
+    const rows = await all(
+      `SELECT i.descripcion, i.cantidad, i.total, i.gas, i.precio_clave,
+              v.id AS venta_id, v.fecha, v.hora, v.cliente_nombre, v.cliente_cuit,
+              v.tipo AS venta_tipo, IFNULL(v.anulada,0) AS anulada,
+              c.id AS comprobante_id, c.tipo AS comprobante_tipo, c.numero_txt, c.cae
+       FROM ventas_caja_items i
+       JOIN ventas_caja v ON v.id=i.venta_id
+       LEFT JOIN comprobantes c ON c.id=(SELECT MAX(x.id) FROM comprobantes x WHERE x.venta_caja_id=v.id)
+       WHERE v.fecha>=? AND v.fecha<=? AND v.tipo!='salida'
+         AND (LOWER(IFNULL(i.gas,'')) LIKE ? OR LOWER(IFNULL(i.descripcion,'')) LIKE ?
+              OR LOWER(IFNULL(i.precio_clave,'')) LIKE ? OR LOWER(IFNULL(v.descripcion,'')) LIKE ?)
+       ORDER BY v.fecha DESC, v.hora DESC, v.id DESC LIMIT 400`,
+      [desde, hasta, like, like, like, like],
+    );
+    return json({ ok: true, desde, hasta, q: term, movimientos: rows });
   }
 
   if (key === "GET /api/caja/ventas.csv") {
@@ -1434,7 +1477,7 @@ export async function handleCaja(
       cliente_nombre = String(cli!.nombre || "");
       cliente_cuit = String(cli!.cuit || "");
       clienteFacturaTipo = String(cli!.factura_tipo || "");
-      estado = "pendiente";
+      estado = "no";
     }
 
     const fiscal = String(data.fiscal || "").trim().toLowerCase();
@@ -1595,7 +1638,7 @@ export async function handleCaja(
         } catch { /* columnas opcionales */ }
       } else if (comprobanteOut) {
         try {
-          await run("UPDATE ventas_caja SET estado_factura=? WHERE id=?", ["facturado", vid]);
+          await run("UPDATE ventas_caja SET estado_factura=? WHERE id=?", ["no", vid]);
         } catch { /* ok */ }
       }
     }
@@ -1644,12 +1687,12 @@ export async function handleCaja(
     let facturar = "facturar" in data ? Boolean(data.facturar) : Boolean(row.facturar);
     if (String(row.tipo) === "salida") facturar = false;
     let estado = String(data.estado_factura ?? row.estado_factura ?? "no");
-    if (!["no", "pendiente", "facturado"].includes(estado)) return err("Estado de factura inválido.");
+    if (!["no", "pendiente", "facturado", "anulado"].includes(estado)) return err("Estado de factura inválido.");
+    if (estado === "facturado" && !String(row.afip_cae || "")) estado = "no";
     if (String(u.rol) === "cobrador" && estado === "facturado") {
       return err("No podés marcar como facturada desde Cobrar.");
     }
-    if (!facturar) estado = "no";
-    else if (estado === "no") estado = "pendiente";
+    if (!facturar && estado !== "anulado") estado = "no";
     let cliente_id = row.cliente_id != null ? Number(row.cliente_id) : null;
     let cliente_nombre = String(row.cliente_nombre || "");
     let cliente_cuit = String(row.cliente_cuit || "");
@@ -1894,7 +1937,7 @@ export async function handleCaja(
       "SELECT * FROM comprobantes WHERE fecha>=? AND fecha<=? ORDER BY id DESC LIMIT 300",
       [desde, hasta],
     );
-    return json({ ok: true, comprobantes: rows, desde, hasta });
+    return json({ ok: true, comprobantes: rows.map((r) => conLabel(r)), desde, hasta });
   }
 
   if (key === "POST /api/caja/comprobantes") {
@@ -2117,8 +2160,8 @@ export async function handleCaja(
           total,
           total,
           medio,
-          1,
-          "facturado",
+          cae ? 1 : 0,
+          cae ? "facturado" : "no",
           clienteId,
           String(cli.nombre || ""),
           cli.cuit ? String(cli.cuit) : null,
@@ -2228,6 +2271,30 @@ export async function handleCaja(
       return err("Solo se puede hacer NC sobre factura A, B o C.");
     }
     const itemsOrig = await all("SELECT * FROM comprobante_items WHERE comprobante_id=? ORDER BY id", [origId]);
+    const dataNc = (await ctx.request.json().catch(() => ({}))) as Record<string, unknown>;
+    const pedidos = Array.isArray(dataNc.items) ? dataNc.items as Array<Record<string, unknown>> : [];
+    let itemsNc = itemsOrig.map((it) => ({
+      ...it,
+      cantidad: Number(it.cantidad || 0),
+      precio_unitario: Number(it.precio_unitario || 0),
+      subtotal: Number(it.subtotal || 0),
+    }));
+    if (pedidos.length) {
+      itemsNc = [];
+      for (const p of pedidos) {
+        const origIt = itemsOrig.find((x) => Number(x.id) === Number(p.id));
+        if (!origIt) continue;
+        let cant = Number(p.cantidad);
+        if (!Number.isFinite(cant) || cant <= 0) cant = Number(origIt.cantidad || 0);
+        const max = Number(origIt.cantidad || 0);
+        if (cant > max) cant = max;
+        const pu = Number(origIt.precio_unitario || 0);
+        const sub = Math.round(cant * pu * 100) / 100;
+        if (cant <= 0 || sub <= 0) continue;
+        itemsNc.push({ ...origIt, cantidad: cant, precio_unitario: pu, subtotal: sub });
+      }
+    }
+    if (!itemsNc.length) return err("Elegí al menos un artículo para la nota de crédito.");
     const { notaCreditoDeFactura, emitirAfip, tipoAfipDeComprobante } = await import("./afip");
     let tipoNc = notaCreditoDeFactura(tOrig);
     let facturaTipoCliente = tOrig === "factura_a" ? "ri" : tOrig === "factura_c" ? "c" : "b";
@@ -2235,8 +2302,20 @@ export async function handleCaja(
       const cliFt = await one("SELECT factura_tipo FROM clientes WHERE id=?", [orig.cliente_id]);
       if (cliFt?.factura_tipo) facturaTipoCliente = String(cliFt.factura_tipo);
     }
-    const total = Math.abs(Number(orig.total || 0));
+    const total = Math.round(itemsNc.reduce((s, it) => s + Number(it.subtotal || 0), 0) * 100) / 100;
     if (total <= 0) return err("La factura no tiene importe para acreditar.");
+    const yaNc = await one(
+      `SELECT COALESCE(SUM(total),0) AS s FROM comprobantes
+       WHERE asoc_id=? AND tipo LIKE 'nota_credito%'`,
+      [origId],
+    );
+    const restante = Math.round((Math.abs(Number(orig.total || 0)) - Number(yaNc?.s || 0)) * 100) / 100;
+    if (total - restante > 0.05) {
+      return err(`Ya hay notas de crédito sobre esta factura. Queda ${restante.toFixed(2)} para acreditar.`);
+    }
+    const esTotal = Math.abs(total - Math.abs(Number(orig.total || 0))) < 0.05;
+    const anularVenta = dataNc.anular_venta !== false;
+    const cancelarDeuda = dataNc.cancelar_deuda !== false;
     const fiscal = String(orig.cae || "") ? "afip" : "interno";
     let cae: string | null = null;
     let caeVto: string | null = null;
@@ -2291,16 +2370,16 @@ export async function handleCaja(
       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         tipoNc, numero, numeroTxt, fecha, orig.cliente_id, orig.cliente_nombre, orig.cliente_cuit,
-        "pagado", total, 0, `NC de ${orig.numero_txt || origId}`, orig.venta_caja_id,
+        "pagado", total, 0, `NC de ${orig.numero_txt || origId}${esTotal ? "" : " (parcial)"}`, orig.venta_caja_id,
         cae, caeVto, puntoVentaAfip, tipoAfip,
         u.id, tnow, tnow,
-        fecha, orig.condicion_pago_id, 0, 0, orig.subtotal ?? total,
+        fecha, orig.condicion_pago_id, 0, 0, total,
         orig.neto ?? total, orig.iva ?? 0, orig.iva_alicuota ?? 21, origId,
       ],
     );
     const nid = Number((ins as { lastInsertRowid?: number | bigint }).lastInsertRowid || 0);
     if (!nid) return err("No se pudo crear la nota de crédito.");
-    for (const it of itemsOrig) {
+    for (const it of itemsNc) {
       await run(
         `INSERT INTO comprobante_items (
           comprobante_id, descripcion, cantidad, precio_unitario, subtotal,
@@ -2312,13 +2391,60 @@ export async function handleCaja(
         ],
       );
     }
-    const saldoOrig = Math.max(0, Math.round((Number(orig.saldo || 0) - total) * 100) / 100);
+    let saldoOrig = Math.max(0, Math.round((Number(orig.saldo || 0) - total) * 100) / 100);
+    if (cancelarDeuda) saldoOrig = 0;
+    const estadoOrig = esTotal && anularVenta
+      ? "anulado"
+      : (saldoOrig <= 0 ? "pagado" : String(orig.estado || "abierto"));
     await run(
       "UPDATE comprobantes SET saldo=?, estado=?, actualizado_en=? WHERE id=?",
-      [saldoOrig, saldoOrig <= 0 ? "pagado" : String(orig.estado || "abierto"), tnow, origId],
+      [saldoOrig, estadoOrig, tnow, origId],
     );
+    if (orig.venta_caja_id && esTotal && anularVenta) {
+      try {
+        await run("UPDATE ventas_caja SET anulada=1, actualizado_en=? WHERE id=?", [tnow, orig.venta_caja_id]);
+      } catch { /* ok */ }
+    }
+    const descNc = `NC ${numeroTxt} de ${orig.numero_txt || origId}${esTotal ? "" : " parcial"}`;
+    let vidNc: number | null = null;
+    try {
+      const insV = await run(
+        `INSERT INTO ventas_caja (
+          fecha, hora, tipo, gas, descripcion, cantidad, precio_unitario, total,
+          medio_pago, facturar, estado_factura, cliente_id, cliente_nombre, cliente_cuit,
+          usuario_id, creado_en, actualizado_en, anulada
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [
+          fecha, tnow.slice(11, 16), tipoNc, "",
+          descNc, 1, total, total,
+          "efectivo", cae ? 1 : 0, cae ? "facturado" : "no",
+          orig.cliente_id, orig.cliente_nombre, orig.cliente_cuit,
+          u.id, tnow, tnow, esTotal && anularVenta ? 1 : 0,
+        ],
+      );
+      vidNc = Number((insV as { lastInsertRowid?: number | bigint }).lastInsertRowid || 0) || null;
+      if (vidNc) {
+        await run("UPDATE comprobantes SET venta_caja_id=? WHERE id=?", [vidNc, nid]);
+        if (!(esTotal && anularVenta)) {
+          for (const it of itemsNc) {
+            const gas = String(it.precio_caja_clave || "").split(":")[1] || "";
+            await run(
+              `INSERT INTO ventas_caja_items (venta_id, tipo, gas, descripcion, cantidad, precio_unitario, total, precio_clave)
+               VALUES (?,?,?,?,?,?,?,?)`,
+              [
+                vidNc, "nota_credito", gas, it.descripcion,
+                -Math.abs(Number(it.cantidad || 0)),
+                Number(it.precio_unitario || 0),
+                -Math.abs(Number(it.subtotal || 0)),
+                it.precio_caja_clave || "",
+              ],
+            );
+          }
+        }
+      }
+    } catch { /* historial opcional */ }
     const nc = await one("SELECT * FROM comprobantes WHERE id=?", [nid]);
-    return json({ ok: true, comprobante: nc });
+    return json({ ok: true, comprobante: conLabel(nc), anulo_venta: Boolean(esTotal && anularVenta), cancelo_deuda: cancelarDeuda });
   }
 
   if (key === "GET /api/caja/condiciones") {

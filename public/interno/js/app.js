@@ -916,7 +916,7 @@ async function vistaInicio() {
     </div>
     ${esAdmin ? `
       <div class="inicio-alertas">
-        ${paraFacturar.n ? `<a class="banner-fact" href="#/ventas?estado=pendiente&desde=2020-01-01&hasta=${hoyInput()}">${paraFacturar.n} pendiente${paraFacturar.n === 1 ? "" : "s"} de facturar · ${money(paraFacturar.importe)}</a>` : ""}
+        ${""}
         ${deudasPorVencer.length || chequesPorVencer.length ? `<a class="banner-fact banner-deuda" href="${chequesPorVencer.length && !deudasPorVencer.length ? "#/cheques?estado=en_cartera" : "#/deudas"}">
           ${deudasPorVencer.map((d) => `${esc(d.cliente_nombre)} · ${money(d.saldo)} · hace ${esc(d.dias)} días`).join(" · ")}
           ${deudasPorVencer.length && chequesPorVencer.length ? "<br>" : ""}
@@ -2173,13 +2173,18 @@ async function vistaClienteFicha(id, params) {
         detalle: [m.tubo_numero ? `Tubo ${m.tubo_numero}` : "", m.articulo_codigo || "", m.observaciones || ""].filter(Boolean).join(" · "),
         monto: null, badge: "",
       })),
-      ...comps.map((x) => ({
-        sort: `${x.fecha}-2-${String(x.id).padStart(8, "0")}`,
-        fecha: x.fecha, hora: "",
-        titulo: (x.estado === "anulado" ? "Factura anulada" : "Factura / comprobante") + " " + (x.numero_txt || ""),
-        detalle: x.cae ? `CAE ${x.cae}` : (x.estado || ""),
-        monto: x.total, badge: "badge-fact",
-      })),
+      ...comps.map((x) => {
+        const nc = String(x.tipo || "").startsWith("nota_credito");
+        const anu = x.estado === "anulado";
+        return {
+          sort: `${x.fecha}-2-${String(x.id).padStart(8, "0")}`,
+          fecha: x.fecha, hora: "",
+          titulo: (nc ? "Nota de crédito" : anu ? "Factura anulada" : (x.tipo_label || x.tipo || "Comprobante")) + " " + (x.numero_txt || ""),
+          detalle: x.cae ? `CAE ${x.cae}` : (x.estado || ""),
+          monto: x.total, salida: nc, badge: nc || anu ? "badge-fact" : (x.cae ? "badge-okfact" : "badge-fact"),
+          fila: nc || anu ? "fila-nc" : "",
+        };
+      }),
       ...cobros.map((x) => ({
         sort: `${x.fecha}-3-${String(x.id).padStart(8, "0")}`,
         fecha: x.fecha, hora: x.hora || "",
@@ -2203,7 +2208,7 @@ async function vistaClienteFicha(id, params) {
           <thead><tr><th>Fecha</th><th>Tipo</th><th>Detalle</th><th>Importe</th></tr></thead>
           <tbody>
             ${linea.map((x) => `
-              <tr>
+              <tr class="${esc(x.fila || "")}">
                 <td class="mono">${fmtFecha(x.fecha)}${x.hora ? " " + esc(x.hora) : ""}</td>
                 <td><span class="badge ${x.badge || ""}">${esc(x.titulo)}</span></td>
                 <td>${esc(x.detalle)}</td>
@@ -6866,11 +6871,21 @@ function htmlPanelCaja() {
     ${htmlAccionCobrar()}`;
 }
 
+function esNcFila(v) {
+  const t = String(v.tipo || v.comprobante_tipo || "");
+  return t.startsWith("nota_credito");
+}
+
 function etiquetaMov(v) {
   if (v.tipo === "salida") return `<span class="badge badge-salida">Salida</span>`;
-  if (v.afip_cae) return `<span class="badge badge-okfact">AFIP ${esc(v.afip_numero || "")}</span>`;
-  if (v.estado_factura === "pendiente") return `<span class="badge badge-fact">Para facturar</span>`;
-  if (v.estado_factura === "facturado") return `<span class="badge badge-okfact">Facturado</span>`;
+  if (Number(v.anulada) || v.comprobante_estado === "anulado") return `<span class="badge badge-fact">Anulada</span>`;
+  if (esNcFila(v)) return `<span class="badge badge-fact">Nota de crédito</span>`;
+  const cae = v.comprobante_cae || v.afip_cae || v.cae;
+  const nro = v.comprobante_numero || v.afip_numero || v.numero_txt || "";
+  if (cae) return `<span class="badge badge-okfact">Facturado ${esc(nro)}</span>`;
+  const ct = String(v.comprobante_tipo || v.tipo || "");
+  if (ct === "factura_x" || ct === "remito_interno") return `<span class="badge">Remito X</span>`;
+  if (v.estado_factura === "facturado" && !cae) return `<span class="badge">Remito X</span>`;
   return `<span class="badge">Contado</span>`;
 }
 
@@ -6933,7 +6948,6 @@ function pintarCobrar() {
               <div class="venta-dia-acciones">
                 <a class="btn copper" href="#/venta/${v.id}/imprimir">${v.tipo === "salida" ? "📄 OP" : "📄 PDF"}</a>
                 <button type="button" class="btn ghost" data-act="ed-v" data-id="${v.id}">Editar</button>
-                ${esPend ? `<button type="button" class="btn secondary" data-act="quit-fact" data-id="${v.id}">Quitar de facturar</button>` : ""}
                 <button type="button" class="btn ghost" data-act="del-v" data-id="${v.id}" style="color:#9b2c2c">Borrar</button>
               </div>
             </li>`;
@@ -8991,9 +9005,29 @@ function abrirEndoso(id) {
 
 function claseFilaVenta(v) {
   if (v.tipo === "salida") return "fila-salida";
-  if (v.estado_factura === "pendiente") return "fila-facturar";
-  if (v.estado_factura === "facturado") return "fila-facturado";
+  if (esNcFila(v) || Number(v.anulada) || v.comprobante_estado === "anulado") return "fila-nc";
+  if (v.comprobante_cae || v.afip_cae || v.cae) return "fila-facturado";
   return "";
+}
+
+function htmlMenuVenta(v) {
+  const cid = v.comprobante_id || v.id_comprobante;
+  const tipoFc = String(v.comprobante_tipo || "");
+  const fiscal = ["factura_a", "factura_b", "factura_c"].includes(tipoFc) && (v.comprobante_cae || v.cae);
+  const pdf = v.tipo === "salida"
+    ? `#/venta/${v.id}/imprimir`
+    : (cid ? `#/comprobante/${cid}/imprimir` : `#/venta/${v.id}/imprimir`);
+  const pdfTxt = v.tipo === "salida" ? "Orden de pago" : "PDF";
+  return `
+    <details class="menu-3p">
+      <summary title="Más opciones">⋯</summary>
+      <div class="menu-3p-panel">
+        <a href="${pdf}">📄 ${pdfTxt}</a>
+        ${v.id ? `<button type="button" data-edit-v="${v.id}">✎ Editar</button>` : ""}
+        ${fiscal ? `<button type="button" data-nc-total="${cid}">Nota de crédito</button>` : ""}
+        ${fiscal ? `<button type="button" data-nc-parcial="${cid}">Nota de crédito por artículo</button>` : ""}
+      </div>
+    </details>`;
 }
 
 function hashVentas(f) {
@@ -9008,6 +9042,8 @@ function hashVentas(f) {
   if (f.total_min) p.set("total_min", f.total_min);
   if (f.total_max) p.set("total_max", f.total_max);
   if (f.panel) p.set("panel", f.panel);
+  if (f.ver) p.set("ver", f.ver);
+  if (f.prod) p.set("prod", f.prod);
   return "#/ventas?" + p.toString();
 }
 const hashFacturacion = hashVentas;
@@ -9128,8 +9164,68 @@ async function vistaAdminCae(params) {
   };
 }
 
+async function emitirNcComprobante(id, extra = {}) {
+  const r = await api("/api/caja/comprobantes/" + id + "/nota-credito", { method: "POST", body: extra });
+  toast("NC " + (r.comprobante?.numero_txt || "") + (r.comprobante?.cae ? " · CAE " + r.comprobante.cae : ""));
+  if (r.comprobante?.id) location.hash = "#/comprobante/" + r.comprobante.id + "/imprimir";
+}
+
+async function confirmarNcTotal(id, saldo) {
+  if (!confirm("¿Emitir nota de crédito por el total de esta factura?")) return;
+  const cancelar = Number(saldo || 0) <= 0.009 || confirm("Esta factura tiene saldo. ¿Cancelar la deuda?");
+  const anularVenta = confirm("¿Anular esta venta en las estadísticas?\nAceptar = sí (recomendado).");
+  await emitirNcComprobante(id, { cancelar_deuda: cancelar, anular_venta: anularVenta });
+}
+
+async function abrirNcParcial(id) {
+  const data = await api("/api/caja/comprobantes/" + id + "/imprimir");
+  const c = data.comprobante || {};
+  const items = c.items || [];
+  if (!items.length) { toast("La factura no tiene artículos", true); return; }
+  abrirModal(`
+    <h2>Nota de crédito por artículo</h2>
+    <p class="lead">${esc(c.tipo_label || c.tipo)} ${esc(c.numero_txt || "")} · ${esc(c.cliente_nombre || "")}</p>
+    <form id="form-nc-par" class="grid form">
+      <div class="table-wrap full"><table>
+        <thead><tr><th></th><th>Artículo</th><th>Cant. orig.</th><th>A acreditar</th><th>P.U.</th></tr></thead>
+        <tbody>
+          ${items.map((it) => `
+            <tr>
+              <td><input type="checkbox" name="on_${it.id}" checked></td>
+              <td>${esc(it.descripcion || "")}</td>
+              <td class="mono">${esc(it.cantidad)}</td>
+              <td><input name="cant_${it.id}" inputmode="decimal" value="${esc(it.cantidad)}" style="width:5.5rem"></td>
+              <td class="mono">${money(it.precio_unitario)}</td>
+            </tr>`).join("")}
+        </tbody>
+      </table></div>
+      ${Number(c.saldo) > 0.009 ? `<label class="field full"><input type="checkbox" name="cancelar_deuda" checked> Cancelar el saldo / deuda de esta factura</label>` : ""}
+      <label class="field full"><input type="checkbox" name="anular_venta" checked> Anular la venta en estadísticas (si es el total)</label>
+      <div class="field full"><button class="btn copper" type="submit">Emitir NC</button></div>
+    </form>`);
+  $("#form-nc-par").onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const sel = [];
+    for (const it of items) {
+      if (!fd.get("on_" + it.id)) continue;
+      const cant = parseMonto(fd.get("cant_" + it.id)) || Number(it.cantidad || 0);
+      if (cant > 0) sel.push({ id: it.id, cantidad: cant });
+    }
+    if (!sel.length) { toast("Marcá al menos un artículo", true); return; }
+    try {
+      cerrarModal();
+      await emitirNcComprobante(id, {
+        items: sel,
+        cancelar_deuda: fd.get("cancelar_deuda") !== null,
+        anular_venta: fd.get("anular_venta") !== null,
+      });
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
 async function vistaFacturacion(params) {
-  setNav(params.get("panel") === "stats" ? "ventas-stats" : "ventas");
+  setNav("ventas");
   actualizarBadgeVentas();
   const esAdmin = rolActual() === "admin";
   const desde = params.get("desde") || primerDiaMes();
@@ -9140,6 +9236,8 @@ async function vistaFacturacion(params) {
   const clienteF = params.get("cliente") || "";
   const gasF = params.get("gas") || "";
   const panel = params.get("panel") || "";
+  const ver = params.get("ver") || "todo";
+  const prodQ = params.get("prod") || "";
   const q = new URLSearchParams({ desde, hasta });
   if (estado) q.set("estado", estado);
   if (qTxt) q.set("q", qTxt);
@@ -9157,22 +9255,28 @@ async function vistaFacturacion(params) {
   const totalProd = porProd.reduce((s, x) => s + Number(x.total || 0), 0);
   const nVentas = (data.ventas || []).filter((v) => v.tipo !== "salida").length;
   const ventasHoy = (data.ventas || []).filter((v) => v.fecha === hoyInput());
-  const comprobantes = comps.comprobantes || [];
+  let comprobantes = comps.comprobantes || [];
+  if (estado === "caja" || estado === "salida") comprobantes = [];
+  else if (estado === "facturado") comprobantes = comprobantes.filter((c) => c.cae);
+  else if (estado === "nc") comprobantes = comprobantes.filter((c) => String(c.tipo || "").startsWith("nota_credito"));
+  else if (estado === "contado") comprobantes = comprobantes.filter((c) => !c.cae && (c.tipo === "factura_x" || c.tipo === "remito_interno"));
   const mesAnt = mesAnteriorRango();
-  const baseHash = { desde, hasta, estado, q: qTxt, medio, cliente: clienteF, gas: gasF };
+  const baseHash = { desde, hasta, estado, q: qTxt, medio, cliente: clienteF, gas: gasF, ver, prod: prodQ };
   const filtrosEstado = [
-    ["", "Todos"],
-    ["pendiente", "Para facturar"],
-    ["facturado", "Facturadas"],
-    ["contado", "Contado"],
+    ["", "Todos los movimientos"],
+    ["caja", "Ventas de caja"],
+    ["facturado", "Facturadas (con CAE)"],
+    ["comprobantes", "Comprobantes"],
+    ["nc", "Notas de crédito"],
+    ["contado", "Contado / remito"],
     ["salida", "Salidas"],
   ];
   const gasLabel = gasF === "general" ? "Otros / general" : ((gases.find((g) => g.gas === gasF) || {}).nombre || gasF);
   const listasCsv = [
     ["", "Todas las ventas del período", "Exporta el historial filtrado actual."],
-    ["pendiente", "Pendientes de facturar", "Solo cobros marcados para facturar."],
-    ["facturado", "Ya facturadas", "Ventas marcadas como facturadas."],
-    ["contado", "Contado", "Ventas cobradas sin factura pendiente."],
+    ["facturado", "Facturadas (CAE)", "Solo comprobantes con CAE."],
+    ["caja", "Ventas de caja", "Cobros sin factura electrónica."],
+    ["contado", "Contado / remito", "Ventas cobradas en negro o remito X."],
   ];
   app().innerHTML = `
     <h1>🧾 Ventas</h1>
@@ -9190,13 +9294,11 @@ async function vistaFacturacion(params) {
           }).join("")}
         </div>
       </div>
-      <a class="btn secondary" href="${hashVentas({ ...baseHash, panel: panel === "stats" ? "" : "stats" })}">📊 Estadísticas</a>
+      <a class="btn secondary" href="${hashVentas({ ...baseHash, panel: panel === "stats" ? "" : "stats" })}">${panel === "stats" ? "📋 Historial" : "📊 Estadísticas"}</a>
       <a class="btn ghost" href="#/deudas">📉 Deudas</a>
       <a class="btn ghost" href="#/cobrar">💵 Cobrar</a>
       ${esAdmin ? `<a class="btn ghost" href="#/caja/config">⚙ Precios</a>` : ""}
     </div>
-
-    ${r.pendientes_total ? `<a class="banner-fact" href="${hashVentas({ estado: "pendiente", desde: "2020-01-01", hasta: hoyInput() })}">⚠ ${r.pendientes_total} pendiente(s) de facturar · ${money(r.pendientes_importe)}</a>` : ""}
 
     <h2 style="margin:8px 0;font-size:1.1rem">Hoy <small>(${ventasHoy.length})</small></h2>
     <div class="card table-wrap">
@@ -9211,12 +9313,7 @@ async function vistaFacturacion(params) {
               <td>${esc(etiquetaMedio(v.medio_pago) || "—")}</td>
               <td class="mono">${v.tipo === "salida" ? "−" : ""}${money(v.total)}</td>
               <td>${etiquetaMov(v)}</td>
-              <td class="actions">
-                <a class="btn copper" href="#/venta/${v.id}/imprimir" title="${v.tipo === "salida" ? "Orden de pago" : "Factura"}">📄 ${v.tipo === "salida" ? "OP" : "PDF"}</a>
-                <button type="button" class="btn ghost" data-edit-v="${v.id}">✎ Editar</button>
-                ${esAdmin && v.estado_factura === "pendiente" ? `<button type="button" class="btn copper" data-fact-v="${v.id}">✓ Facturado</button>` : ""}
-                ${v.estado_factura === "pendiente" && v.cliente_id ? `<button type="button" class="btn" data-cc-v="${v.id}">→ CC</button>` : ""}
-              </td>
+              <td class="actions">${htmlMenuVenta(v)}</td>
             </tr>`).join("") || `<tr><td colspan="7" class="empty">Hoy no hay cobros.</td></tr>`}
         </tbody>
       </table>
@@ -9233,16 +9330,19 @@ async function vistaFacturacion(params) {
         <div class="card"><small>Efectivo</small><div class="n">${money(r.efectivo)}</div></div>
         <div class="card"><small>Transf. / tarjeta</small><div class="n">${money((r.transferencia || 0) + (r.tarjeta || 0))}</div></div>
         <div class="card"><small>Cheques</small><div class="n">${money((r.cheque || 0) + (r.echeq || 0))}</div></div>
-        <div class="card"><small>Para facturar</small><div class="n">${money(r.para_facturar)}</div></div>
+        <div class="card"><small>Facturado (CAE)</small><div class="n">${money(r.facturado)}</div></div>
         <div class="card"><small>En caja</small><div class="n">${money(r.en_caja)}</div></div>
       </div>
       <h4 style="margin:16px 0 8px">Por producto</h4>
-      <div class="toolbar" style="margin-bottom:8px">
+      <form id="form-prod-busca" class="toolbar" style="margin-bottom:8px">
         <a class="btn ghost" href="${hashVentas({ ...baseHash, panel: "stats", desde: primerDiaMes(), hasta: hoyInput() })}">Este mes</a>
         <a class="btn ghost" href="${hashVentas({ ...baseHash, panel: "stats", desde: mesAnt.desde, hasta: mesAnt.hasta })}">Mes anterior</a>
         <a class="btn ghost" href="${hashVentas({ ...baseHash, panel: "stats", desde: hoyInput(), hasta: hoyInput() })}">Hoy</a>
-        ${gasF ? `<a class="btn secondary" href="${hashVentas({ ...baseHash, panel: "stats", gas: "" })}">Quitar filtro</a>` : ""}
-      </div>
+        <input name="prod" value="${esc(prodQ)}" placeholder="Buscar un producto…" style="min-width:180px">
+        <button class="btn" type="submit">Ver movimientos</button>
+        ${gasF || prodQ ? `<a class="btn secondary" href="${hashVentas({ ...baseHash, panel: "stats", gas: "", prod: "" })}">Quitar filtro</a>` : ""}
+      </form>
+      <div id="prod-movs"></div>
       <div class="grid bruto-mes fact-prod-grid">
         ${porProd.map((p) => {
           const key = p.clave === "general" ? "general" : (String(p.clave).startsWith("reg:") ? p.clave.slice(4) : p.clave);
@@ -9263,7 +9363,7 @@ async function vistaFacturacion(params) {
       <div class="field"><label>Desde</label><input type="date" name="desde" value="${esc(desde)}"></div>
       <div class="field"><label>Hasta</label><input type="date" name="hasta" value="${esc(hasta)}"></div>
       <div class="field" style="flex:1.2"><label>Buscar</label><input name="q" value="${esc(qTxt)}" placeholder="Detalle o cliente"></div>
-      <div class="field"><label>Estado</label>
+      <div class="field"><label>Ver</label>
         <select name="estado">${filtrosEstado.map(([id, nom]) => `<option value="${esc(id)}" ${estado === id ? "selected" : ""}>${esc(nom)}</option>`).join("")}</select>
       </div>
       <div class="field"><label>Pago</label>
@@ -9291,12 +9391,7 @@ async function vistaFacturacion(params) {
               <td>${esc(etiquetaMedio(v.medio_pago) || "—")}</td>
               <td class="mono">${v.tipo === "salida" ? "−" : ""}${money(v.total)}</td>
               <td>${etiquetaMov(v)}</td>
-              <td class="actions">
-                <a class="btn copper" href="#/venta/${v.id}/imprimir" title="${v.tipo === "salida" ? "Orden de pago PDF" : "Descargar factura"}">📄 ${v.tipo === "salida" ? "OP" : "PDF"}</a>
-                <button type="button" class="btn ghost" data-edit-v="${v.id}">✎ Editar</button>
-                ${v.estado_factura === "pendiente" && v.cliente_id ? `<button type="button" class="btn" data-cc-v="${v.id}">→ CC</button>` : ""}
-                ${esAdmin && v.estado_factura === "pendiente" ? `<button type="button" class="btn copper" data-fact-v="${v.id}">✓ Facturado</button>` : ""}
-              </td>
+              <td class="actions">${htmlMenuVenta(v)}</td>
             </tr>`).join("") || `<tr><td colspan="7" class="empty">No hay movimientos con esos filtros.</td></tr>`}
         </tbody>
       </table>
@@ -9308,14 +9403,14 @@ async function vistaFacturacion(params) {
         <thead><tr><th>Fecha</th><th>Número</th><th>Cliente</th><th>Estado</th><th>Total</th><th>Saldo</th><th></th></tr></thead>
         <tbody>
           ${comprobantes.map((c) => `
-            <tr>
+            <tr class="${claseFilaVenta(c)}">
               <td class="mono">${esc(fmtFecha(c.fecha))}</td>
               <td>${esc(c.tipo_label || c.tipo)} ${esc(c.numero_txt)}</td>
               <td>${esc(c.cliente_nombre || "—")}</td>
-              <td><span class="badge">${esc(c.estado)}</span></td>
-              <td class="mono">${money(c.total)}</td>
+              <td>${etiquetaMov(c)}</td>
+              <td class="mono">${String(c.tipo || "").startsWith("nota_credito") ? "−" : ""}${money(c.total)}</td>
               <td class="mono">${money(c.saldo)}</td>
-              <td><a class="btn ghost" href="#/comprobante/${c.id}/imprimir">📄 Ver / PDF</a></td>
+              <td class="actions">${htmlMenuVenta({ ...c, comprobante_id: c.id, comprobante_tipo: c.tipo, comprobante_cae: c.cae, id: c.venta_caja_id })}</td>
             </tr>`).join("") || `<tr><td colspan="7" class="empty">Sin comprobantes en el período.</td></tr>`}
         </tbody>
       </table>
@@ -9338,25 +9433,50 @@ async function vistaFacturacion(params) {
   document.querySelectorAll("[data-edit-v]").forEach((b) => {
     b.onclick = () => abrirEdicionVenta(porId[b.dataset.editV]);
   });
-  document.querySelectorAll("[data-fact-v]").forEach((b) => {
-    b.onclick = async () => {
-      try {
-        await api("/api/caja/ventas/" + b.dataset.factV, { method: "PUT", body: { estado_factura: "facturado", facturar: true } });
-        toast("Marcada como facturada");
-        actualizarBadgeVentas();
-        route();
-      } catch (err) { toast(err.message, true); }
+  document.querySelectorAll("[data-nc-total]").forEach((b) => {
+    b.onclick = () => {
+      const c = comprobantes.find((x) => String(x.id) === String(b.dataset.ncTotal))
+        || (data.ventas || []).find((x) => String(x.comprobante_id) === String(b.dataset.ncTotal));
+      confirmarNcTotal(b.dataset.ncTotal, c?.saldo || c?.comprobante_saldo || 0).catch((err) => toast(err.message, true));
     };
   });
-  document.querySelectorAll("[data-cc-v]").forEach((b) => {
-    b.onclick = async () => {
-      try {
-        const r2 = await api("/api/caja/ventas/" + b.dataset.ccV + "/a-comprobante", { method: "POST", body: { tipo: "factura_x" } });
-        toast("Comprobante " + (r2.comprobante?.numero_txt || "") + " en cuenta corriente");
-        location.hash = "#/comprobante/" + r2.comprobante.id + "/imprimir";
-      } catch (err) { toast(err.message, true); }
-    };
+  document.querySelectorAll("[data-nc-parcial]").forEach((b) => {
+    b.onclick = () => abrirNcParcial(b.dataset.ncParcial).catch((err) => toast(err.message, true));
   });
+  $("#form-prod-busca")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const prod = e.target.prod.value.trim();
+    location.hash = hashVentas({ ...baseHash, panel: "stats", prod });
+  });
+  if (panel === "stats" && prodQ) {
+    const box = $("#prod-movs");
+    if (box) {
+      box.innerHTML = `<p class="lead">Buscando movimientos de <b>${esc(prodQ)}</b>…</p>`;
+      api("/api/caja/producto-movimientos?q=" + encodeURIComponent(prodQ) + "&desde=" + desde + "&hasta=" + hasta)
+        .then((r) => {
+          const movs = r.movimientos || [];
+          box.innerHTML = `
+            <h4>Movimientos de ${esc(prodQ)} (${movs.length})</h4>
+            <div class="table-wrap"><table>
+              <thead><tr><th>Fecha</th><th>Hora</th><th>Cliente</th><th>Comprobante</th><th>Cant.</th><th>Total</th></tr></thead>
+              <tbody>
+                ${movs.map((m) => `
+                  <tr class="${Number(m.anulada) || String(m.venta_tipo || "").startsWith("nota_credito") ? "fila-nc" : ""}">
+                    <td class="mono">${esc(fmtFecha(m.fecha))}</td>
+                    <td class="mono">${esc(m.hora || "")}</td>
+                    <td>${esc(m.cliente_nombre || "—")}</td>
+                    <td>${m.comprobante_id
+                      ? `<a href="#/comprobante/${m.comprobante_id}/imprimir">${esc((m.comprobante_tipo || "") + " " + (m.numero_txt || ""))}</a>`
+                      : `<a href="#/venta/${m.venta_id}/imprimir">Venta ${m.venta_id}</a>`}</td>
+                    <td class="mono">${esc(fmtCantCaja(m.cantidad))}</td>
+                    <td class="mono">${money(m.total)}</td>
+                  </tr>`).join("") || `<tr><td colspan="6" class="empty">Sin movimientos de ese producto.</td></tr>`}
+              </tbody>
+            </table></div>`;
+        })
+        .catch((err) => { box.innerHTML = `<p class="empty">${esc(err.message)}</p>`; });
+    }
+  }
 }
 
 
@@ -9410,7 +9530,7 @@ function abrirEdicionVenta(v, desdeCobrar) {
   const medio = String(v.medio_pago || "efectivo").toLowerCase() || "efectivo";
   abrirModal(`
     <h2>Modificar venta</h2>
-    <p class="lead">Podés cambiar el total, el medio de pago y si va o no a facturar.</p>
+    <p class="lead">Podés cambiar el total y el medio de pago.</p>
     <form id="form-ed-v" class="grid form">
       <div class="field full"><label>Descripción</label><input name="descripcion" value="${esc(v.descripcion)}" required></div>
       <div class="field"><label>Cantidad</label><input name="cantidad" inputmode="decimal" value="${esc(v.cantidad)}"></div>
@@ -9431,19 +9551,6 @@ function abrirEdicionVenta(v, desdeCobrar) {
             <option value="efectivo" ${medio === "efectivo" ? "selected" : ""}>Efectivo</option>
             <option value="transferencia" ${medio === "transferencia" ? "selected" : ""}>Transferencia</option>
             <option value="tarjeta" ${medio === "tarjeta" ? "selected" : ""}>Tarjeta</option>
-          </select>
-        </div>
-        <div class="field"><label>Factura</label>
-          <select name="facturar">
-            <option value="0" ${fact ? "" : "selected"}>Contado</option>
-            <option value="1" ${fact ? "selected" : ""}>Va facturado</option>
-          </select>
-        </div>
-        <div class="field"><label>Estado</label>
-          <select name="estado_factura">
-            <option value="pendiente" ${v.estado_factura === "pendiente" ? "selected" : ""}>Para facturar</option>
-            ${esCobrador ? "" : `<option value="facturado" ${v.estado_factura === "facturado" ? "selected" : ""}>Facturado</option>`}
-            <option value="no" ${v.estado_factura === "no" ? "selected" : ""}>No factura</option>
           </select>
         </div>
         <div class="field full"><label>Cliente (nombre o CUIT, si cambia)</label><input id="ed-cli-q" placeholder="${esc(v.cliente_nombre || "Buscar cliente")}"></div>
@@ -9502,8 +9609,6 @@ function abrirEdicionVenta(v, desdeCobrar) {
     };
     if (fd.medio_pago) body.medio_pago = fd.medio_pago;
     if (v.tipo !== "salida") {
-      body.facturar = fd.facturar === "1";
-      body.estado_factura = fd.estado_factura;
       if (fd.cliente_id) body.cliente_id = Number(fd.cliente_id);
     }
     try {
@@ -10657,7 +10762,9 @@ async function vistaComprobanteImprimir(id) {
       <a class="btn ghost" href="#/deudas?cliente_id=${c.cliente_id}">Cuenta corriente</a>
       <a class="btn ghost" href="#/ventas">Ventas</a>
       <a class="btn ghost" href="#/facturar">Nueva factura</a>
-      ${["factura_a", "factura_b", "factura_c"].includes(c.tipo) ? `<button type="button" class="btn secondary" id="btn-nc">Nota de crédito AFIP</button>` : ""}
+      ${["factura_a", "factura_b", "factura_c"].includes(c.tipo) && c.cae ? `
+        <button type="button" class="btn secondary" id="btn-nc">Nota de crédito</button>
+        <button type="button" class="btn secondary" id="btn-nc-art">NC por artículo</button>` : ""}
     </div>
     ${htmlDocGn({
       artId: "art-comp-print",
@@ -10695,13 +10802,11 @@ async function vistaComprobanteImprimir(id) {
     <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF». El QR del CAE es el de AFIP (RG 4892).</p>`;
   $("#btn-print-comp").onclick = () => window.print();
   $("#btn-dl-comp").onclick = () => descargarArticuloPrint("#art-comp-print", nomArchivo);
-  $("#btn-nc")?.addEventListener("click", async () => {
-    if (!confirm("¿Emitir nota de crédito por el total de esta factura en ARCA?")) return;
-    try {
-      const r = await api("/api/caja/comprobantes/" + id + "/nota-credito", { method: "POST", body: {} });
-      toast("NC " + (r.comprobante?.numero_txt || "") + (r.comprobante?.cae ? " · CAE " + r.comprobante.cae : ""));
-      if (r.comprobante?.id) location.hash = "#/comprobante/" + r.comprobante.id + "/imprimir";
-    } catch (err) { toast(err.message, true); }
+  $("#btn-nc")?.addEventListener("click", () => {
+    confirmarNcTotal(id, c.saldo).catch((err) => toast(err.message, true));
+  });
+  $("#btn-nc-art")?.addEventListener("click", () => {
+    abrirNcParcial(id).catch((err) => toast(err.message, true));
   });
 }
 
