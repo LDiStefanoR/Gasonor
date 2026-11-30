@@ -9471,7 +9471,7 @@ function codigoDeItem(it) {
 
 function htmlCajasPieGn(medio) {
   const m = String(medio || "").toLowerCase();
-  const ef = !m || m === "efectivo";
+  const ef = m === "efectivo";
   const ch = m === "cheque" || m === "echeq";
   const tr = m === "transferencia" || m === "tarjeta";
   return `
@@ -9517,19 +9517,17 @@ function htmlDocGn(opts) {
   const cliente = opts.cliente || {};
   const items = opts.items || [];
   const modo = opts.modo || (tipo === "recibo" ? "recibo" : tipo === "orden_pago" ? "op" : "factura");
-  const cuitEmp = fmtCuit(cfg.cuit || cfg.afip_cuit || "30586832596");
-  const iibb = cfg.iibb || "021-080347-7";
-  const inicio = cfg.inicio_actividades
-    ? (/^\d{4}-\d{2}-\d{2}/.test(cfg.inicio_actividades) ? fmtFecha(cfg.inicio_actividades, false) : cfg.inicio_actividades)
-    : "20/04/1980";
-  const tel = cfg.telefono || "(0341) 464-9500/04";
-  const dir = cfg.direccion || "Dr. Riva 1215";
-  const loc = cfg.localidad || "Rosario";
-  const mail = cfg.email || "info@gasonorsrl.com.ar";
-  const web = (cfg.web || "www.gasonorsrl.com.ar").replace(/^https?:\/\//, "");
+  const cuitEmp = fmtCuit("30586832596");
+  const iibb = "021-080347-7";
+  const inicio = "20/04/1980";
+  const tel = "(0341) 464-9500/04";
+  const dir = "Dr. Riva 1215";
+  const loc = "Rosario";
+  const mail = "info@gasonorsrl.com.ar";
+  const web = "www.gasonorsrl.com.ar";
   const nro = fmtNroCbte(opts.numero);
   const locCli = [cliente.cp, cliente.localidad, cliente.provincia].filter(Boolean).join(" - ");
-  const nomCli = cliente.codigo
+  const nomCli = cliente.codigo && !/^(cf|c\.f\.|9000)$/i.test(String(cliente.codigo).trim())
     ? `${cliente.nombre} (${cliente.codigo})`
     : (cliente.nombre || "Consumidor final");
   const ivaCli = ivaClienteLabel(cliente.factura_tipo);
@@ -9619,7 +9617,7 @@ function htmlDocGn(opts) {
               <div>Dirección: ${esc(cliente.direccion || "—")}</div>
               <div>Localidad: ${esc(locCli || cliente.localidad || "—")}</div>
               ${cliente.telefono ? `<div>Teléfono : ${esc(cliente.telefono)}</div>` : ""}
-              <div>I.V.A. &nbsp;: ${esc(ivaCli)}${modo !== "recibo" && cliente.cuit ? ` - CUIT: ${esc(fmtCuit(cliente.cuit))}` : ""}</div>
+              <div>I.V.A. &nbsp;: ${esc(ivaCli)}${modo !== "recibo" && String(cliente.cuit || "").replace(/\D/g, "").length >= 8 && !/^1+$/.test(String(cliente.cuit).replace(/\D/g, "")) ? ` - CUIT: ${esc(fmtCuit(cliente.cuit))}` : ""}</div>
               ${modo !== "recibo" && opts.condicion ? `<div>Condición: ${esc(opts.condicion)}</div>` : ""}
             </div>
             <div>
@@ -9655,7 +9653,7 @@ function htmlDocGn(opts) {
           </div>` : `
           <div class="gn-foot">
             <div>
-              ${opts.cae ? `<div class="gn-cae-row">${qrHtml}<div class="gn-cae">Nro. de CAE: ${esc(opts.cae)}${opts.caeVto ? ` - Fecha de Vto.: ${esc(fmtFecha(opts.caeVto))}` : ""}</div></div>` : `<div class="gn-cae"><em>${modo === "op" ? "Orden de pago interna" : "Comprobante interno — no fiscal AFIP"}</em></div>`}
+              ${opts.cae ? `<div class="gn-cae-row">${qrHtml}<div class="gn-cae">Nro. de CAE: ${esc(opts.cae)}${opts.caeVto ? ` - Fecha de Vto.: ${esc(fmtFecha(opts.caeVto))}` : ""}</div></div>` : (modo === "op" ? `<div class="gn-cae">Orden de pago interna</div>` : `<div class="gn-cae"></div>`)}
               <div class="gn-son">Son: ${esc(numeroALetras(total))}</div>
             </div>
             <div class="gn-totales">
