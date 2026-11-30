@@ -6878,7 +6878,7 @@ function esNcFila(v) {
 
 function etiquetaMov(v) {
   if (v.tipo === "salida") return `<span class="badge badge-salida">Salida</span>`;
-  if (Number(v.anulada) || v.comprobante_estado === "anulado") return `<span class="badge badge-fact">Anulada</span>`;
+  if (Number(v.anulada) || v.comprobante_estado === "anulado" || Number(v.nc_count)) return `<span class="badge badge-fact">Anulada</span>`;
   if (esNcFila(v)) return `<span class="badge badge-fact">Nota de crédito</span>`;
   const cae = v.comprobante_cae || v.afip_cae || v.cae;
   const nro = v.comprobante_numero || v.afip_numero || v.numero_txt || "";
@@ -9005,7 +9005,7 @@ function abrirEndoso(id) {
 
 function claseFilaVenta(v) {
   if (v.tipo === "salida") return "fila-salida";
-  if (esNcFila(v) || Number(v.anulada) || v.comprobante_estado === "anulado") return "fila-nc";
+  if (esNcFila(v) || Number(v.anulada) || v.comprobante_estado === "anulado" || Number(v.nc_count)) return "fila-nc";
   if (v.comprobante_cae || v.afip_cae || v.cae) return "fila-facturado";
   return "";
 }
@@ -9285,7 +9285,7 @@ async function vistaFacturacion(params) {
     <div class="toolbar fact-acciones">
       <a class="btn copper" href="#/facturar">➕ Nueva factura</a>
       <div class="dl-menu">
-        <button type="button" class="btn secondary" id="btn-listados">📋 Listados ▾</button>
+        <button type="button" class="btn secondary" id="btn-listados">⬇ Exportar ▾</button>
         <div class="dl-panel" id="dl-ventas" hidden>
           ${listasCsv.map(([est, nom, tip]) => {
             const qq = new URLSearchParams({ desde, hasta });
@@ -9402,16 +9402,19 @@ async function vistaFacturacion(params) {
       <table>
         <thead><tr><th>Fecha</th><th>Número</th><th>Cliente</th><th>Estado</th><th>Total</th><th>Saldo</th><th></th></tr></thead>
         <tbody>
-          ${comprobantes.map((c) => `
-            <tr class="${claseFilaVenta(c)}">
+          ${comprobantes.map((c) => {
+            const ncAsoc = comprobantes.some((x) => String(x.tipo || "").startsWith("nota_credito") && Number(x.asoc_id) === Number(c.id));
+            return `
+            <tr class="${claseFilaVenta({ ...c, nc_count: ncAsoc ? 1 : 0 })}">
               <td class="mono">${esc(fmtFecha(c.fecha))}</td>
               <td>${esc(c.tipo_label || c.tipo)} ${esc(c.numero_txt)}</td>
               <td>${esc(c.cliente_nombre || "—")}</td>
-              <td>${etiquetaMov(c)}</td>
+              <td>${etiquetaMov({ ...c, nc_count: ncAsoc ? 1 : 0 })}</td>
               <td class="mono">${String(c.tipo || "").startsWith("nota_credito") ? "−" : ""}${money(c.total)}</td>
               <td class="mono">${money(c.saldo)}</td>
-              <td class="actions">${htmlMenuVenta({ ...c, comprobante_id: c.id, comprobante_tipo: c.tipo, comprobante_cae: c.cae, id: c.venta_caja_id })}</td>
-            </tr>`).join("") || `<tr><td colspan="7" class="empty">Sin comprobantes en el período.</td></tr>`}
+              <td class="actions">${htmlMenuVenta({ ...c, comprobante_id: c.id, comprobante_tipo: c.tipo, comprobante_cae: c.cae, id: c.venta_caja_id, nc_count: ncAsoc ? 1 : 0 })}</td>
+            </tr>`;
+          }).join("") || `<tr><td colspan="7" class="empty">Sin comprobantes en el período.</td></tr>`}
         </tbody>
       </table>
     </div>`;
@@ -9523,8 +9526,6 @@ function abrirAjusteTotal(v, desdeCobrar) {
 
 function abrirEdicionVenta(v, desdeCobrar) {
   if (!v) return;
-  const esCobrador = rolActual() === "cobrador";
-  const fact = v.estado_factura === "pendiente" || v.estado_factura === "facturado" || v.facturar;
   const totTxt = String(v.total ?? "").replace(".", ",");
   const puTxt = String(v.precio_unitario ?? "").replace(".", ",");
   const medio = String(v.medio_pago || "efectivo").toLowerCase() || "efectivo";

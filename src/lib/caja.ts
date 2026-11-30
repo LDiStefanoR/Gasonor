@@ -635,8 +635,18 @@ async function resumenCaja(desde: string, hasta: string) {
     ventas += signed;
     const medio = String(r.medio || "efectivo");
     if (medio in porMedio) porMedio[medio as keyof typeof porMedio] += signed;
-    if (String(r.estado_factura) === "facturado" && !esNotaCreditoTipo(String(r.tipo))) facturado += signed;
   }
+  const facRow = await one(
+    `SELECT COALESCE(SUM(v.total),0) AS s
+     FROM ventas_caja v
+     WHERE v.fecha>=? AND v.fecha<=? AND v.tipo!='salida' AND IFNULL(v.anulada,0)=0
+       AND EXISTS (
+         SELECT 1 FROM comprobantes x
+         WHERE x.venta_caja_id=v.id AND IFNULL(x.cae,'')!='' AND x.tipo NOT LIKE 'nota_credito%'
+       )`,
+    [desde, hasta],
+  );
+  facturado = Number(facRow?.s || 0);
   const pend = await one(
     "SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS s FROM ventas_caja WHERE estado_factura='pendiente'",
   );
@@ -1025,10 +1035,15 @@ export async function handleCaja(
     let sql = `SELECT v.*, u.nombre AS usuario_nombre,
         c.id AS comprobante_id, c.tipo AS comprobante_tipo, c.cae AS comprobante_cae,
         c.numero_txt AS comprobante_numero, c.estado AS comprobante_estado,
-        c.saldo AS comprobante_saldo, c.asoc_id AS comprobante_asoc
+        c.saldo AS comprobante_saldo, c.asoc_id AS comprobante_asoc,
+        (SELECT COUNT(*) FROM comprobantes n WHERE n.asoc_id=c.id AND n.tipo LIKE 'nota_credito%') AS nc_count
       FROM ventas_caja v
       LEFT JOIN usuarios u ON u.id=v.usuario_id
-      LEFT JOIN comprobantes c ON c.id=(SELECT MAX(x.id) FROM comprobantes x WHERE x.venta_caja_id=v.id)
+      LEFT JOIN comprobantes c ON c.id=(
+        SELECT MAX(x.id) FROM comprobantes x
+        WHERE x.venta_caja_id=v.id
+          AND (v.tipo LIKE 'nota_credito%' OR x.tipo NOT LIKE 'nota_credito%')
+      )
       WHERE v.fecha>=? AND v.fecha<=?`;
     const args: (string | number)[] = [desde, hasta];
     if (estado === "pendiente") sql += " AND v.estado_factura='pendiente'";
@@ -1064,6 +1079,47 @@ export async function handleCaja(
     }
     sql += " ORDER BY v.fecha DESC, v.id DESC LIMIT 400";
     const ventas = await all(sql, args);
+    try {
+      const huerfanas = await all(
+        `SELECT c.id, c.tipo, c.numero_txt, c.fecha, c.cliente_id, c.cliente_nombre, c.cliente_cuit,
+                c.total, c.saldo, c.cae, c.estado, c.asoc_id, c.venta_caja_id
+         FROM comprobantes c
+         WHERE c.tipo LIKE 'nota_credito%' AND c.fecha>=? AND c.fecha<=?
+           AND NOT EXISTS (
+             SELECT 1 FROM ventas_caja v WHERE v.id=c.venta_caja_id AND v.tipo LIKE 'nota_credito%'
+           )`,
+        [desde, hasta],
+      );
+      for (const n of huerfanas) {
+        if (estado === "caja" || estado === "salida" || estado === "contado") continue;
+        if (estado === "facturado" && !n.cae) continue;
+        if (qTxt) {
+          const hay = `${n.numero_txt || ""} ${n.cliente_nombre || ""}`.toLowerCase().includes(qTxt.toLowerCase());
+          if (!hay) continue;
+        }
+        ventas.push({
+          id: n.venta_caja_id,
+          fecha: n.fecha,
+          hora: "",
+          tipo: n.tipo,
+          descripcion: `NC ${n.numero_txt}`,
+          total: n.total,
+          cliente_id: n.cliente_id,
+          cliente_nombre: n.cliente_nombre,
+          cliente_cuit: n.cliente_cuit,
+          estado_factura: n.cae ? "facturado" : "no",
+          comprobante_id: n.id,
+          comprobante_tipo: n.tipo,
+          comprobante_cae: n.cae,
+          comprobante_numero: n.numero_txt,
+          comprobante_estado: n.estado,
+          comprobante_saldo: n.saldo,
+          comprobante_asoc: n.asoc_id,
+          nc_count: 0,
+        });
+      }
+      ventas.sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)) || Number(b.id || 0) - Number(a.id || 0));
+    } catch { /* ok */ }
     let porProducto: unknown[] = [];
     try {
       porProducto = await all(
@@ -2370,7 +2426,7 @@ export async function handleCaja(
       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         tipoNc, numero, numeroTxt, fecha, orig.cliente_id, orig.cliente_nombre, orig.cliente_cuit,
-        "pagado", total, 0, `NC de ${orig.numero_txt || origId}${esTotal ? "" : " (parcial)"}`, orig.venta_caja_id,
+        "pagado", total, 0, `NC de ${orig.numero_txt || origId}${esTotal ? "" : " (parcial)"}`, null,
         cae, caeVto, puntoVentaAfip, tipoAfip,
         u.id, tnow, tnow,
         fecha, orig.condicion_pago_id, 0, 0, total,
@@ -2407,6 +2463,13 @@ export async function handleCaja(
     }
     const descNc = `NC ${numeroTxt} de ${orig.numero_txt || origId}${esTotal ? "" : " parcial"}`;
     let vidNc: number | null = null;
+    const valsNc = [
+      fecha, tnow.slice(11, 16), tipoNc, "",
+      descNc, 1, total, total,
+      "efectivo", cae ? 1 : 0, cae ? "facturado" : "no",
+      orig.cliente_id, orig.cliente_nombre, orig.cliente_cuit,
+      u.id, tnow, tnow,
+    ];
     try {
       const insV = await run(
         `INSERT INTO ventas_caja (
@@ -2414,35 +2477,41 @@ export async function handleCaja(
           medio_pago, facturar, estado_factura, cliente_id, cliente_nombre, cliente_cuit,
           usuario_id, creado_en, actualizado_en, anulada
         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [
-          fecha, tnow.slice(11, 16), tipoNc, "",
-          descNc, 1, total, total,
-          "efectivo", cae ? 1 : 0, cae ? "facturado" : "no",
-          orig.cliente_id, orig.cliente_nombre, orig.cliente_cuit,
-          u.id, tnow, tnow, esTotal && anularVenta ? 1 : 0,
-        ],
+        [...valsNc, esTotal && anularVenta ? 1 : 0],
       );
       vidNc = Number((insV as { lastInsertRowid?: number | bigint }).lastInsertRowid || 0) || null;
-      if (vidNc) {
-        await run("UPDATE comprobantes SET venta_caja_id=? WHERE id=?", [vidNc, nid]);
-        if (!(esTotal && anularVenta)) {
-          for (const it of itemsNc) {
-            const gas = String(it.precio_caja_clave || "").split(":")[1] || "";
-            await run(
-              `INSERT INTO ventas_caja_items (venta_id, tipo, gas, descripcion, cantidad, precio_unitario, total, precio_clave)
-               VALUES (?,?,?,?,?,?,?,?)`,
-              [
-                vidNc, "nota_credito", gas, it.descripcion,
-                -Math.abs(Number(it.cantidad || 0)),
-                Number(it.precio_unitario || 0),
-                -Math.abs(Number(it.subtotal || 0)),
-                it.precio_caja_clave || "",
-              ],
-            );
-          }
+    } catch {
+      try {
+        const insV = await run(
+          `INSERT INTO ventas_caja (
+            fecha, hora, tipo, gas, descripcion, cantidad, precio_unitario, total,
+            medio_pago, facturar, estado_factura, cliente_id, cliente_nombre, cliente_cuit,
+            usuario_id, creado_en, actualizado_en
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          valsNc,
+        );
+        vidNc = Number((insV as { lastInsertRowid?: number | bigint }).lastInsertRowid || 0) || null;
+      } catch { /* sin fila de historial */ }
+    }
+    if (vidNc) {
+      await run("UPDATE comprobantes SET venta_caja_id=? WHERE id=?", [vidNc, nid]);
+      if (!(esTotal && anularVenta)) {
+        for (const it of itemsNc) {
+          const gas = String(it.precio_caja_clave || "").split(":")[1] || "";
+          await run(
+            `INSERT INTO ventas_caja_items (venta_id, tipo, gas, descripcion, cantidad, precio_unitario, total, precio_clave)
+             VALUES (?,?,?,?,?,?,?,?)`,
+            [
+              vidNc, "nota_credito", gas, it.descripcion,
+              -Math.abs(Number(it.cantidad || 0)),
+              Number(it.precio_unitario || 0),
+              -Math.abs(Number(it.subtotal || 0)),
+              it.precio_caja_clave || "",
+            ],
+          );
         }
       }
-    } catch { /* historial opcional */ }
+    }
     const nc = await one("SELECT * FROM comprobantes WHERE id=?", [nid]);
     return json({ ok: true, comprobante: conLabel(nc), anulo_venta: Boolean(esTotal && anularVenta), cancelo_deuda: cancelarDeuda });
   }
