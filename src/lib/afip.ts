@@ -497,11 +497,7 @@ async function resolverPtoVta(cfg: AfipCfg) {
     return cfg.pto;
   }
   const activos = ptos.filter((p) => !p.bloqueado && !p.baja);
-  if (!activos.length) {
-    throw new AfipError(
-      "ARCA no tiene un punto de venta de Web Service. En ARCA (Comprobantes en línea → ABM puntos de venta) dalo de alta como Web Services y cargá ese número en Empresa.",
-    );
-  }
+  if (!activos.length) return cfg.pto;
   if (activos.some((p) => p.nro === cfg.pto)) return cfg.pto;
   const elegido = activos[0].nro;
   try {
