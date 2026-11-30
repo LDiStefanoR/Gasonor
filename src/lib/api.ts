@@ -547,12 +547,31 @@ async function handleApiInner(ctx: APIContext) {
     const args: string[] = [];
     if (q.get("todos") !== "1") where.push("c.activo=1");
     const qq = (q.get("q") || "").trim();
-    if (qq) {
-      where.push(
-        "(c.nombre LIKE ? OR IFNULL(c.codigo,'') LIKE ? OR IFNULL(c.localidad,'') LIKE ? OR IFNULL(c.cuit,'') LIKE ? OR IFNULL(c.direccion,'') LIKE ?)",
-      );
+    const campo = (q.get("campo") || "").trim().toLowerCase();
+    const codigoExacto = (q.get("codigo_exacto") || "").trim();
+    if (codigoExacto) {
+      where.push("UPPER(TRIM(IFNULL(c.codigo,''))) = UPPER(?)");
+      args.push(codigoExacto);
+    } else if (qq) {
       const like = `%${qq}%`;
-      args.push(like, like, like, like, like);
+      if (campo === "nombre") {
+        where.push("c.nombre LIKE ?");
+        args.push(like);
+      } else if (campo === "codigo") {
+        where.push("IFNULL(c.codigo,'') LIKE ?");
+        args.push(like);
+      } else if (campo === "direccion") {
+        where.push("(IFNULL(c.direccion,'') LIKE ? OR IFNULL(c.localidad,'') LIKE ? OR IFNULL(c.provincia,'') LIKE ?)");
+        args.push(like, like, like);
+      } else if (campo === "cuit") {
+        where.push("REPLACE(REPLACE(IFNULL(c.cuit,''),'-',''),' ','') LIKE ?");
+        args.push(`%${qq.replace(/\D/g, "")}%`);
+      } else {
+        where.push(
+          "(c.nombre LIKE ? OR IFNULL(c.codigo,'') LIKE ? OR IFNULL(c.localidad,'') LIKE ? OR IFNULL(c.cuit,'') LIKE ? OR IFNULL(c.direccion,'') LIKE ?)",
+        );
+        args.push(like, like, like, like, like);
+      }
     }
     const cuitQ = (q.get("cuit") || "").trim();
     if (cuitQ) {
@@ -587,6 +606,19 @@ async function handleApiInner(ctx: APIContext) {
     return json({ ok: true, clientes: await all(sql, args) });
   }
 
+  if (key === "POST /api/clientes/padron") {
+    if (!puede(u, "admin", "cobrador")) return err("No tiene permiso para esta acción.", 403);
+    const data = await body(ctx);
+    const cuit = String(data.cuit || "").replace(/\D/g, "");
+    if (cuit.length !== 11) return err("El CUIT tiene que tener 11 números.");
+    try {
+      const { consultarPadronCuit } = await import("./afip");
+      return json({ ok: true, ...(await consultarPadronCuit(cuit)) });
+    } catch (e) {
+      return err(e instanceof Error ? e.message : "No se pudo consultar AFIP.");
+    }
+  }
+
   if (key === "POST /api/clientes") {
     if (!puede(u, "admin", "cobrador")) return err("No tiene permiso para esta acción.", 403);
     const data = await body(ctx);
@@ -609,8 +641,18 @@ async function handleApiInner(ctx: APIContext) {
     }
     try {
       const r = await run(
-        "INSERT INTO clientes (codigo, nombre, direccion, telefono, cuit, factura_tipo, activo, creado_en) VALUES (?,?,?,?,?,?,1,?)",
-        [codigo, nombre, direccion, String(data.telefono || "").trim(), cuit, facturaTipo || null, ahora()],
+        "INSERT INTO clientes (codigo, nombre, direccion, telefono, cuit, factura_tipo, localidad, provincia, activo, creado_en) VALUES (?,?,?,?,?,?,?,?,1,?)",
+        [
+          codigo,
+          nombre,
+          direccion,
+          String(data.telefono || "").trim(),
+          cuit,
+          facturaTipo || null,
+          String(data.localidad || "").trim(),
+          String(data.provincia || "").trim(),
+          ahora(),
+        ],
       );
       return json({ ok: true, cliente: await one("SELECT * FROM clientes WHERE id=?", [Number(r.lastInsertRowid)]) });
     } catch {

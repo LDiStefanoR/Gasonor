@@ -2,17 +2,21 @@
  * Factura electrónica AFIP / ARCA (WSAA + WSFEv1) para Vercel/Turso.
  * Usa node-forge para firmar el CMS del ticket WSAA.
  */
+import { open, readdir, stat } from "node:fs/promises";
+import { join } from "node:path";
 import forge from "node-forge";
-import { all } from "./db";
+import { all, one, run } from "./db";
 
 const URLS = {
   homo: {
     wsaa: "https://wsaahomo.afip.gov.ar/ws/services/LoginCms",
     wsfe: "https://wswhomo.afip.gov.ar/wsfev1/service.asmx",
+    padron: "https://awshomo.afip.gov.ar/sr-padron/webservices/personaServiceA5",
   },
   prod: {
     wsaa: "https://wsaa.afip.gov.ar/ws/services/LoginCms",
     wsfe: "https://servicios1.afip.gov.ar/wsfev1/service.asmx",
+    padron: "https://aws.afip.gov.ar/sr-padron/webservices/personaServiceA5",
   },
 } as const;
 
@@ -143,11 +147,11 @@ function fmtIsoAr(d: Date) {
   return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}T${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}-03:00`;
 }
 
-async function login(cfg: AfipCfg): Promise<{ token: string; sign: string }> {
+async function login(cfg: AfipCfg, servicio = "wsfe"): Promise<{ token: string; sign: string }> {
   if (!cfg.cuit || !cfg.cert.includes("BEGIN CERTIFICATE") || !cfg.key.includes("PRIVATE KEY")) {
     throw new AfipError("Falta completar AFIP en Empresa: CUIT, certificado y clave privada.");
   }
-  const clave = `${cfg.ambiente}:${cfg.cuit}:${cfg.cert.length}`;
+  const clave = `${cfg.ambiente}:${cfg.cuit}:${servicio}:${cfg.cert.length}`;
   const guardado = TOKEN[clave];
   if (guardado && guardado.vence > Date.now() + 5 * 60 * 1000) {
     return { token: guardado.token, sign: guardado.sign };
@@ -161,7 +165,7 @@ async function login(cfg: AfipCfg): Promise<{ token: string; sign: string }> {
     `<uniqueId>${Math.floor(Date.now() / 1000)}</uniqueId>` +
     `<generationTime>${fmtIsoAr(gen)}</generationTime>` +
     `<expirationTime>${fmtIsoAr(exp)}</expirationTime>` +
-    "</header><service>wsfe</service></loginTicketRequest>";
+    `</header><service>${servicio}</service></loginTicketRequest>`;
   const cms = firmarCms(tra, cfg.cert, cfg.key);
   const body =
     '<?xml version="1.0" encoding="UTF-8"?>' +
@@ -349,5 +353,464 @@ export async function emitirAfip(opts: {
     neto: impNeto,
     iva: impIva,
     alicuota: alic,
+  };
+}
+
+function decodeXml(xml: string) {
+  return xml.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/&quot;/g, '"');
+}
+
+function bloques(xml: string, name: string) {
+  return texts(xml, name);
+}
+
+function ivaDesdePadron(xml: string): { factura_tipo: string; condicion_iva: string } {
+  const impuestos = bloques(xml, "impuesto");
+  let ivaActivo = false;
+  let ivaExento = false;
+  for (const imp of impuestos) {
+    const id = uno(imp, "idImpuesto") || uno(imp, "id");
+    const desc = (uno(imp, "descripcionImpuesto") || uno(imp, "descripcion") || "").toUpperCase();
+    const estado = (uno(imp, "estado") || "").toUpperCase();
+    const activo = !estado || estado === "ACTIVO" || estado === "AC";
+    if (!activo) continue;
+    if (id === "30" || desc.includes("IVA") && !desc.includes("EXENT")) ivaActivo = true;
+    if (id === "32" || desc.includes("EXENT")) ivaExento = true;
+  }
+  const mono = decodeXml(uno(xml, "datosMonotributo") || "");
+  const hayMono = Boolean(mono && (uno(mono, "categoriaMonotributo") || uno(mono, "id") || /monotribut/i.test(mono)));
+  if (hayMono && !ivaActivo) return { factura_tipo: "c", condicion_iva: "Monotributo" };
+  if (ivaActivo) return { factura_tipo: "ri", condicion_iva: "IVA Responsable Inscripto" };
+  if (ivaExento) return { factura_tipo: "exento", condicion_iva: "IVA Exento" };
+  return { factura_tipo: "b", condicion_iva: "Consumidor final / no inscripto" };
+}
+
+function facturaDesdeIvaPublico(iva: string, mono: string) {
+  const i = String(iva || "").toUpperCase();
+  const m = String(mono || "").trim().toUpperCase();
+  if (m && m !== "NI" && m !== "N" && m !== "0") {
+    return { factura_tipo: "c", condicion_iva: m.length === 1 ? `Monotributo categoría ${m}` : "Monotributo" };
+  }
+  if (i === "AC" || i === "S" || i === "ACTIVO") {
+    return { factura_tipo: "ri", condicion_iva: "IVA Responsable Inscripto" };
+  }
+  if (i === "EX" || i === "XN" || i.includes("EXENT")) {
+    return { factura_tipo: "exento", condicion_iva: "IVA Exento" };
+  }
+  return { factura_tipo: "b", condicion_iva: "Consumidor final / no inscripto" };
+}
+
+function cuitValido(cuit: string) {
+  if (!/^\d{11}$/.test(cuit)) return false;
+  const m = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2];
+  let acc = 0;
+  for (let i = 0; i < 10; i++) acc += Number(cuit[i]) * m[i];
+  let dv = 11 - (acc % 11);
+  if (dv === 11) dv = 0;
+  if (dv === 10) dv = 9;
+  return dv === Number(cuit[10]);
+}
+
+function decodeHtml(s: string) {
+  return s
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&aacute;/gi, "á")
+    .replace(/&eacute;/gi, "é")
+    .replace(/&iacute;/gi, "í")
+    .replace(/&oacute;/gi, "ó")
+    .replace(/&uacute;/gi, "ú")
+    .replace(/&ntilde;/gi, "ñ")
+    .replace(/&Aacute;/g, "Á")
+    .replace(/&Eacute;/g, "É")
+    .replace(/&Iacute;/g, "Í")
+    .replace(/&Oacute;/g, "Ó")
+    .replace(/&Uacute;/g, "Ú")
+    .replace(/&Ntilde;/g, "Ñ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function slugNombre(nombre: string) {
+  return nombre
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function tituloDomicilio(s: string) {
+  return s
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w, i) => {
+      if (i && ["de", "del", "la", "las", "los", "y", "el", "en"].includes(w)) return w;
+      return w[0].toUpperCase() + w.slice(1);
+    })
+    .join(" ");
+}
+
+async function fetchHtml(url: string, ms = 10000) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const res = await fetch(url, {
+      headers: {
+        Accept: "text/html",
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+      },
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return "";
+    return await res.text();
+  } catch {
+    return "";
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+function datosDesdeCuitOnlineHtml(html: string, cuit: string) {
+  const title = decodeHtml(html.match(/<title>([^<]+)/i)?.[1] || "");
+  const desc = decodeHtml(html.match(/<meta\s+name=["']description["']\s+content=["']([^"]*)["']/i)?.[1] || "");
+  const constancia = decodeHtml(html.match(/Constancia de Inscripci[oó]n de ([^"]+)"/i)?.[1] || "");
+  const tit = title.match(/^(.+?)\s*\(\d{2}-\d{8}-\d\)\s*,\s*(.+?)\s*\(([^)]+)\)/);
+  let nombre = (tit?.[1] || constancia || "").replace(/\s+/g, " ").trim();
+  if (!nombre) {
+    nombre = decodeHtml(desc.match(/CuitOnline\.\s*(.+?)\s*-\s*\d{11}/i)?.[1] || "");
+  }
+  let localidad = (tit?.[2] || "").trim();
+  let provincia = (tit?.[3] || "").trim();
+  const locMeta = desc.match(/Localidad:\s*(.+)$/i)?.[1]?.trim();
+  if (locMeta) localidad = locMeta;
+  let direccion = "";
+  const nombreUp = nombre.toUpperCase();
+  if (/Localidad\s*:/i.test(desc)) {
+    for (const p of desc.split("·").map((x) => x.trim()).filter(Boolean)) {
+      if (/^CUIT\s*:/i.test(p) || /^Persona\s/i.test(p) || /^Localidad\s*:/i.test(p)) continue;
+      if (p.toUpperCase() === nombreUp || /cuit\s*online/i.test(p)) continue;
+      if (p.length >= 4 && p.length <= 80 && /\d/.test(p)) {
+        direccion = tituloDomicilio(p);
+        break;
+      }
+    }
+  }
+  return {
+    cuit,
+    nombre,
+    direccion,
+    localidad,
+    provincia,
+    codigo_postal: "",
+    factura_tipo: "",
+    condicion_iva: "",
+  };
+}
+
+async function consultarCuitOnline(cuit: string) {
+  const search = await fetchHtml(`https://www.cuitonline.com/search.php?q=${cuit}`);
+  const base = search ? datosDesdeCuitOnlineHtml(search, cuit) : null;
+  const href = search.match(new RegExp(`/detalle/${cuit}/[^"'\\s>]+\\.html`, "i"))?.[0] || "";
+  const slug = base?.nombre ? slugNombre(base.nombre) : "";
+  const detalleUrl = href
+    ? `https://www.cuitonline.com${href}`
+    : slug
+      ? `https://www.cuitonline.com/detalle/${cuit}/${slug}.html`
+      : "";
+  const detalle = detalleUrl ? await fetchHtml(detalleUrl) : "";
+  const extra = detalle ? datosDesdeCuitOnlineHtml(detalle, cuit) : null;
+  const datos = mezclarPadron(extra, base);
+  if (!datos.nombre && !datos.direccion) return null;
+  return datos;
+}
+
+function parsearLineaPadron(line: string) {
+  if (line.length < 47) return null;
+  const denominacion = line.slice(11, 41).replace(/\s+/g, " ").trim();
+  const impIva = line.slice(43, 45).trim().toUpperCase();
+  const mono = line.slice(45, 47);
+  return { denominacion, imp_iva: impIva, monotributo: mono };
+}
+
+let padronPathCache = "";
+
+async function resolverArchivoPadron() {
+  if (padronPathCache) return padronPathCache;
+  const candidatos = [join(process.cwd(), "data", "padron-arca.txt")];
+  try {
+    const dir = join(process.cwd(), "data", "utlfile", "padr");
+    for (const f of await readdir(dir)) {
+      if (f.startsWith("SELE-SAL-CONSTA")) candidatos.push(join(dir, f));
+    }
+  } catch {
+    /* sin archivo local */
+  }
+  for (const p of candidatos) {
+    try {
+      const s = await stat(p);
+      if (s.isFile() && s.size > 1000) {
+        padronPathCache = p;
+        return p;
+      }
+    } catch {
+      /* siguiente */
+    }
+  }
+  return "";
+}
+
+async function buscarPadronEnArchivo(cuit: string) {
+  const path = await resolverArchivoPadron();
+  if (!path) return null;
+  const fd = await open(path, "r");
+  try {
+    const st = await fd.stat();
+    const head = Buffer.alloc(96);
+    await fd.read(head, 0, 96, 0);
+    const nl = head.indexOf(0x0a);
+    const rec = nl >= 50 ? nl + 1 : 52;
+    const n = Math.floor(st.size / rec);
+    const buf = Buffer.alloc(rec);
+    let lo = 0;
+    let hi = n - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      await fd.read(buf, 0, rec, mid * rec);
+      const key = buf.subarray(0, 11).toString("ascii");
+      if (key === cuit) return parsearLineaPadron(buf.toString("latin1"));
+      if (key < cuit) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    await fd.close();
+  }
+}
+
+async function consultarPadronArca(cuit: string) {
+  try {
+    const cached = await one(
+      "SELECT denominacion, imp_iva, monotributo FROM padron_arca WHERE cuit=?",
+      [cuit],
+    );
+    if (cached) {
+      const { factura_tipo, condicion_iva } = facturaDesdeIvaPublico(
+        String(cached.imp_iva || ""),
+        String(cached.monotributo || ""),
+      );
+      return {
+        cuit,
+        nombre: String(cached.denominacion || "").trim(),
+        direccion: "",
+        localidad: "",
+        provincia: "",
+        codigo_postal: "",
+        factura_tipo,
+        condicion_iva,
+      };
+    }
+  } catch {
+    /* tabla todavía no existe */
+  }
+  const row = await buscarPadronEnArchivo(cuit);
+  if (!row) return null;
+  try {
+    await run(
+      "INSERT OR REPLACE INTO padron_arca (cuit, imp_iva, monotributo, denominacion, actualizado) VALUES (?,?,?,?,?)",
+      [cuit, row.imp_iva, row.monotributo, row.denominacion, new Date().toISOString()],
+    );
+  } catch {
+    /* cache opcional */
+  }
+  const { factura_tipo, condicion_iva } = facturaDesdeIvaPublico(row.imp_iva, row.monotributo);
+  return {
+    cuit,
+    nombre: row.denominacion,
+    direccion: "",
+    localidad: "",
+    provincia: "",
+    codigo_postal: "",
+    factura_tipo,
+    condicion_iva,
+  };
+}
+
+async function consultarPadronPublico(cuit: string) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 12000);
+  try {
+    const res = await fetch(`https://arcadb.fastapicloud.dev/v1/records/${cuit}`, {
+      headers: { Accept: "application/json" },
+      signal: ctrl.signal,
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) return null;
+    const row = (await res.json()) as Record<string, unknown>;
+    const nombre = String(row.denominacion || row.nombre || "").replace(/\s+/g, " ").trim();
+    if (!nombre && !row.iva && !row.monotributo) return null;
+    const { factura_tipo, condicion_iva } = facturaDesdeIvaPublico(
+      String(row.iva || ""),
+      String(row.monotributo || row.categoria || ""),
+    );
+    return {
+      cuit: String(row.cuit || cuit).replace(/\D/g, "") || cuit,
+      nombre,
+      direccion: "",
+      localidad: "",
+      provincia: "",
+      codigo_postal: "",
+      factura_tipo,
+      condicion_iva,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+async function consultarPadronLocal(cuit: string) {
+  const row = await one(
+    `SELECT nombre, direccion, localidad, provincia, factura_tipo, cuit
+     FROM clientes
+     WHERE REPLACE(REPLACE(IFNULL(cuit,''),'-',''),' ','')=?
+     ORDER BY activo DESC, id DESC LIMIT 1`,
+    [cuit],
+  );
+  if (!row) return null;
+  return {
+    cuit,
+    nombre: String(row.nombre || "").trim(),
+    direccion: String(row.direccion || "").trim(),
+    localidad: String(row.localidad || "").trim(),
+    provincia: String(row.provincia || "").trim(),
+    codigo_postal: "",
+    factura_tipo: String(row.factura_tipo || "").trim(),
+    condicion_iva: "",
+  };
+}
+
+function tieneCertificado(cfg: AfipCfg) {
+  return Boolean(
+    cfg.cuit
+      && /BEGIN [A-Z ]*CERTIFICATE/i.test(cfg.cert)
+      && /BEGIN [A-Z ]*PRIVATE KEY/i.test(cfg.key),
+  );
+}
+
+function mezclarPadron(
+  ...partes: Array<{
+    cuit?: string;
+    nombre?: string;
+    direccion?: string;
+    localidad?: string;
+    provincia?: string;
+    codigo_postal?: string;
+    factura_tipo?: string;
+    condicion_iva?: string;
+  } | null>
+) {
+  const out = {
+    cuit: "",
+    nombre: "",
+    direccion: "",
+    localidad: "",
+    provincia: "",
+    codigo_postal: "",
+    factura_tipo: "",
+    condicion_iva: "",
+  };
+  for (const p of partes) {
+    if (!p) continue;
+    for (const k of Object.keys(out) as (keyof typeof out)[]) {
+      const v = String(p[k] || "").trim();
+      if (v) out[k] = v;
+    }
+  }
+  return out;
+}
+
+export async function consultarPadronCuit(cuitIn: string) {
+  const cuit = String(cuitIn || "").replace(/\D/g, "");
+  if (cuit.length !== 11) throw new AfipError("El CUIT tiene que tener 11 números.");
+  if (!cuitValido(cuit)) {
+    throw new AfipError("Ese CUIT no es válido: el dígito verificador no cierra. Revisá el número.");
+  }
+  const [local, online, publico, arca] = await Promise.all([
+    consultarPadronLocal(cuit),
+    consultarCuitOnline(cuit),
+    consultarPadronPublico(cuit),
+    consultarPadronArca(cuit),
+  ]);
+  let oficial = null as ReturnType<typeof mezclarPadron> | null;
+  const cfg = await cfgFromDb();
+  if (tieneCertificado(cfg)) {
+    try {
+      oficial = await consultarPadronOficial(cfg, cuit);
+    } catch {
+      oficial = null;
+    }
+  }
+  const datos = mezclarPadron(local, publico, arca, online, oficial);
+  datos.cuit = cuit;
+  if (!datos.nombre && !datos.direccion) {
+    throw new AfipError("No hay datos para ese CUIT. Completá nombre y dirección a mano.");
+  }
+  return datos;
+}
+
+async function consultarPadronOficial(cfg: AfipCfg, cuit: string) {
+  const { token, sign } = await login(cfg, "ws_sr_constancia_inscripcion").catch(() => login(cfg, "ws_sr_padron_a5"));
+  const body =
+    '<?xml version="1.0" encoding="UTF-8"?>' +
+    '<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" ' +
+    'xmlns:a5="http://a5.soap.ws.server.puc.sr/">' +
+    "<soapenv:Header/><soapenv:Body><a5:getPersona>" +
+    `<token>${xmlEsc(token)}</token>` +
+    `<sign>${xmlEsc(sign)}</sign>` +
+    `<cuitRepresentada>${xmlEsc(cfg.cuit)}</cuitRepresentada>` +
+    `<idPersona>${xmlEsc(cuit)}</idPersona>` +
+    "</a5:getPersona></soapenv:Body></soapenv:Envelope>";
+  const xml = decodeXml(await postSoap(URLS[cfg.ambiente].padron, body, ""));
+  const fault = uno(xml, "faultstring") || uno(xml, "errorConstancia") || uno(xml, "mensaje");
+  const errorPadron = texts(xml, "error").concat(texts(xml, "mensaje")).filter(Boolean);
+  const gen = uno(xml, "datosGenerales") || xml;
+  const dom = uno(gen, "domicilioFiscal") || uno(xml, "domicilioFiscal") || gen;
+  if (fault && !uno(gen, "idPersona") && !uno(gen, "razonSocial") && !uno(gen, "apellido")) {
+    throw new AfipError(
+      /rela|autoriz|permiso|no autorizado|denied/i.test(fault)
+        ? "El certificado no tiene habilitado el padrón A5. En AFIP (clave fiscal) agregá el servicio ws_sr_padron_a5 al Administrador de relaciones."
+        : `AFIP: ${fault}`,
+    );
+  }
+  const razon = uno(gen, "razonSocial");
+  const apellido = uno(gen, "apellido");
+  const nombrePila = uno(gen, "nombre");
+  const nombre = (razon || `${apellido} ${nombrePila}`.trim()).replace(/\s+/g, " ").trim();
+  const direccion = uno(dom, "direccion");
+  const localidad = uno(dom, "localidad");
+  const provincia = uno(dom, "descripcionProvincia") || uno(dom, "descripcionProvinciaDomicilio");
+  const cp = uno(dom, "codPostal");
+  const { factura_tipo, condicion_iva } = ivaDesdePadron(xml);
+  if (!nombre && !direccion) {
+    const msg = errorPadron[0] || fault || "AFIP no devolvió datos para ese CUIT.";
+    throw new AfipError(msg);
+  }
+  return {
+    cuit,
+    nombre,
+    direccion,
+    localidad,
+    provincia,
+    codigo_postal: cp,
+    factura_tipo,
+    condicion_iva,
   };
 }

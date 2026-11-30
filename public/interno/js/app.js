@@ -38,6 +38,7 @@ const state = {
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const app = () => $("#app");
+let f4Cliente = null;
 
 function fmtFecha(v, corto = true) {
   if (!v) return "";
@@ -2179,7 +2180,7 @@ async function vistaClienteFicha(id, params) {
         <form id="form-cli-edit" class="grid form">
           <div class="field full"><label>Nombre</label><input name="nombre" value="${esc(c.nombre)}" required></div>
           <div class="field"><label>Código</label><input name="codigo" value="${esc(c.codigo || "")}"></div>
-          <div class="field"><label>CUIT</label><input name="cuit" value="${esc(c.cuit || "")}" required></div>
+          ${htmlCampoCuit(c.cuit || "")}
           <div class="field full"><label>Dirección</label><input name="direccion" value="${esc(c.direccion || "")}" required></div>
           <div class="field"><label>Localidad</label><input name="localidad" value="${esc(c.localidad || "")}"></div>
           <div class="field"><label>Provincia</label><input name="provincia" value="${esc(c.provincia || "")}"></div>
@@ -2212,6 +2213,7 @@ async function vistaClienteFicha(id, params) {
         route();
       } catch (err) { toast(err.message, true); }
     };
+    vincularPadronCuit($("#form-cli-edit"));
   }
 }
 
@@ -2361,13 +2363,16 @@ async function vistaClientes(params) {
     abrirModal(`
       <h2>Nuevo cliente</h2>
       <form id="form-cli-nuevo" class="grid form">
+        ${htmlCampoCuit()}
         <div class="field full"><label>Nombre</label><input name="nombre" required autocomplete="organization"></div>
         <div class="field"><label>Código</label><input name="codigo" placeholder="Vacío = el siguiente"></div>
         <div class="field full"><label>Dirección</label><input name="direccion" required autocomplete="street-address"></div>
-        <div class="field"><label>CUIT</label><input name="cuit" required inputmode="numeric" autocomplete="off"></div>
-        <div class="field"><label>Tipo de factura</label>${htmlSelectFacturaTipo("")}</div>
+        <div class="field"><label>Localidad</label><input name="localidad" autocomplete="address-level2"></div>
+        <div class="field"><label>Provincia</label><input name="provincia" autocomplete="address-level1"></div>
+        <div class="field full"><label>Tipo de factura / IVA</label>${htmlSelectFacturaTipo("")}</div>
         <div class="field full"><button class="btn copper" type="submit">Crear cliente</button></div>
       </form>`);
+    vincularPadronCuit($("#form-cli-nuevo"));
     $("#form-cli-nuevo").onsubmit = async (e) => {
       e.preventDefault();
       try {
@@ -2394,7 +2399,7 @@ async function vistaClientes(params) {
 }
 
 async function vistaEnvios(tipo) {
-  setNav("envios");
+  setNav(tipo === "planta" ? "envios-planta" : "envios-cliente");
   const esPlanta = tipo === "planta";
   app().innerHTML = `
     <h1>${esPlanta ? "Planta" : "Cliente"}</h1>
@@ -2418,7 +2423,7 @@ async function vistaEnvios(tipo) {
 }
 
 async function vistaOperaciones(params) {
-  setNav("operaciones");
+  setNav("ciclo-" + tab);
   const tab = params.get("tab") || "cargar";
   const q = params.get("q") || "";
   app().innerHTML = `
@@ -3036,6 +3041,7 @@ function abrirModal(html) {
 }
 
 function cerrarModal() {
+  if (document.querySelector(".fac-f4-back")) f4Cliente = null;
   document.querySelector(".modal-back")?.remove();
 }
 
@@ -3395,7 +3401,7 @@ async function vistaUsuarios() {
 }
 
 async function elegirProveedor(modo) {
-  setNav("envios");
+  setNav("envios-planta");
   if (modo === "recepcion") {
     const data = await api("/api/planta/resumen");
     app().innerHTML = `
@@ -4121,7 +4127,7 @@ async function procesarCodigo(codigo, modo, proveedorId) {
 }
 
 async function vistaScan(modo, proveedorId) {
-  setNav("envios");
+  setNav("envios-planta");
   restoreScanLista({ modo, proveedor: proveedorId });
   if (state.scanModo !== modo || String(state.scanProveedor) !== String(proveedorId)) {
     state.scanLista = [];
@@ -4247,7 +4253,7 @@ async function vistaScan(modo, proveedorId) {
 }
 
 async function vistaConfirmarPlanta(modo, proveedorId) {
-  setNav("envios");
+  setNav("envios-planta");
   restoreScanLista({ modo, proveedor: proveedorId });
   const provs = (await api("/api/proveedores")).proveedores;
   const prov = provs.find((p) => String(p.id) === String(proveedorId));
@@ -4831,7 +4837,7 @@ async function vistaCerrarRecepcion(docId) {
 }
 
 async function elegirClienteOp(modo) {
-  setNav("envios");
+  setNav("envios-cliente");
   const recep = modo === "recepcion";
   app().innerHTML = `
     <h1>${recep ? "Recepción de cliente" : "Despacho a cliente"}</h1>
@@ -4988,7 +4994,7 @@ async function procesarCodigoCliente(codigo, modo, clienteId) {
 }
 
 async function vistaScanCliente(modo, clienteId) {
-  setNav("envios");
+  setNav("envios-cliente");
   const modoKey = "cli-" + modo;
   restoreScanLista({ modo: modoKey, cliente: clienteId });
   if (state.scanModo !== modoKey || String(state.scanCliente) !== String(clienteId)) {
@@ -5082,7 +5088,7 @@ async function vistaScanCliente(modo, clienteId) {
 }
 
 async function vistaConfirmarCliente(modo, clienteId) {
-  setNav("envios");
+  setNav("envios-cliente");
   const recep = modo === "recepcion";
   restoreScanLista({ modo: "cli-" + modo, cliente: clienteId });
   if (!state.scanLista.length) {
@@ -5717,6 +5723,61 @@ function htmlSelectFacturaTipo(valor, name = "factura_tipo", id = "") {
     `<option value="${esc(v)}" ${String(valor || "") === v ? "selected" : ""}>${esc(l)}</option>`
   ).join("");
   return `<select name="${esc(name)}"${id ? ` id="${esc(id)}"` : ""}>${opts}</select>`;
+}
+
+function htmlCampoCuit(valor = "", extra = "") {
+  return `
+    <div class="field">
+      <label>CUIT</label>
+      <div class="cuit-row">
+        <input name="cuit" value="${esc(valor)}" required inputmode="numeric" autocomplete="off" ${extra}>
+        <button type="button" class="btn secondary" data-padron-cuit>Traer de AFIP</button>
+      </div>
+      <small class="lead" data-padron-msg>Trae nombre, domicilio e IVA si el padrón los publica. Revisá y corregí a mano si hace falta.</small>
+    </div>`;
+}
+
+function ponerValorForm(form, name, valor) {
+  if (!form || valor == null || valor === "") return;
+  const el = form.elements.namedItem(name);
+  if (!el) return;
+  el.value = valor;
+}
+
+function vincularPadronCuit(form) {
+  if (!form) return;
+  const btn = form.querySelector("[data-padron-cuit]");
+  const msg = form.querySelector("[data-padron-msg]");
+  if (!btn) return;
+  btn.onclick = async () => {
+    const cuit = String(form.cuit?.value || "").replace(/\D/g, "");
+    if (cuit.length !== 11) {
+      toast("Poné el CUIT de 11 números y después pedí los datos.", true);
+      form.cuit?.focus();
+      return;
+    }
+    const texto = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Consultando…";
+    try {
+      const r = await api("/api/clientes/padron", { method: "POST", body: { cuit } });
+      ponerValorForm(form, "nombre", r.nombre);
+      ponerValorForm(form, "direccion", r.direccion);
+      ponerValorForm(form, "localidad", r.localidad);
+      ponerValorForm(form, "provincia", r.provincia);
+      ponerValorForm(form, "cuit", r.cuit);
+      if (r.factura_tipo) ponerValorForm(form, "factura_tipo", r.factura_tipo);
+      if (msg) {
+        msg.textContent = (r.condicion_iva ? r.condicion_iva + ". " : "") + "Revisá y corregí si AFIP lo trajo mal.";
+      }
+      toast("Datos de AFIP cargados. Revisalos.");
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = texto;
+    }
+  };
 }
 
 function aplicarClienteCaja(cli) {
@@ -6448,11 +6509,13 @@ function abrirModalClienteCobrar(opts = {}) {
     <details class="cli-nuevo-det">
       <summary>Cliente nuevo</summary>
       <form id="m-cli-nuevo" class="grid form" style="margin-top:8px">
+        ${htmlCampoCuit()}
         <div class="field full"><label>Nombre</label><input name="nombre" required></div>
-        <div class="field"><label>CUIT</label><input name="cuit" required inputmode="numeric"></div>
         <div class="field"><label>Código</label><input name="codigo" placeholder="Auto"></div>
         <div class="field full"><label>Dirección</label><input name="direccion" required></div>
-        <div class="field full"><label>Tipo de factura</label>${htmlSelectFacturaTipo("", "factura_tipo")}</div>
+        <div class="field"><label>Localidad</label><input name="localidad"></div>
+        <div class="field"><label>Provincia</label><input name="provincia"></div>
+        <div class="field full"><label>Tipo de factura / IVA</label>${htmlSelectFacturaTipo("", "factura_tipo")}</div>
         <div class="field full"><button class="btn copper" type="submit">Crear y elegir</button></div>
       </form>
     </details>`);
@@ -6491,6 +6554,7 @@ function abrirModalClienteCobrar(opts = {}) {
   };
   $("#m-cli-q").oninput = () => { clearTimeout(timer); timer = setTimeout(buscar, 180); };
   pintarLista(state.caja?.recientes || []);
+  vincularPadronCuit($("#m-cli-nuevo"));
   $("#m-cli-nuevo").onsubmit = async (e) => {
     e.preventDefault();
     const body = Object.fromEntries(new FormData(e.target));
@@ -7304,7 +7368,7 @@ function pintarFacturar() {
 function facSiguiente() {
   const f = state.facturar;
   if (f.paso === 1) {
-    if (!f.cliente) { toast("Elegí un cliente (Enter sobre el resultado)", true); return; }
+    if (!f.cliente) { toast("Poné el código de cliente o apretá F4 para buscar", true); return; }
     f.paso = 2;
   } else if (f.paso === 2) {
     const hit = (f.hits || [])[f.hitIdx || 0];
@@ -7370,55 +7434,120 @@ async function elegirClienteFacturar(id) {
   pintarFacturar();
 }
 
+function htmlFilaClienteFacturar(c, i, on) {
+  return `
+    <button type="button" class="fac-cli-row ${on ? "on" : ""}" data-fac="pick-cli" data-id="${c.id}" data-i="${i}">
+      <span class="mono">${esc(c.codigo || "—")}</span>
+      <span><strong>${esc(c.nombre || "")}</strong></span>
+      <span class="mono">${esc(c.cuit || "—")}</span>
+      <span>${esc(c.direccion || "—")}${c.localidad ? " · " + esc(c.localidad) : ""}</span>
+      <span>${esc(etiquetaFacturaTipo(c.factura_tipo) || "—")}</span>
+    </button>`;
+}
+
+function htmlTablaClientesFacturar(hits, idx) {
+  if (!(hits || []).length) return `<p class="empty">Sin coincidencias.</p>`;
+  return `
+    <div class="fac-cli-table">
+      <div class="fac-cli-head"><span>Código</span><span>Nombre</span><span>CUIT</span><span>Dirección</span><span>Factura</span></div>
+      ${hits.map((c, i) => htmlFilaClienteFacturar(c, i, i === idx)).join("")}
+    </div>`;
+}
+
+async function confirmarCodigoClienteFacturar() {
+  const cod = ($("#fac-cli-cod")?.value || "").trim();
+  if (!cod) {
+    toast("Poné el código o apretá F4 para buscar.", true);
+    $("#fac-cli-cod")?.focus();
+    return;
+  }
+  try {
+    const data = await api("/api/clientes?codigo_exacto=" + encodeURIComponent(cod));
+    const lista = data.clientes || [];
+    if (!lista.length) {
+      toast("No hay cliente con ese código. F4 para buscar por nombre, dirección o CUIT.", true);
+      return;
+    }
+    await elegirClienteFacturar(lista[0].id);
+  } catch (e) { toast(e.message, true); }
+}
+
+function pintarListaF4Cliente() {
+  const st = f4Cliente;
+  const box = $("#fac-f4-hits");
+  if (!st || !box) return;
+  box.innerHTML = htmlTablaClientesFacturar(st.hits, st.idx);
+  box.querySelectorAll("[data-fac=pick-cli]").forEach((btn) => {
+    btn.onclick = () => {
+      elegirClienteFacturar(btn.dataset.id).then(() => cerrarModal()).catch((e) => toast(e.message, true));
+    };
+  });
+  box.querySelector(".fac-cli-row.on")?.scrollIntoView({ block: "nearest" });
+}
+
+function abrirF4ClienteFacturar() {
+  f4Cliente = { campo: f4Cliente?.campo || "nombre", q: "", hits: [], idx: 0 };
+  abrirModal(`
+    <h2>Buscar cliente</h2>
+    <p class="lead">Elegí un campo, escribí y confirmá con <b>Enter</b>. <b>Esc</b> cierra.</p>
+    <div class="fac-f4-filtros">
+      <div class="field">
+        <label>Buscar por</label>
+        <select id="fac-f4-campo">
+          <option value="nombre" ${f4Cliente.campo === "nombre" ? "selected" : ""}>Nombre</option>
+          <option value="codigo" ${f4Cliente.campo === "codigo" ? "selected" : ""}>Código</option>
+          <option value="direccion" ${f4Cliente.campo === "direccion" ? "selected" : ""}>Dirección</option>
+          <option value="cuit" ${f4Cliente.campo === "cuit" ? "selected" : ""}>CUIT</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Texto</label>
+        <input id="fac-f4-q" type="search" autocomplete="off" placeholder="Escribí para filtrar…">
+      </div>
+    </div>
+    <div id="fac-f4-hits"></div>`);
+  document.querySelector(".modal-back")?.classList.add("fac-f4-back");
+  const buscar = async () => {
+    const campo = $("#fac-f4-campo")?.value || "nombre";
+    const term = ($("#fac-f4-q")?.value || "").trim();
+    f4Cliente.campo = campo;
+    f4Cliente.q = term;
+    if (term.length < 1) {
+      f4Cliente.hits = [];
+      f4Cliente.idx = 0;
+      pintarListaF4Cliente();
+      return;
+    }
+    try {
+      const data = await api("/api/clientes?campo=" + encodeURIComponent(campo) + "&q=" + encodeURIComponent(term));
+      f4Cliente.hits = (data.clientes || []).slice(0, 40);
+      f4Cliente.idx = 0;
+      pintarListaF4Cliente();
+    } catch (e) { toast(e.message, true); }
+  };
+  let t;
+  $("#fac-f4-campo").onchange = () => { $("#fac-f4-q")?.focus(); buscar(); };
+  $("#fac-f4-q").oninput = () => { clearTimeout(t); t = setTimeout(buscar, 140); };
+  pintarListaF4Cliente();
+  $("#fac-f4-q")?.focus();
+}
+
 function pintarFacturarPasoCliente() {
-  const f = state.facturar;
-  const hits = f.hits || [];
   app().innerHTML = `
     <div class="fac-solo fac-solo-cli">
       ${htmlFacturarPasos(1)}
       <div class="fac-nav-row">
         <a class="btn ghost" href="#/ventas">← Ventas</a>
       </div>
-      <h1>¿A quién facturás?</h1>
-      <p class="lead">Filtrá por <b>código</b>, <b>nombre</b>, <b>CUIT</b> o <b>dirección</b> · ↑↓ · <b>Enter</b></p>
-      <input id="fac-cli-q" class="fac-focus fac-big-input" type="search" autocomplete="off" placeholder="Código, nombre, CUIT o dirección…">
-      <div id="fac-hits" class="fac-cli-table" ${hits.length ? "" : "hidden"}>
-        <div class="fac-cli-head"><span>Código</span><span>Nombre</span><span>CUIT</span><span>Dirección</span><span>Factura</span></div>
-        ${hits.map((c, i) => `
-          <button type="button" class="fac-cli-row ${i === f.hitIdx ? "on" : ""}" data-fac="pick-cli" data-id="${c.id}">
-            <span class="mono">${esc(c.codigo || "—")}</span>
-            <span><strong>${esc(c.nombre || "")}</strong></span>
-            <span class="mono">${esc(c.cuit || "—")}</span>
-            <span>${esc(c.direccion || "—")}${c.localidad ? " · " + esc(c.localidad) : ""}</span>
-            <span>${esc(etiquetaFacturaTipo(c.factura_tipo) || "—")}</span>
-          </button>`).join("")}
+      <h1>Código de cliente</h1>
+      <p class="lead">Escribí el código y <b>Enter</b>. Si no lo tenés, <b>F4</b> abre la búsqueda por nombre, código, dirección o CUIT.</p>
+      <div class="fac-codigo-row">
+        <input id="fac-cli-cod" class="fac-focus fac-big-input" autocomplete="off" placeholder="Código…">
+        <button type="button" class="btn secondary" data-fac="f4">F4 Buscar</button>
       </div>
     </div>`;
   app().onclick = onFacturarClick;
-  const q = $("#fac-cli-q");
-  let t;
-  q.oninput = () => {
-    clearTimeout(t);
-    t = setTimeout(async () => {
-      const term = q.value.trim();
-      if (term.length < 1) {
-        state.facturar.hits = [];
-        state.facturar.hitIdx = 0;
-        pintarFacturar();
-        $("#fac-cli-q")?.focus();
-        return;
-      }
-      try {
-        const data = await api("/api/clientes?q=" + encodeURIComponent(term));
-        state.facturar.hits = (data.clientes || []).slice(0, 20);
-        state.facturar.hitIdx = 0;
-        pintarFacturar();
-        const inp = $("#fac-cli-q");
-        if (inp) { inp.value = term; inp.focus(); inp.setSelectionRange(term.length, term.length); }
-      } catch (e) { toast(e.message, true); }
-    }, 160);
-  };
-  q.focus();
+  $("#fac-cli-cod")?.focus();
 }
 
 function pintarFacturarPasoCondicion() {
@@ -7865,6 +7994,36 @@ function onFacturarKeyGlobal(ev) {
   const f = state.facturar;
   if (!f) return;
   const tag = (ev.target && ev.target.tagName || "").toLowerCase();
+  const f4Abierto = Boolean(document.querySelector(".fac-f4-back") && f4Cliente);
+  if (ev.key === "F4") {
+    ev.preventDefault();
+    if (f.paso === 1 && !f4Abierto) abrirF4ClienteFacturar();
+    return;
+  }
+  if (f4Abierto) {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      cerrarModal();
+      $("#fac-cli-cod")?.focus();
+      return;
+    }
+    const hits = f4Cliente.hits || [];
+    if ((ev.key === "ArrowDown" || ev.key === "ArrowUp") && hits.length) {
+      ev.preventDefault();
+      f4Cliente.idx = ev.key === "ArrowDown"
+        ? Math.min(hits.length - 1, (f4Cliente.idx || 0) + 1)
+        : Math.max(0, (f4Cliente.idx || 0) - 1);
+      pintarListaF4Cliente();
+      return;
+    }
+    if (ev.key === "Enter" && !ev.shiftKey && hits.length) {
+      ev.preventDefault();
+      const hit = hits[f4Cliente.idx || 0];
+      if (hit) elegirClienteFacturar(hit.id).then(() => cerrarModal()).catch((e) => toast(e.message, true));
+      return;
+    }
+    return;
+  }
   if (ev.key === "Escape") {
     if (f.paso > 1) {
       ev.preventDefault();
@@ -7901,14 +8060,8 @@ function onFacturarKeyGlobal(ev) {
   }
   if (ev.key === "Enter" && !ev.shiftKey) {
     if (f.paso === 1) {
-      const hits = f.hits || [];
-      if (hits.length) {
-        ev.preventDefault();
-        elegirClienteFacturar(hits[f.hitIdx || 0].id).catch((e) => toast(e.message, true));
-      } else if (f.cliente) {
-        ev.preventDefault();
-        facSiguiente();
-      }
+      ev.preventDefault();
+      confirmarCodigoClienteFacturar();
       return;
     }
     if (f.paso === 2) {
@@ -7930,6 +8083,7 @@ function onFacturarClick(ev) {
   const f = state.facturar;
   if (act === "next") facSiguiente();
   else if (act === "back") facAtras();
+  else if (act === "f4") abrirF4ClienteFacturar();
   else if (act === "pick-cli") {
     elegirClienteFacturar(btn.dataset.id).catch((e) => toast(e.message, true));
   } else if (act === "pick-cond") {
@@ -8695,7 +8849,7 @@ async function vistaAdminCae(params) {
 }
 
 async function vistaFacturacion(params) {
-  setNav("ventas");
+  setNav(params.get("panel") === "stats" ? "ventas-stats" : "ventas");
   actualizarBadgeVentas();
   const esAdmin = rolActual() === "admin";
   const desde = params.get("desde") || primerDiaMes();

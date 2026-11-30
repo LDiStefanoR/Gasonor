@@ -371,7 +371,7 @@ export async function handleCaja(
   method: string,
   path: string,
 ): Promise<Response | null> {
-  if (!path.startsWith("/api/caja/")) return null;
+  if (!path.startsWith("/api/caja/") && !path.startsWith("/api/afip/")) return null;
   await ensureCaja();
   const q = ctx.url.searchParams;
   const key = `${method} ${path}`;

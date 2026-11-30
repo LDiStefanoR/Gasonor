@@ -22,6 +22,9 @@ pnpm-debug.log*
 data/*.db
 data/*.db-wal
 data/*.db-shm
+data/*.zip
+data/utlfile/
+data/padron-arca.txt
 
 # macOS-specific files
 .DS_Store

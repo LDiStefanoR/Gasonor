@@ -207,6 +207,9 @@ h1 { margin: 8px 0 4px; font-size: 1.7rem; }
 .field[hidden] { display: none !important; }
 .field label { font-size: .82rem; color: var(--muted); font-weight: 600; }
 .field.full { grid-column: 1 / -1; }
+.cuit-row { display: flex; gap: 8px; align-items: stretch; }
+.cuit-row input { flex: 1; min-width: 0; }
+.cuit-row .btn { white-space: nowrap; }
 
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 8px 9px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -1246,7 +1249,22 @@ body.es-celular .sidebar nav a[data-solo-pc="1"] { display: none !important; }
   margin: 0 auto;
   padding: 4px 4px 48px;
 }
-.fac-solo-cli { max-width: 980px; }
+.fac-solo-cli { max-width: 720px; }
+.fac-codigo-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: stretch;
+}
+.fac-codigo-row .btn { min-height: 52px; padding: 0 18px; }
+.fac-f4-back .modal { width: min(960px, 100%); }
+.fac-f4-filtros {
+  display: grid;
+  grid-template-columns: minmax(10rem, 14rem) minmax(0, 1fr);
+  gap: 10px;
+  margin: 8px 0 12px;
+}
+.fac-f4-back .fac-cli-table { max-height: min(48vh, 420px); }
 .fac-cli-table {
   margin-top: 10px;
   border: 1px solid var(--line);

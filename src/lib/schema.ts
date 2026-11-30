@@ -205,6 +205,13 @@ export async function ensureSchema() {
     registrado_en TEXT NOT NULL
   )`);
   await run("CREATE INDEX IF NOT EXISTS idx_track_user ON reparto_tracking(usuario_id, registrado_en)");
+  await run(`CREATE TABLE IF NOT EXISTS padron_arca (
+    cuit TEXT PRIMARY KEY,
+    imp_iva TEXT,
+    monotributo TEXT,
+    denominacion TEXT,
+    actualizado TEXT
+  )`);
   await run(`CREATE TABLE IF NOT EXISTS compras (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     proveedor_id INTEGER,
