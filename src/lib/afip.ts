@@ -1,11 +1,21 @@
 /**
  * Factura electrónica AFIP / ARCA (WSAA + WSFEv1) para Vercel/Turso.
  * Usa node-forge para firmar el CMS del ticket WSAA.
+ * El SOAP va por https nativo (IPv4 + SECLEVEL=1): el fetch de Node en Vercel
+ * falla contra AFIP con "fetch failed" / "dh key too small".
  */
+import dns from "node:dns";
+import https from "node:https";
 import { open, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import forge from "node-forge";
 import { all, one, run } from "./db";
+
+try {
+  dns.setDefaultResultOrder("ipv4first");
+} catch {
+  /* Node viejo */
+}
 
 const URLS = {
   homo: {
@@ -124,18 +134,77 @@ function firmarCms(tra: string, certPem: string, keyPem: string): string {
   }
 }
 
-async function postSoap(url: string, body: string, soapAction: string): Promise<string> {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "text/xml; charset=utf-8",
-      SOAPAction: soapAction,
-    },
-    body,
+const agenteArca = new https.Agent({
+  keepAlive: false,
+  minDHSize: 1024,
+  ciphers: "DEFAULT:@SECLEVEL=1",
+});
+
+function mensajeRedAfip(err: unknown) {
+  const e = err as { message?: string; code?: string; cause?: { code?: string; message?: string } };
+  const code = e.code || e.cause?.code || "";
+  const raw = `${e.message || ""} ${e.cause?.message || ""} ${code}`.toLowerCase();
+  if (raw.includes("dh key too small") || raw.includes("ssl") || raw.includes("cert") || code === "ERR_SSL_DH_KEY_TOO_SMALL") {
+    return "AFIP rechazó el TLS del servidor. Reintentá; si sigue, el deploy tiene que salir desde São Paulo (gru1).";
+  }
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") return "No se resolvió el DNS de AFIP.";
+  if (code === "ECONNRESET" || code === "ECONNREFUSED" || code === "ETIMEDOUT" || code === "UND_ERR_CONNECT_TIMEOUT") {
+    return "No se pudo abrir el socket con AFIP (timeout o corte).";
+  }
+  if ((e.message || "").toLowerCase() === "fetch failed") {
+    return "No se pudo conectar con AFIP (fetch failed). Suele ser TLS o red del hosting.";
+  }
+  return e.message || "No se pudo conectar con AFIP.";
+}
+
+function postSoap(url: string, body: string, soapAction: string): Promise<string> {
+  const destino = new URL(url);
+  const payload = Buffer.from(body, "utf8");
+  const action = soapAction ? `"${soapAction.replace(/"/g, "")}"` : '""';
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        protocol: "https:",
+        hostname: destino.hostname,
+        port: 443,
+        path: `${destino.pathname}${destino.search}`,
+        method: "POST",
+        family: 4,
+        servername: destino.hostname,
+        timeout: 25000,
+        agent: agenteArca,
+        headers: {
+          Host: destino.hostname,
+          "Content-Type": "text/xml; charset=utf-8",
+          "Content-Length": payload.length,
+          SOAPAction: action,
+          Accept: "text/xml",
+          "User-Agent": "Gasonor-WSFEv1/1.0",
+        },
+      },
+      (res) => {
+        const partes: Buffer[] = [];
+        res.on("data", (chunk) => partes.push(chunk as Buffer));
+        res.on("end", () => {
+          const text = Buffer.concat(partes).toString("utf8");
+          if (!res.statusCode || res.statusCode >= 400) {
+            reject(new AfipError(`AFIP respondió HTTP ${res.statusCode}.`));
+            return;
+          }
+          resolve(text);
+        });
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      reject(new AfipError("AFIP no contestó a tiempo (25 s)."));
+    });
+    req.on("error", (err) => {
+      reject(new AfipError(mensajeRedAfip(err)));
+    });
+    req.write(payload);
+    req.end();
   });
-  const text = await res.text();
-  if (!res.ok) throw new AfipError(`No se pudo conectar con AFIP (${res.status}).`);
-  return text;
 }
 
 function arNow() {
@@ -224,14 +293,28 @@ async function wsfe(cfg: AfipCfg, inner: string, action: string): Promise<string
 
 export async function probarAfip() {
   const cfg = await cfgFromDb();
+  if (!cfg.cuit || !cfg.cert.includes("BEGIN CERTIFICATE") || !cfg.key.includes("PRIVATE KEY")) {
+    throw new AfipError("Falta completar AFIP en Empresa: CUIT, certificado y clave privada.");
+  }
   await login(cfg);
   const root = await wsfe(cfg, "", "FEDummy");
+  let ultimoB = "";
+  let ultimoMsg = "";
+  try {
+    ultimoB = String(await ultimo(cfg, 6));
+  } catch (e) {
+    ultimoMsg = e instanceof Error ? e.message : "No se leyó el último comprobante.";
+  }
   return {
     ok: true,
     ambiente: cfg.ambiente === "homo" ? "homologación" : "producción",
+    cuit: cfg.cuit,
+    pto: cfg.pto,
     appserver: uno(root, "AppServer") || "ok",
     dbserver: uno(root, "DbServer") || "ok",
     authserver: uno(root, "AuthServer") || "ok",
+    ultimo_factura_b: ultimoB,
+    ultimo_error: ultimoMsg,
   };
 }
 
@@ -278,9 +361,27 @@ function importes(total: number, cbte: number, alicuota: number) {
   return { total: t, neto, iva };
 }
 
+/** RG 5616: obligatorio en WSFEv1 desde el 1/12/2026. */
+function condicionIvaReceptor(cbte: number, facturaTipo: string, tieneCuit: boolean) {
+  const t = String(facturaTipo || "").toLowerCase();
+  if (cbte === 1) {
+    if (t === "c" || t.includes("mono")) return 6;
+    return 1;
+  }
+  if (cbte === 11) {
+    if (t === "ri" || t === "a") return 1;
+    if (t === "c" || t.includes("mono")) return 6;
+    if (t === "exento") return 4;
+    return tieneCuit ? 5 : 5;
+  }
+  if (t === "exento") return 4;
+  if (t === "ri" || t === "a") return 5;
+  return 5;
+}
+
 export async function emitirAfip(opts: {
   tipo: string;
-  cliente: { cuit?: string | null; nombre?: string };
+  cliente: { cuit?: string | null; nombre?: string; factura_tipo?: string | null };
   fecha: string;
   total: number;
 }) {
@@ -293,6 +394,7 @@ export async function emitirAfip(opts: {
   if (cbte === 1 && doc.length !== 11) throw new AfipError("La factura A necesita el CUIT del cliente.");
   const docTipo = doc.length === 11 ? 80 : 99;
   const docNro = docTipo === 80 ? doc : "0";
+  const condIva = condicionIvaReceptor(cbte, String(opts.cliente?.factura_tipo || ""), docTipo === 80);
   const alic = await alicuotaIva();
   const { total: impTotal, neto: impNeto, iva: impIva } = importes(opts.total, cbte, alic);
   if (impTotal <= 0) throw new AfipError("El total de la factura tiene que ser mayor a cero.");
@@ -332,6 +434,7 @@ export async function emitirAfip(opts: {
     "<ar:ImpTrib>0</ar:ImpTrib>" +
     "<ar:MonId>PES</ar:MonId>" +
     "<ar:MonCotiz>1</ar:MonCotiz>" +
+    `<ar:CondicionIVAReceptorId>${condIva}</ar:CondicionIVAReceptorId>` +
     `${ivaXml}` +
     "</ar:FECAEDetRequest></ar:FeDetReq></ar:FeCAEReq>";
   const root = await wsfe(cfg, det, "FECAESolicitar");

@@ -85,12 +85,22 @@ function toast(msg, error = false) {
 }
 
 async function api(path, opts = {}) {
-  const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    credentials: "same-origin",
-    ...opts,
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      ...opts,
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+  } catch (e) {
+    const m = String(e && e.message || "");
+    throw new Error(
+      m === "Failed to fetch" || m === "fetch failed"
+        ? "No hay conexión con el servidor."
+        : (m || "No hay conexión con el servidor."),
+    );
+  }
   const data = await res.json().catch(() => ({ ok: false, error: "Respuesta inválida" }));
   if (res.status === 401) {
     state.usuario = null;
@@ -3025,7 +3035,15 @@ async function vistaConfig() {
   $("#btn-afip-probar").onclick = async () => {
     try {
       const r = await api("/api/afip/probar", { method: "POST", body: {} });
-      toast("AFIP respondió (" + (r.ambiente || "") + ")");
+      const partes = [
+        r.ambiente || "",
+        r.cuit ? "CUIT " + r.cuit : "",
+        r.pto ? "PV " + r.pto : "",
+        r.appserver ? "WSFE " + r.appserver : "",
+        r.ultimo_factura_b !== "" && r.ultimo_factura_b != null ? "última B " + r.ultimo_factura_b : "",
+        r.ultimo_error || "",
+      ].filter(Boolean);
+      toast("AFIP: " + partes.join(" · "));
     } catch (err) { toast(err.message, true); }
   };
 }

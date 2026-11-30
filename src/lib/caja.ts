@@ -976,6 +976,7 @@ export async function handleCaja(
     }
 
     let estado = "no";
+    let clienteFacturaTipo = "";
     if (facturar) {
       const nuevo = data.cliente_nuevo && typeof data.cliente_nuevo === "object"
         ? (data.cliente_nuevo as Record<string, unknown>)
@@ -994,7 +995,37 @@ export async function handleCaja(
       cliente_id = Number(cli!.id);
       cliente_nombre = String(cli!.nombre || "");
       cliente_cuit = String(cli!.cuit || "");
+      clienteFacturaTipo = String(cli!.factura_tipo || "");
       estado = "pendiente";
+    }
+
+    const fiscal = String(data.fiscal || "").trim().toLowerCase();
+    const cbte = String(data.cbte || "factura_b").trim().toLowerCase();
+    const quiereAfip = facturar && ["afip", "blanco", "blanca"].includes(fiscal) && ["factura_a", "factura_b", "factura_c"].includes(cbte);
+    let afipComp: {
+      cae: string;
+      cae_vto: string;
+      numero: number;
+      numero_txt: string;
+      punto_venta: string;
+      tipo_afip: string;
+      neto?: number;
+      iva?: number;
+      alicuota?: number;
+    } | null = null;
+    if (quiereAfip) {
+      try {
+        const { emitirAfip } = await import("./afip");
+        afipComp = await emitirAfip({
+          tipo: cbte,
+          cliente: { cuit: cliente_cuit, nombre: cliente_nombre, factura_tipo: clienteFacturaTipo },
+          fecha: hoy(),
+          total,
+        });
+        estado = "facturado";
+      } catch (e) {
+        return err(e instanceof Error ? e.message : "Error AFIP");
+      }
     }
 
     let medio_pago = normalizarMedio(data.medio_pago, tipo);
@@ -1068,7 +1099,47 @@ export async function handleCaja(
       await run("UPDATE cheques SET estado='endosado', actualizado_en=? WHERE id=?", [t, chequeId]);
       try { await run("UPDATE ventas_caja SET cheque_id=? WHERE id=?", [chequeId, vid]); } catch { /* ok */ }
     }
-    return json({ ok: true, venta: await filaVenta(vid) });
+    let comprobanteOut: Record<string, unknown> | null = null;
+    if (afipComp) {
+      const insFc = await run(
+        `INSERT INTO comprobantes (
+          tipo, numero, numero_txt, fecha, cliente_id, cliente_nombre, cliente_cuit,
+          estado, total, saldo, observaciones, venta_caja_id,
+          cae, cae_vto, punto_venta_afip, tipo_afip,
+          usuario_id, creado_en, actualizado_en,
+          fecha_vencimiento, condicion_pago_id, recargo, descuento, subtotal,
+          neto, iva, iva_alicuota
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [
+          cbte, afipComp.numero, afipComp.numero_txt, hoy(), cliente_id, cliente_nombre, cliente_cuit || null,
+          "pagado", total, 0, descripcion, vid,
+          afipComp.cae, afipComp.cae_vto, afipComp.punto_venta, afipComp.tipo_afip,
+          u.id, t, t,
+          hoy(), null, 0, 0, total,
+          afipComp.neto ?? total, afipComp.iva ?? 0, afipComp.alicuota ?? 21,
+        ],
+      );
+      const cid = Number((insFc as { lastInsertRowid?: number | bigint }).lastInsertRowid || 0);
+      if (cid) {
+        for (const it of aGuardar) {
+          await run(
+            `INSERT INTO comprobante_items (
+              comprobante_id, descripcion, cantidad, precio_unitario, subtotal,
+              tubo_id, articulo_id, precio_caja_clave
+            ) VALUES (?,?,?,?,?,?,?,?)`,
+            [cid, it.descripcion, it.cantidad, it.precio, it.total, null, null, it.precio_clave || ""],
+          );
+        }
+        comprobanteOut = await one("SELECT * FROM comprobantes WHERE id=?", [cid]);
+      } else {
+        comprobanteOut = {
+          cae: afipComp.cae,
+          numero_txt: afipComp.numero_txt,
+          cae_vto: afipComp.cae_vto,
+        };
+      }
+    }
+    return json({ ok: true, venta: await filaVenta(vid), comprobante: comprobanteOut });
   }
 
   const putVenta = path.match(/^\/api\/caja\/ventas\/(\d+)$/);
@@ -1353,7 +1424,11 @@ export async function handleCaja(
         const { emitirAfip, AfipError } = await import("./afip");
         const af = await emitirAfip({
           tipo,
-          cliente: { cuit: String(cli.cuit || ""), nombre: String(cli.nombre || "") },
+          cliente: {
+            cuit: String(cli.cuit || ""),
+            nombre: String(cli.nombre || ""),
+            factura_tipo: String(cli.factura_tipo || ""),
+          },
           fecha,
           total,
         });
