@@ -1442,6 +1442,12 @@ body.es-celular .sidebar nav a[data-solo-pc="1"] { display: none !important; }
   width: 100%; border: 1px solid var(--line); border-radius: 8px;
   padding: 6px 8px; background: #fff;
 }
+.fac-pu-wrap { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.fac-pct-rec, .fac-pct-des {
+  font-size: .72rem; font-weight: 700; letter-spacing: .02em; line-height: 1.1;
+}
+.fac-pct-rec { color: #9a4a12; }
+.fac-pct-des { color: #1f6b3a; }
 .fac-tubos-box {
   display: grid; grid-template-columns: 1fr 1fr; gap: 12px;
   margin: 12px 0; padding: 10px 12px; border-radius: 12px;

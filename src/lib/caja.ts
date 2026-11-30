@@ -1959,15 +1959,9 @@ export async function handleCaja(
       else if (String(it.rol) === "lleno" || it.tubo_id) llenos.add(n);
     }
     subtotal = Math.round(subtotal * 100) / 100;
-    let recargo = 0;
-    let descuento = 0;
-    if (cond) {
-      const rp = Number(cond.recargo_pct || 0);
-      const dp = Number(cond.descuento_pct || 0);
-      if (rp) recargo = Math.round(subtotal * rp) / 100;
-      if (dp) descuento = Math.round(subtotal * dp) / 100;
-    }
-    let total = Math.round((subtotal + recargo - descuento) * 100) / 100;
+    const recargo = 0;
+    const descuento = 0;
+    let total = subtotal;
     if (total < 0) return err("El total no puede ser negativo.");
     if (total <= 0 && !llenos.size && !vacios.size) return err("El total debe ser mayor a 0.");
 

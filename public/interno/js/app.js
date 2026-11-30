@@ -7310,12 +7310,50 @@ function facturarInicial() {
   };
 }
 
+function factorCondicionFacturar(f) {
+  const id = f?.condicion_pago_id || f?.cliente?.condicion_pago_id;
+  const cond = (f?.condiciones || []).find((c) => String(c.id) === String(id));
+  const rec = Number(cond?.recargo_pct || 0) || 0;
+  const des = Number(cond?.descuento_pct || 0) || 0;
+  return { rec, des, factor: 1 + rec / 100 - des / 100, cond };
+}
+
+function precioConCondicion(lista, f) {
+  const n = Number(lista);
+  if (!Number.isFinite(n) || n <= 0) return Number.isFinite(n) ? n : 0;
+  const { factor } = factorCondicionFacturar(f);
+  return Math.round(n * factor * 100) / 100;
+}
+
+function aplicarPrecioItemCondicion(it, f) {
+  if (!it || it.precio_manual || it.rol === "vacio") return it;
+  const lista = Number(it.precio_lista);
+  if (!Number.isFinite(lista) || lista <= 0) return it;
+  const { rec, des } = factorCondicionFacturar(f);
+  it.precio_unitario = precioConCondicion(lista, f);
+  it.recargo_pct = rec;
+  it.descuento_pct = des;
+  return it;
+}
+
 function aplicarCondicionFacturar(f) {
-  const id = f.condicion_pago_id || f.cliente?.condicion_pago_id;
-  const cond = (f.condiciones || []).find((c) => String(c.id) === String(id));
+  const { cond } = factorCondicionFacturar(f);
   if (!cond) return;
   f.condicion_pago_id = cond.id;
   f.modoPago = Number(cond.genera_deuda) ? "cuenta" : "contado";
+  (f.items || []).forEach((it) => aplicarPrecioItemCondicion(it, f));
+}
+
+function htmlPctPrecioFacturar(it, f) {
+  if (!it || it.rol === "vacio") return "";
+  const { rec, des } = factorCondicionFacturar(f);
+  if (it.precio_manual) {
+    return rec || des ? `<small class="fac-pct-rec">precio editado</small>` : "";
+  }
+  if (rec > 0 && des > 0) return `<small class="fac-pct-rec">+${esc(String(rec).replace(".", ","))}% / −${esc(String(des).replace(".", ","))}%</small>`;
+  if (rec > 0) return `<small class="fac-pct-rec">+${esc(String(rec).replace(".", ","))}%</small>`;
+  if (des > 0) return `<small class="fac-pct-des">−${esc(String(des).replace(".", ","))}%</small>`;
+  return "";
 }
 
 function totalFacturarItems(items) {
@@ -7331,11 +7369,9 @@ function ivaConfigFacturar() {
 }
 
 function totalesFacturar(f) {
+  const { cond } = factorCondicionFacturar(f);
   const sub = totalFacturarItems(f.items);
-  const cond = (f.condiciones || []).find((c) => String(c.id) === String(f.condicion_pago_id));
-  const rec = cond && Number(cond.recargo_pct) ? Math.round(sub * Number(cond.recargo_pct) / 100 * 100) / 100 : 0;
-  const des = cond && Number(cond.descuento_pct) ? Math.round(sub * Number(cond.descuento_pct) / 100 * 100) / 100 : 0;
-  let total = Math.round((sub + rec - des) * 100) / 100;
+  let total = sub;
   const { alicuota, conIva } = ivaConfigFacturar();
   const esC = f.tipo === "factura_c" || String(state.config?.afip_condicion || "").includes("mono");
   let neto = total;
@@ -7353,8 +7389,8 @@ function totalesFacturar(f) {
   }
   return {
     sub,
-    rec,
-    des,
+    rec: 0,
+    des: 0,
     total,
     neto,
     iva,
@@ -7798,7 +7834,12 @@ function htmlItemsFacturar(f) {
                 ${it.nota_precio ? `<br><small class="lead">${esc(it.nota_precio)}</small>` : ""}
               </td>
               <td><input class="fac-edit mono" data-fac-edit="cant" data-i="${i}" inputmode="decimal" value="${esc(fmtCantCaja(it.cantidad))}" style="width:5.5rem"></td>
-              <td><input class="fac-edit mono" data-fac-edit="pu" data-i="${i}" inputmode="decimal" value="${esc(String(it.precio_unitario).replace(".", ","))}" style="width:7rem"></td>
+              <td>
+                <div class="fac-pu-wrap">
+                  ${htmlPctPrecioFacturar(it, f)}
+                  <input class="fac-edit mono" data-fac-edit="pu" data-i="${i}" inputmode="decimal" value="${esc(String(it.precio_unitario).replace(".", ","))}" style="width:7rem">
+                </div>
+              </td>
               <td class="mono"><strong>${money(Number(it.cantidad) * Number(it.precio_unitario))}</strong></td>
               <td><button type="button" class="btn ghost" data-fac="del-item" data-i="${i}">Quitar</button></td>
             </tr>`).join("") || `<tr><td colspan="6" class="empty">Sin líneas de factura todavía.</td></tr>`}
@@ -7827,7 +7868,12 @@ function pintarFacturarPasoItems() {
         <button type="button" class="btn copper" data-fac="next">Siguiente · resumen (F2)</button>
       </div>
       <h1>Ítems de la factura</h1>
-      <p class="lead"><b>Enter</b> = lleno (gas × m³) · <b>Shift+Enter</b> = vacío · código de gas (OXIG, ACET…) · <b>F2</b> resumen</p>
+      <p class="lead"><b>Enter</b> = lleno (gas × m³) · <b>Shift+Enter</b> = vacío · código de gas (OXIG, ACET…) · <b>F2</b> resumen${(() => {
+        const { rec, des, cond } = factorCondicionFacturar(f);
+        if (rec > 0) return ` · precios con <b>+${String(rec).replace(".", ",")}%</b>${cond ? " (" + esc(cond.nombre) + ")" : ""}`;
+        if (des > 0) return ` · precios con <b>−${String(des).replace(".", ",")}%</b>`;
+        return "";
+      })()}</p>
       <input id="fac-scan" class="fac-focus fac-big-input" autocomplete="off" placeholder="Código artículo, gas o nº de tubo…" value="${esc(f.artQ || "")}">
       <div class="fac-mano-row">
         <input id="fac-vacio-m" placeholder="Vacío a mano + Enter">
@@ -7883,7 +7929,10 @@ function onFacturarEdit(ev) {
   }
   if (kind === "pu") {
     const n = parseMonto(el.value);
-    if (Number.isFinite(n) && n >= 0) it.precio_unitario = n;
+    if (Number.isFinite(n) && n >= 0) {
+      it.precio_unitario = n;
+      it.precio_manual = true;
+    }
   }
   if (ev.type === "change") pintarFacturar();
 }
@@ -7923,7 +7972,7 @@ async function buscarHitsFacturar(term) {
       kind: "gas",
       id: g.clave,
       label: `${g.codigo || g.gas} · ${g.nombre}`,
-      sub: `Gas de caja · ${money(g.precio)} / ${u} · podés cambiar cant. en la línea`,
+      sub: `Gas de caja · ${money(precioConCondicion(g.precio, f))} / ${u}${factorCondicionFacturar(f).rec ? " · +" + String(factorCondicionFacturar(f).rec).replace(".", ",") + "%" : ""} · podés cambiar cant. en la línea`,
       raw: g,
     });
   }
@@ -7935,7 +7984,7 @@ async function buscarHitsFacturar(term) {
       id: t.id,
       numero: t.numero,
       label: `Tubo ${t.numero}`,
-      sub: `${t.articulo_descripcion || t.grupo || ""} · ${cap != null ? cap + " m³" : (t.capacidad || "?")} · ${t.estado || ""}${prec.auto ? " · " + money(prec.cantidad * prec.precio_unitario) : ""}`,
+      sub: `${t.articulo_descripcion || t.grupo || ""} · ${cap != null ? cap + " m³" : (t.capacidad || "?")} · ${t.estado || ""}${prec.auto ? " · " + money(prec.cantidad * precioConCondicion(prec.precio_unitario, f)) : ""}`,
       raw: t,
     });
   }
@@ -8002,14 +8051,19 @@ async function aplicarHitFacturar(hit, rol) {
   } else if (hit.kind === "gas") {
     const g = hit.raw;
     const u = String(g.unidad || "m3").toLowerCase() === "kg" ? "kg" : "m³";
+    const lista = Number(g.precio) || 0;
+    const { rec } = factorCondicionFacturar(f);
     f.items.push({
       descripcion: `${g.codigo ? g.codigo + " · " : ""}${g.nombre || g.gas}`.trim(),
       cantidad: 1,
-      precio_unitario: Number(g.precio) || 0,
+      precio_lista: lista,
+      precio_unitario: precioConCondicion(lista, f),
       precio_caja_clave: g.clave,
       gas_slug: g.gas,
       es_tubo: false,
-      nota_precio: `Precio de caja · editá cantidad (${u})`,
+      nota_precio: rec
+        ? `Lista ${money(lista)} / ${u} · recargo +${String(rec).replace(".", ",")}% incluido (editable)`
+        : `Precio de caja · editá cantidad (${u})`,
     });
     toast(`Gas ${g.nombre} sumado — ajustá m³/kg si hace falta`);
   } else if (hit.kind === "articulo") {
@@ -8066,12 +8120,15 @@ function pushTuboFacturar(t, rol) {
   const nomGas = prec.gas_slug
     ? ((f.precios || []).find((p) => p.clave === "gas:" + prec.gas_slug)?.nombre || prec.gas_slug)
     : (t.articulo_descripcion || t.grupo || "Gas");
+  const lista = Number(prec.precio_unitario) || 0;
+  const { rec } = factorCondicionFacturar(f);
   f.items.push({
     descripcion: prec.auto
       ? `${nomGas} ${fmtCantCaja(prec.cantidad)} m³ · tubo ${num}`
       : `Tubo ${num} · ${t.articulo_descripcion || t.grupo || ""}`.trim(),
     cantidad: prec.cantidad || 1,
-    precio_unitario: prec.precio_unitario || 0,
+    precio_lista: lista,
+    precio_unitario: precioConCondicion(lista, f),
     tubo_id: t.id || null,
     tubo_numero: num,
     rol: "lleno",
@@ -8080,7 +8137,9 @@ function pushTuboFacturar(t, rol) {
     capacidad: t.capacidad || "",
     articulo_id: t.articulo_id || null,
     precio_caja_clave: prec.precio_caja_clave || "",
-    nota_precio: prec.auto ? prec.nota : "Sin precio automático — completá cant. y P.U. (gas × m³)",
+    nota_precio: prec.auto
+      ? (rec ? `${prec.nota} · lista ${money(lista)} · +${String(rec).replace(".", ",")}% incluido` : prec.nota)
+      : "Sin precio automático — completá cant. y P.U. (gas × m³)",
   });
   toast(prec.auto ? `Lleno · ${prec.nota}` : "Lleno sumado — revisá el importe");
 }
@@ -8146,7 +8205,6 @@ function pintarFacturarPasoResumen() {
         · ${cond ? esc(cond.nombre) : "Sin condición"} · ${f.modoPago === "cuenta" ? "Cta. cte." : "Contado"}</p>
       ${htmlItemsFacturar(f)}
       <div class="fac-iva-box">
-        ${tot.rec || tot.des ? `<p>Subtotal ítems ${money(tot.sub)}${tot.rec ? ` · Recargo ${money(tot.rec)}` : ""}${tot.des ? ` · Desc. −${money(tot.des)}` : ""}</p>` : ""}
         <p>Neto gravado <strong>${money(tot.neto)}</strong></p>
         <p>IVA ${tot.alicuota ? tot.alicuota + "%" : "—"} <strong>${money(tot.iva)}</strong>
           <small class="lead">${tot.preciosConIva ? "precios con IVA incluido" : "IVA agregado al neto"}</small></p>
@@ -10381,7 +10439,7 @@ async function vistaConfigCaja() {
 
     <div class="card" style="margin-top:14px">
       <h3 style="margin-top:0">💳 Condiciones de pago</h3>
-      <p class="lead">Se eligen en la ficha del cliente y en Facturar (paso 2). Si <b>genera deuda</b> → cuenta corriente con plazo. Si no → contado. Podés sumar <b>recargo %</b> o <b>descuento %</b> sobre el subtotal de la factura.</p>
+      <p class="lead">Se eligen en la ficha del cliente y en Facturar (paso 2). Si <b>genera deuda</b> → cuenta corriente con plazo. Si no → contado. El <b>recargo %</b> o <b>descuento %</b> se mete en el precio unitario al cargar el ítem; no se discrimina al pie de la factura.</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Nombre</th><th>Genera deuda</th><th>Plazo</th><th>Recargo %</th><th>Desc. %</th><th>Activa</th><th></th></tr></thead>
