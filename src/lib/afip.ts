@@ -587,8 +587,13 @@ function limpiarMsgsAfip(msgs: string[]) {
   return lista.slice(0, 3).join(" ") || "AFIP no autorizó el comprobante.";
 }
 
-function fallbackCondIva(cond: number, msgs: string[]) {
+function fallbackCondIva(cond: number, cbte: number, msgs: string[]) {
   const t = msgs.join(" ").toUpperCase();
+  const clase = claseCbte(cbte);
+  if (t.includes("CONDICION IVA") || t.includes("FEPARAMGETCONDICIONIVA")) {
+    if (clase === "A") return cond === 1 ? 0 : 1;
+    if (cond !== 5) return 5;
+  }
   if (cond === 6 && t.includes("MONOTRIBUTO")) return 5;
   if (cond === 4 && (t.includes("EXENTO") || t.includes("EXENT"))) return 5;
   return 0;
@@ -619,7 +624,8 @@ export async function emitirAfip(opts: {
   if (cbte === 1 && doc.length !== 11) throw new AfipError("La factura A necesita el CUIT del cliente.");
   const docTipo = doc.length === 11 ? 80 : 99;
   const docNro = docTipo === 80 ? doc : "0";
-  let condIva = claseCbte(cbte) === "A" ? 1 : ivaRec.cond;
+  const clase = claseCbte(cbte);
+  let condIva = clase === "A" ? 1 : ivaRec.cond === 1 ? 5 : ivaRec.cond;
   const alic = await alicuotaIva();
   const { total: impTotal, neto: impNeto, iva: impIva } = importes(opts.total, cbte, alic);
   if (impTotal <= 0) throw new AfipError("El total de la factura tiene que ser mayor a cero.");
@@ -687,7 +693,7 @@ export async function emitirAfip(opts: {
   let vto = uno(root, "CAEFchVto");
   let msgs = texts(root, "Msg");
   if (resultado !== "A" || !cae) {
-    const otro = fallbackCondIva(condIva, msgs);
+    const otro = fallbackCondIva(condIva, cbte, msgs);
     if (otro) {
       condIva = otro;
       root = await wsfe(cfg, armarDet(condIva), "FECAESolicitar");
