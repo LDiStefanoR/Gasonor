@@ -339,7 +339,7 @@ function tipoCbteDeFicha(facturaTipo: string, fiscalBlanco: boolean, doc: string
     a: "factura_a",
     exento: "factura_b",
     b: "factura_b",
-    c: "factura_c",
+    c: "factura_b",
     x: "factura_x",
   };
   return m[String(facturaTipo || "").trim().toLowerCase()] || "factura_b";
@@ -1452,6 +1452,8 @@ export async function handleCaja(
       numero_txt: string;
       punto_venta: string;
       tipo_afip: string;
+      tipo?: string;
+      factura_tipo?: string;
       neto?: number;
       iva?: number;
       alicuota?: number;
@@ -1466,6 +1468,11 @@ export async function handleCaja(
           total,
         });
         estado = "facturado";
+        if (afipComp?.factura_tipo && cliente_id) {
+          try {
+            await run("UPDATE clientes SET factura_tipo=? WHERE id=?", [afipComp.factura_tipo, cliente_id]);
+          } catch { /* ok */ }
+        }
       } catch (e) {
         return err(e instanceof Error ? e.message : "Error AFIP");
       }
@@ -1559,7 +1566,7 @@ export async function handleCaja(
         }
       }
       comprobanteOut = await insertarComprobanteVenta({
-        tipo: cbte,
+        tipo: afipComp?.tipo || cbte,
         vid,
         fecha: hoy(),
         clienteId: cliente_id,
@@ -1974,7 +1981,7 @@ export async function handleCaja(
     let neto = total;
     let iva = 0;
     let ivaUsed = ivaAlic;
-    if (tipo === "factura_c" || String(cfgMap.afip_condicion || "").includes("mono")) {
+    if (String(cfgMap.afip_condicion || "").includes("mono")) {
       ivaUsed = 0;
     } else if (preciosConIva && ivaAlic > 0) {
       neto = Math.round((total / (1 + ivaAlic / 100)) * 100) / 100;
@@ -2013,6 +2020,12 @@ export async function handleCaja(
         caeVto = af.cae_vto;
         puntoVentaAfip = af.punto_venta;
         tipoAfip = af.tipo_afip;
+        if (af.tipo) tipo = af.tipo;
+        if (af.factura_tipo) {
+          try {
+            await run("UPDATE clientes SET factura_tipo=? WHERE id=?", [af.factura_tipo, clienteId]);
+          } catch { /* ok */ }
+        }
         if (af.neto != null) neto = af.neto;
         if (af.iva != null) iva = af.iva;
         if (af.alicuota != null) ivaUsed = af.alicuota;
@@ -2216,7 +2229,7 @@ export async function handleCaja(
     }
     const itemsOrig = await all("SELECT * FROM comprobante_items WHERE comprobante_id=? ORDER BY id", [origId]);
     const { notaCreditoDeFactura, emitirAfip, tipoAfipDeComprobante } = await import("./afip");
-    const tipoNc = notaCreditoDeFactura(tOrig);
+    let tipoNc = notaCreditoDeFactura(tOrig);
     let facturaTipoCliente = tOrig === "factura_a" ? "ri" : tOrig === "factura_c" ? "c" : "b";
     if (orig.cliente_id) {
       const cliFt = await one("SELECT factura_tipo FROM clientes WHERE id=?", [orig.cliente_id]);
@@ -2256,6 +2269,7 @@ export async function handleCaja(
         caeVto = af.cae_vto;
         puntoVentaAfip = af.punto_venta;
         tipoAfip = af.tipo_afip;
+        if (af.tipo) tipoNc = af.tipo;
       } catch (e) {
         return err(e instanceof Error ? e.message : "Error AFIP");
       }

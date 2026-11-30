@@ -3099,9 +3099,12 @@ async function vistaConfig() {
       const r = await api("/api/afip/probar", { method: "POST", body: {} });
       const partes = [
         r.ambiente || "",
+        r.emisor === "responsable_inscripto" ? "RI (factura A/B)" : r.emisor || "",
         r.cuit ? "CUIT " + r.cuit : "",
         r.pto ? "PV " + r.pto : "",
+        Array.isArray(r.puntos_venta) && r.puntos_venta.length ? "PV WS " + r.puntos_venta.join(", ") : "",
         r.appserver ? "WSFE " + r.appserver : "",
+        r.ultimo_factura_a !== "" && r.ultimo_factura_a != null ? "última A " + r.ultimo_factura_a : "",
         r.ultimo_factura_b !== "" && r.ultimo_factura_b != null ? "última B " + r.ultimo_factura_b : "",
         r.ultimo_error || "",
       ].filter(Boolean);
@@ -5783,11 +5786,11 @@ function htmlCantidad(esGas) {
 const FACTURA_TIPOS_CLIENTE = [
   ["", "Sin definir"],
   ["ri", "RI · Factura A"],
+  ["c", "Monotributo · Factura B"],
   ["exento", "Exento · Factura B"],
+  ["b", "Consumidor final · Factura B"],
   ["a", "Factura A"],
-  ["b", "Factura B"],
-  ["c", "Factura C"],
-  ["x", "Factura X"],
+  ["x", "Factura X (caja)"],
 ];
 
 function etiquetaFacturaTipo(v) {
@@ -5795,7 +5798,7 @@ function etiquetaFacturaTipo(v) {
 }
 
 function cbteDesdeFacturaTipo(t) {
-  const m = { ri: "factura_a", exento: "factura_b", a: "factura_a", b: "factura_b", c: "factura_c", x: "factura_x" };
+  const m = { ri: "factura_a", exento: "factura_b", a: "factura_a", b: "factura_b", c: "factura_b", x: "factura_x" };
   return m[String(t || "").toLowerCase()] || "factura_b";
 }
 

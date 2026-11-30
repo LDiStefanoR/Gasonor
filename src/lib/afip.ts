@@ -376,23 +376,43 @@ export async function probarAfip() {
   }
   await login(cfg);
   const root = await wsfe(cfg, "", "FEDummy");
+  let ptos: PtoVtaAfip[] = [];
+  let ptoMsg = "";
+  try {
+    ptos = await listarPuntosVenta(cfg);
+    await resolverPtoVta(cfg);
+  } catch (e) {
+    ptoMsg = e instanceof Error ? e.message : "No se leyeron los puntos de venta.";
+  }
+  let ultimoA = "";
   let ultimoB = "";
   let ultimoMsg = "";
   try {
+    ultimoA = String(await ultimo(cfg, 1));
+  } catch (e) {
+    ultimoMsg = e instanceof Error ? e.message : "No se leyó el último comprobante A.";
+  }
+  try {
     ultimoB = String(await ultimo(cfg, 6));
   } catch (e) {
-    ultimoMsg = e instanceof Error ? e.message : "No se leyó el último comprobante.";
+    ultimoMsg = [ultimoMsg, e instanceof Error ? e.message : "No se leyó el último comprobante B."]
+      .filter(Boolean)
+      .join(" ");
   }
+  const activos = ptos.filter((p) => !p.bloqueado && !p.baja).map((p) => p.nro);
   return {
     ok: true,
     ambiente: cfg.ambiente === "homo" ? "homologación" : "producción",
     cuit: cfg.cuit,
     pto: cfg.pto,
+    puntos_venta: activos,
+    emisor: emisorEsMonotributo(cfg) ? "monotributo" : "responsable_inscripto",
     appserver: uno(root, "AppServer") || "ok",
     dbserver: uno(root, "DbServer") || "ok",
     authserver: uno(root, "AuthServer") || "ok",
+    ultimo_factura_a: ultimoA,
     ultimo_factura_b: ultimoB,
-    ultimo_error: ultimoMsg,
+    ultimo_error: [ptoMsg, ultimoMsg].filter(Boolean).join(" "),
   };
 }
 
@@ -445,22 +465,137 @@ function claseCbte(cbte: number) {
   return "C";
 }
 
-/** RG 5616: obligatorio en WSFEv1 desde el 1/12/2026. */
-function condicionIvaReceptor(cbte: number, facturaTipo: string, _tieneCuit: boolean) {
+function emisorEsMonotributo(cfg: AfipCfg) {
+  const cuit = String(cfg.cuit || "").replace(/\D/g, "");
+  if (cuit === "30586832596") return false;
+  return String(cfg.condicion || "").includes("monotribut");
+}
+
+type PtoVtaAfip = { nro: number; emision: string; bloqueado: boolean; baja: string };
+
+export async function listarPuntosVenta(cfg: AfipCfg): Promise<PtoVtaAfip[]> {
+  const root = await wsfe(cfg, "", "FEParamGetPtosVenta");
+  const out: PtoVtaAfip[] = [];
+  for (const b of bloques(root, "PtoVenta")) {
+    const nro = parseInt(uno(b, "Nro") || "0", 10);
+    if (!nro) continue;
+    out.push({
+      nro,
+      emision: uno(b, "EmisionTipo") || "",
+      bloqueado: (uno(b, "Bloqueado") || "N").toUpperCase() === "S",
+      baja: uno(b, "FchBaja") || "",
+    });
+  }
+  return out;
+}
+
+async function resolverPtoVta(cfg: AfipCfg) {
+  let ptos: PtoVtaAfip[] = [];
+  try {
+    ptos = await listarPuntosVenta(cfg);
+  } catch {
+    return cfg.pto;
+  }
+  const activos = ptos.filter((p) => !p.bloqueado && !p.baja);
+  if (!activos.length) {
+    throw new AfipError(
+      "ARCA no tiene un punto de venta de Web Service. En ARCA (Comprobantes en línea → ABM puntos de venta) dalo de alta como Web Services y cargá ese número en Empresa.",
+    );
+  }
+  if (activos.some((p) => p.nro === cfg.pto)) return cfg.pto;
+  const elegido = activos[0].nro;
+  try {
+    await run(
+      "INSERT INTO config (clave, valor) VALUES ('afip_pto_vta', ?) ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor",
+      [String(elegido)],
+    );
+  } catch {
+    /* ok */
+  }
+  cfg.pto = elegido;
+  return elegido;
+}
+
+/** IVA del receptor: RI → A; mono / exento / CF → B. Nunca C si el emisor es RI. */
+function mapIvaACbte(facturaTipo: string, emisorMono: boolean) {
+  const t = String(facturaTipo || "").toLowerCase();
+  let ficha = "b";
+  let cond = 5;
+  let tipo = "factura_b";
+  if (t === "ri" || t === "a") {
+    ficha = "ri";
+    cond = 1;
+    tipo = "factura_a";
+  } else if (t === "c" || t.includes("mono")) {
+    ficha = "c";
+    cond = 6;
+    tipo = "factura_b";
+  } else if (t === "exento") {
+    ficha = "exento";
+    cond = 4;
+    tipo = "factura_b";
+  }
+  if (emisorMono) tipo = "factura_c";
+  return { tipo, cond, factura_tipo: ficha };
+}
+
+async function resolverIvaReceptor(cfg: AfipCfg, cuit: string, ficha: string) {
+  let facturaTipo = String(ficha || "").toLowerCase();
+  if (cuit.length === 11) {
+    const partes = await Promise.all([
+      consultarPadronArca(cuit).catch(() => null),
+      consultarPadronPublico(cuit).catch(() => null),
+      consultarPadronSoa(cuit).catch(() => null),
+    ]);
+    let mix = mezclarPadron(...partes);
+    if (!mix.factura_tipo && tieneCertificado(cfg)) {
+      const oficial = await conTope(consultarPadronOficial(cfg, cuit).catch(() => null), 6000);
+      mix = mezclarPadron(mix, oficial);
+    }
+    if (mix.factura_tipo) facturaTipo = mix.factura_tipo.toLowerCase();
+  }
+  return mapIvaACbte(facturaTipo, emisorEsMonotributo(cfg));
+}
+
+/** Gasonor es RI: Factura C solo si el emisor es monotributista. Al cliente mono se le hace B. */
+export function tipoCbteEmisor(tipo: string, emisorMono: boolean) {
+  const t = String(tipo || "").toLowerCase();
+  if (emisorMono) {
+    if (t.startsWith("nota_credito")) return "nota_credito_c";
+    if (t.startsWith("nota_debito")) return "nota_debito_c";
+    return "factura_c";
+  }
+  if (t === "factura_c") return "factura_b";
+  if (t === "nota_credito_c") return "nota_credito_b";
+  if (t === "nota_debito_c") return "nota_debito_b";
+  return t;
+}
+
+/**
+ * Tabla RG 5616: 1 RI, 4 exento, 5 CF, 6 monotributo.
+ * En Factura A el receptor tiene que ser RI. En B, el id tiene que coincidir con el CUIT.
+ */
+function condicionIvaReceptor(cbte: number, facturaTipo: string) {
   const t = String(facturaTipo || "").toLowerCase();
   const clase = claseCbte(cbte);
-  if (clase === "A") {
-    if (t === "c" || t.includes("mono")) return 6;
-    return 1;
-  }
-  if (clase === "C") {
-    if (t === "ri" || t === "a") return 1;
-    if (t === "c" || t.includes("mono")) return 6;
-    if (t === "exento") return 4;
-    return 5;
-  }
+  if (clase === "A") return 1;
+  if (t === "ri" || t === "a") return clase === "C" ? 1 : 5;
+  if (t === "c" || t.includes("mono")) return 6;
   if (t === "exento") return 4;
   return 5;
+}
+
+function limpiarMsgsAfip(msgs: string[]) {
+  const utiles = msgs.filter((m) => !/5616|webservice\.asp|ws-factura-electronica/i.test(m));
+  const lista = (utiles.length ? utiles : msgs).map((m) => m.replace(/\s+/g, " ").trim()).filter(Boolean);
+  return lista.slice(0, 3).join(" ") || "AFIP no autorizó el comprobante.";
+}
+
+function fallbackCondIva(cond: number, msgs: string[]) {
+  const t = msgs.join(" ").toUpperCase();
+  if (cond === 6 && t.includes("MONOTRIBUTO")) return 5;
+  if (cond === 4 && (t.includes("EXENTO") || t.includes("EXENT"))) return 5;
+  return 0;
 }
 
 export async function emitirAfip(opts: {
@@ -471,19 +606,24 @@ export async function emitirAfip(opts: {
   asoc?: { tipo_afip?: string | number; punto_venta?: string | number; numero?: string | number; fecha?: string } | null;
 }) {
   const cfg = await cfgFromDb();
-  let tipo = opts.tipo;
-  if (cfg.condicion.includes("monotribut")) {
-    if (tipo.startsWith("nota_credito")) tipo = "nota_credito_c";
-    else if (tipo.startsWith("nota_debito")) tipo = "nota_debito_c";
-    else tipo = "factura_c";
+  const emisorMono = emisorEsMonotributo(cfg);
+  const doc = String(opts.cliente?.cuit || "").replace(/\D/g, "");
+  const pedido = String(opts.tipo || "").toLowerCase();
+  const esNcNd = pedido.startsWith("nota_credito") || pedido.startsWith("nota_debito");
+  const [, ivaRec] = await Promise.all([
+    resolverPtoVta(cfg),
+    resolverIvaReceptor(cfg, doc, String(opts.cliente?.factura_tipo || "")),
+  ]);
+  if (!esNcNd && ivaRec.tipo === "factura_a" && doc.length !== 11) {
+    throw new AfipError("El cliente es responsable inscripto: hace falta el CUIT para emitir factura A.");
   }
+  const tipo = esNcNd ? tipoCbteEmisor(pedido, emisorMono) : ivaRec.tipo;
   const cbte = CBTE[tipo];
   if (!cbte) throw new AfipError("Para facturar en blanco elegí factura/NC/ND A, B o C.");
-  const doc = String(opts.cliente?.cuit || "").replace(/\D/g, "");
   if (cbte === 1 && doc.length !== 11) throw new AfipError("La factura A necesita el CUIT del cliente.");
   const docTipo = doc.length === 11 ? 80 : 99;
   const docNro = docTipo === 80 ? doc : "0";
-  const condIva = condicionIvaReceptor(cbte, String(opts.cliente?.factura_tipo || ""), docTipo === 80);
+  let condIva = claseCbte(cbte) === "A" ? 1 : ivaRec.cond;
   const alic = await alicuotaIva();
   const { total: impTotal, neto: impNeto, iva: impIva } = importes(opts.total, cbte, alic);
   if (impTotal <= 0) throw new AfipError("El total de la factura tiene que ser mayor a cero.");
@@ -520,7 +660,7 @@ export async function emitirAfip(opts: {
   } else if ([2, 3, 7, 8, 12, 13].includes(cbte)) {
     throw new AfipError("La nota de crédito/débito tiene que asociarse a la factura original.");
   }
-  const det =
+  const armarDet = (cond: number) =>
     "<ar:FeCAEReq><ar:FeCabReq>" +
     "<ar:CantReg>1</ar:CantReg>" +
     `<ar:PtoVta>${cfg.pto}</ar:PtoVta>` +
@@ -540,17 +680,29 @@ export async function emitirAfip(opts: {
     "<ar:ImpTrib>0</ar:ImpTrib>" +
     "<ar:MonId>PES</ar:MonId>" +
     "<ar:MonCotiz>1</ar:MonCotiz>" +
-    `<ar:CondicionIVAReceptorId>${condIva}</ar:CondicionIVAReceptorId>` +
+    `<ar:CondicionIVAReceptorId>${cond}</ar:CondicionIVAReceptorId>` +
     `${asocXml}` +
     `${ivaXml}` +
     "</ar:FECAEDetRequest></ar:FeDetReq></ar:FeCAEReq>";
-  const root = await wsfe(cfg, det, "FECAESolicitar");
-  const resultado = uno(root, "Resultado");
-  const cae = uno(root, "CAE");
+
+  let root = await wsfe(cfg, armarDet(condIva), "FECAESolicitar");
+  let resultado = uno(root, "Resultado");
+  let cae = uno(root, "CAE");
   let vto = uno(root, "CAEFchVto");
-  const msgs = texts(root, "Msg");
+  let msgs = texts(root, "Msg");
   if (resultado !== "A" || !cae) {
-    throw new AfipError(msgs.slice(0, 4).join(" ") || "AFIP no autorizó el comprobante.");
+    const otro = fallbackCondIva(condIva, msgs);
+    if (otro) {
+      condIva = otro;
+      root = await wsfe(cfg, armarDet(condIva), "FECAESolicitar");
+      resultado = uno(root, "Resultado");
+      cae = uno(root, "CAE");
+      vto = uno(root, "CAEFchVto");
+      msgs = texts(root, "Msg");
+    }
+  }
+  if (resultado !== "A" || !cae) {
+    throw new AfipError(limpiarMsgsAfip(msgs));
   }
   if (/^\d{8}$/.test(vto)) vto = `${vto.slice(0, 4)}-${vto.slice(4, 6)}-${vto.slice(6, 8)}`;
   return {
@@ -560,6 +712,8 @@ export async function emitirAfip(opts: {
     numero_txt: `${String(cfg.pto).padStart(5, "0")}-${String(nro).padStart(8, "0")}`,
     punto_venta: String(cfg.pto),
     tipo_afip: String(cbte),
+    tipo,
+    factura_tipo: ivaRec.factura_tipo,
     neto: impNeto,
     iva: impIva,
     alicuota: alic,
@@ -1007,7 +1161,7 @@ export async function consultarPadronCuit(cuitIn: string) {
     consultarPadronArca(cuit),
     consultarPadronSoa(cuit),
   ]);
-  let datos = mezclarPadron(soa, publico, arca, online, local);
+  let datos = mezclarPadron(local, arca, online, publico, soa);
   datos.cuit = cuit;
   if (!datos.nombre || !datos.direccion) {
     let avisoOficial = "";
