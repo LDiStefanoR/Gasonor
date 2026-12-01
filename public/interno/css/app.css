@@ -880,30 +880,49 @@ body.modo-cobrador .btn-hist { min-height: 36px; }
 html.monitor-viejo .btn-hist-head,
 body.modo-cobrador .btn-hist-head { min-height: 32px; font-size: 0.8rem; padding: 4px 10px; }
 html.monitor-viejo .caja-accion-bar {
-  position: sticky;
-  bottom: 0;
-  z-index: 6;
+  position: static;
+  z-index: 1;
   background: var(--card, #fff);
-  margin: 8px -8px 0;
-  padding: 8px 8px 10px;
-  box-shadow: 0 -8px 18px rgba(18, 40, 33, 0.1);
+  margin: 8px 0 0;
+  padding: 8px 0 4px;
+  box-shadow: none;
+  border-top: 1px solid var(--line);
 }
-@media (max-height: 900px) {
+html.monitor-viejo .caja-venta,
+body.modo-cobrador .caja-venta {
+  max-height: calc(100dvh - 108px);
+  overflow: auto;
+}
+html.monitor-viejo .ticket-caja,
+body.modo-cobrador .ticket-caja {
+  max-height: none;
+}
+html.monitor-viejo .metro-box-compact {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+html.monitor-viejo .pu-input,
+body.modo-cobrador .pu-input { width: 6.2rem; font-size: 1.05rem; }
+@media (max-height: 900px), (max-aspect-ratio: 5/4) {
   .gas-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
   .gas-card { min-height: 46px; padding: 5px 8px; }
   .gas-card small { display: none; }
   .caja-modos .btn { min-height: 36px; }
-  .caja-venta { padding: 8px; }
+  .caja-venta {
+    padding: 8px;
+    max-height: calc(100dvh - 108px);
+    overflow: auto;
+  }
   .btn-grabar { min-height: 44px; }
   .caja-accion-bar {
-    position: sticky;
-    bottom: 0;
-    z-index: 6;
+    position: static;
+    z-index: 1;
     background: var(--card, #fff);
-    margin: 8px -8px 0;
-    padding: 8px 8px 10px;
-    box-shadow: 0 -8px 18px rgba(18, 40, 33, 0.1);
+    margin: 8px 0 0;
+    padding: 8px 0 4px;
+    box-shadow: none;
   }
+  .metro-box-compact { flex-wrap: wrap; }
 }
 body.modo-despacho .quick { min-height: 130px; font-size: 1.35rem; }
 body.modo-despacho h1 { font-size: 1.75rem; }
@@ -1558,7 +1577,50 @@ body.es-celular .sidebar nav a[data-solo-pc="1"] { display: none !important; }
 .facturar-mini-wrap .hint { color: var(--muted); font-size: .85rem; }
 .btn-grabar { width: 100%; margin-top: 0; font-size: 1.25rem; background: #1f7a45; min-height: 52px; }
 .metro-box { display: flex; align-items: center; justify-content: center; gap: 18px; margin: 8px 0 12px; }
-.metro-box-compact { gap: 12px; margin: 4px 0 8px; }
+.metro-box-compact { gap: 12px; margin: 4px 0 8px; flex-wrap: wrap; }
+.pu-manual { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.pu-manual small { font-weight: 700; color: var(--muted); font-size: .75rem; }
+.pu-input { width: 7.2rem; font-size: 1.15rem; }
+.linea-calc { margin: 0 0 8px; }
+.cae-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: .85rem;
+  font-weight: 700;
+  color: var(--muted);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 4px 8px;
+  width: fit-content;
+  margin: 4px 0;
+}
+.cae-mini input { width: 1rem; height: 1rem; }
+.cae-aviso { font-size: .88rem; }
+.hoy-ventas { margin: 10px 0 14px; padding: 8px 12px; }
+.hoy-ventas > summary {
+  cursor: pointer;
+  font-weight: 800;
+  list-style: none;
+  padding: 6px 0;
+}
+.hoy-ventas > summary::-webkit-details-marker { display: none; }
+.cbte-mini {
+  display: block;
+  font-size: .72rem;
+  color: var(--muted);
+  font-weight: 600;
+  letter-spacing: .01em;
+}
+.tk-input {
+  width: 5.2rem;
+  text-align: right;
+  font-weight: 700;
+  padding: 4px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
+.tk-x { color: var(--muted); font-weight: 700; }
 .metro-box .n { font-size: 3rem; font-weight: 800; min-width: 140px; text-align: center; line-height: 1; }
 .metro-box-compact .n { font-size: 1.85rem; min-width: 96px; }
 .metro-box .n small { font-size: 1.1rem; color: var(--muted); }
@@ -1907,7 +1969,7 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
   .cal-chip { display: none; }
 }
 .ticket-caja { margin: 10px 0; padding: 8px 0; border-top: 1px solid #e4ddd2; }
-.ticket-line { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid #eee; }
+.ticket-line { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid #eee; flex-wrap: wrap; }
 .ticket-line span { flex: 1; }
 .fiscal-switch { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
 .fiscal-switch .on { background: #1a3a32; color: #fff; }

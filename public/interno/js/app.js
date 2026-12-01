@@ -5596,6 +5596,7 @@ function cajaInicial() {
     descripcion: "",
     monto: "",
     totalOverride: null,
+    precioOverride: null,
     medioPago: "efectivo",
     chequeId: null,
     chequesCartera: null,
@@ -5604,8 +5605,8 @@ function cajaInicial() {
     ultimaId: null,
     items: [],
     fiscal: "negro",
-    cbte: "factura_x",
-    doc: "factura_x",
+    cbte: "remito_interno",
+    doc: "remito_interno",
     libreAbierto: false,
     libreDesc: "",
     libreCant: "1",
@@ -5687,12 +5688,22 @@ function parseMonto(valor) {
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : NaN;
 }
 
+function precioSelCaja() {
+  const c = state.caja;
+  if (!c) return 0;
+  if (c.precioOverride != null && String(c.precioOverride).trim() !== "") {
+    const n = parseMonto(c.precioOverride);
+    if (Number.isFinite(n) && n >= 0) return n;
+  }
+  const p = precioCaja(c.modo, c.gas);
+  return p ? Number(p.precio) || 0 : 0;
+}
+
 function totalListaCaja() {
   const c = state.caja;
   if (!c || (c.modo !== "gas" && c.modo !== "regulador")) return 0;
-  const p = precioCaja(c.modo, c.gas);
-  if (!p || !c.gas) return 0;
-  return Math.round(Number(c.cantidad) * Number(p.precio) * 100) / 100;
+  if (!c.gas) return 0;
+  return Math.round(Number(c.cantidad) * precioSelCaja() * 100) / 100;
 }
 
 function totalItemsCaja() {
@@ -5702,9 +5713,7 @@ function totalItemsCaja() {
 function totalSeleccionCaja() {
   const c = state.caja;
   if (!c || !c.gas || (c.modo !== "gas" && c.modo !== "regulador")) return 0;
-  const p = precioCaja(c.modo, c.gas);
-  if (!p) return 0;
-  return Math.round(Number(c.cantidad || 0) * Number(p.precio || 0) * 100) / 100;
+  return Math.round(Number(c.cantidad || 0) * precioSelCaja() * 100) / 100;
 }
 
 function totalCaja() {
@@ -5743,6 +5752,10 @@ function leerCajaDom() {
   if (cant && (c.modo === "gas" || c.modo === "regulador")) {
     const n = parseMonto(cant.value);
     if (Number.isFinite(n) && n > 0) c.cantidad = n;
+  }
+  const pu = $("#caja-pu");
+  if (pu && (c.modo === "gas" || c.modo === "regulador")) {
+    c.precioOverride = String(pu.value || "").trim() || null;
   }
 }
 
@@ -5785,7 +5798,12 @@ function htmlCantidad(esGas) {
         ${unidad ? `<small>${esc(unidad)}</small>` : ""}
       </label>
       <button type="button" class="btn big-soft" data-act="cant" data-d="${step}" aria-label="Más">+</button>
-    </div>`;
+      <label class="cant-manual pu-manual">
+        <small>P. unit.</small>
+        <input id="caja-pu" class="cant-input pu-input" inputmode="decimal" value="${esc(fmtCantCaja(precioSelCaja()))}" aria-label="Precio unitario">
+      </label>
+    </div>
+    <p class="lead caja-hint linea-calc">${esc(fmtCantCaja(n))}${sufijo} × ${money(precioSelCaja())} = <b>${money(totalListaCaja())}</b></p>`;
 }
 
 const FACTURA_TIPOS_CLIENTE = [
@@ -5983,28 +6001,25 @@ function htmlClienteResumen() {
 function htmlFacturarCaja() {
   if (state.caja.modo === "salida") return "";
   const f = state.caja.fiscal || "negro";
-  const doc = state.caja.doc || "factura_x";
   const cli = state.caja.cliente;
   const tipoBlanco = cli?.factura_tipo
     ? etiquetaFacturaTipo(cli.factura_tipo)
-    : "según IVA de la ficha";
+    : "Factura B · consumidor final";
   return `
-    <div class="fiscal-switch">
-      <button type="button" class="btn big-soft ${f === "negro" ? "on" : ""}" data-act="fiscal" data-f="negro">En negro</button>
-      <button type="button" class="btn big-soft ${f === "blanco" ? "on" : ""}" data-act="fiscal" data-f="blanco">En blanco (AFIP)</button>
-    </div>
-    ${f === "negro" ? `
-      <div class="fiscal-blanco-row">
-        <p class="lead" style="margin:0">Sale <b>${doc === "remito_interno" ? "Remito X" : "Factura X"}</b> (no fiscal), misma plantilla Gasonor.</p>
-        <button type="button" class="btn big-soft ${doc !== "remito_interno" ? "on" : ""}" data-act="doc-x" data-d="factura_x">Factura X</button>
-        <button type="button" class="btn big-soft ${doc === "remito_interno" ? "on" : ""}" data-act="doc-x" data-d="remito_interno">Remito X</button>
-      </div>
-    ` : `
+    <label class="cae-mini">
+      <input type="checkbox" id="caja-cae" ${f === "blanco" ? "checked" : ""}>
+      Factura con CAE
+    </label>
+    ${f === "blanco" ? `
       <div class="fiscal-blanco-row">
         ${htmlClienteResumen()}
-        <p class="lead" style="margin:0">ARCA emite <b>${esc(tipoBlanco)}</b> solo con la condición IVA del cliente. No se elige A/B/C a mano.</p>
+        <p class="lead cae-aviso" style="margin:0">${cli
+          ? `Se emite <b>${esc(tipoBlanco)}</b> a ${esc(cli.nombre)}.`
+          : `No hay cliente cargado: si continuás se facturará a <b>consumidor final</b>.`}</p>
+        ${!cli ? `<button type="button" class="btn ghost btn-cli-popup" data-act="abrir-cli">Elegir cliente</button>` : ""}
       </div>
-    `}`;
+    ` : `<p class="lead" style="margin:0">Sale <b>Remito X</b> (venta en negro).</p>`}
+  `;
 }
 
 function precioAcetilenoKg() {
@@ -6766,7 +6781,10 @@ function htmlTicket() {
     <p class="caja-label">Ticket</p>
     ${items.map((it, i) => `<div class="ticket-line">
       <span>${esc(it.descripcion)}</span>
-      <strong>${money(it.total)}</strong>
+      <input class="tk-input" data-tk="cant" data-i="${i}" inputmode="decimal" value="${esc(fmtCantCaja(it.cantidad))}" aria-label="Cantidad">
+      <span class="tk-x">×</span>
+      <input class="tk-input" data-tk="pu" data-i="${i}" inputmode="decimal" value="${esc(fmtCantCaja(it.precio))}" aria-label="Precio unitario">
+      <strong data-tk-tot="${i}">${money(it.total)}</strong>
       <button type="button" class="btn ghost" data-act="quitar-item" data-i="${i}">Quitar</button>
     </div>`).join("")}
   </div>`;
@@ -6781,6 +6799,7 @@ function lineaDesdeSeleccion() {
     return null;
   }
   const cant = Number(c.cantidad) || 1;
+  const pu = precioSelCaja() || Number(p.precio);
   const nombre = String(p.nombre || "");
   const desc = c.modo === "gas"
     ? `${nombre} ${fmtCantCaja(cant)} ${unidadGasCaja(p)}`
@@ -6790,8 +6809,8 @@ function lineaDesdeSeleccion() {
     gas: c.gas,
     descripcion: desc,
     cantidad: cant,
-    precio: Number(p.precio),
-    total: Math.round(cant * Number(p.precio) * 100) / 100,
+    precio: pu,
+    total: Math.round(cant * pu * 100) / 100,
   };
 }
 
@@ -6947,8 +6966,12 @@ function pintarCobrar() {
               </div>
               <div class="venta-dia-acciones">
                 <a class="btn copper" href="#/venta/${v.id}/imprimir">${v.tipo === "salida" ? "📄 OP" : "📄 PDF"}</a>
-                <button type="button" class="btn ghost" data-act="ed-v" data-id="${v.id}">Editar</button>
-                <button type="button" class="btn ghost" data-act="del-v" data-id="${v.id}" style="color:#9b2c2c">Borrar</button>
+                ${["factura_a", "factura_b", "factura_c"].includes(String(v.comprobante_tipo || "")) && (v.comprobante_cae || v.cae)
+                  ? ""
+                  : `<button type="button" class="btn ghost" data-act="ed-v" data-id="${v.id}">Editar</button>`}
+                ${["factura_a", "factura_b", "factura_c"].includes(String(v.comprobante_tipo || "")) && (v.comprobante_cae || v.cae)
+                  ? ""
+                  : `<button type="button" class="btn ghost" data-act="del-v" data-id="${v.id}" style="color:#9b2c2c">Borrar</button>`}
               </div>
             </li>`;
           }).join("") || `<li class="empty">Hoy no hay cobros grabados.</li>`}
@@ -6965,9 +6988,53 @@ function pintarCobrar() {
       if (!Number.isFinite(n) || n <= 0) return;
       state.caja.cantidad = n;
       state.caja.totalOverride = null;
-      const tot = $("#caja-total");
-      if (tot) tot.value = String(totalCaja()).replace(".", ",");
+      refrescarTotalesCaja();
     });
+  }
+  const puInp = $("#caja-pu");
+  if (puInp) {
+    puInp.addEventListener("click", (ev) => ev.stopPropagation());
+    puInp.addEventListener("input", () => {
+      state.caja.precioOverride = String(puInp.value || "").trim() || null;
+      state.caja.totalOverride = null;
+      refrescarTotalesCaja();
+    });
+  }
+  $("#caja-cae")?.addEventListener("change", (e) => {
+    const on = !!e.target.checked;
+    state.caja.fiscal = on ? "blanco" : "negro";
+    state.caja.facturar = on;
+    state.caja.doc = on ? "" : "remito_interno";
+    pintarCobrar();
+  });
+  document.querySelectorAll("[data-tk]").forEach((inp) => {
+    inp.addEventListener("click", (ev) => ev.stopPropagation());
+    inp.addEventListener("input", () => {
+      const i = Number(inp.dataset.i);
+      const it = (state.caja.items || [])[i];
+      if (!it) return;
+      const n = parseMonto(inp.value);
+      if (!Number.isFinite(n) || n < 0) return;
+      if (inp.dataset.tk === "cant") {
+        if (!(n > 0)) return;
+        it.cantidad = n;
+      } else it.precio = n;
+      it.total = Math.round(Number(it.cantidad) * Number(it.precio) * 100) / 100;
+      const totLine = document.querySelector(`[data-tk-tot="${i}"]`);
+      if (totLine) totLine.textContent = money(it.total);
+      state.caja.totalOverride = null;
+      refrescarTotalesCaja();
+    });
+  });
+}
+
+function refrescarTotalesCaja() {
+  const tot = $("#caja-total");
+  if (tot) tot.value = String(totalCaja()).replace(".", ",");
+  const calc = document.querySelector(".linea-calc");
+  if (calc && state.caja?.gas) {
+    const n = Number(state.caja.cantidad || 0);
+    calc.innerHTML = `${esc(fmtCantCaja(n))} × ${money(precioSelCaja())} = <b>${money(totalListaCaja())}</b>`;
   }
 }
 
@@ -7100,6 +7167,7 @@ function onCajaClick(e) {
     }
     c.gas = gas;
     c.totalOverride = null;
+    c.precioOverride = null;
     pintarCobrar();
   } else if (act === "cant") {
     const step = Number(btn.dataset.d || 0);
@@ -7182,9 +7250,10 @@ async function grabarCaja() {
     cantidad: c.cantidad,
     facturar: enBlanco,
     fiscal: enBlanco ? "afip" : "interno",
-    doc: enBlanco ? "" : (c.doc || "factura_x"),
+    doc: enBlanco ? "" : "remito_interno",
     descripcion: c.descripcion,
     medio_pago: c.medioPago || "efectivo",
+    precio: precioSelCaja(),
   };
   if ((c.modo === "gas" || c.modo === "regulador") && (c.items || []).length) {
     body.items = c.items.map((it) => ({
@@ -7221,17 +7290,15 @@ async function grabarCaja() {
     }
     body.total = tot;
   }
+  if (c.cliente) body.cliente_id = c.cliente.id;
   if (body.facturar) {
-    if (!c.cliente) {
-      toast("Elegí el cliente para la venta en blanco", true);
-      abrirModalClienteCobrar();
-      return;
-    }
-    if (!c.cliente.factura_tipo) {
+    if (c.cliente && !c.cliente.factura_tipo) {
       toast("En la ficha del cliente falta la condición IVA. Con eso se emite sola la Factura A, B o C.", true);
       return;
     }
-    body.cliente_id = c.cliente.id;
+    if (!c.cliente) {
+      if (!confirm("No hay cliente cargado. La factura con CAE se emitirá a consumidor final. ¿Continuar?")) return;
+    }
   }
   try {
     mostrarCarga("Registrando cobro", enBlanco ? "Emitiendo comprobante…" : "Grabando la venta…", 25);
@@ -7240,7 +7307,7 @@ async function grabarCaja() {
     const nro = r.comprobante?.numero_txt || "";
     if (r.afip_error) toast("Cobro grabado. AFIP no emitió: " + r.afip_error, true);
     else if (r.comprobante && r.comprobante.cae) toast("Factura " + nro + " · CAE " + r.comprobante.cae);
-    else if (r.comprobante) toast((r.comprobante.tipo === "remito_interno" ? "Remito " : "Factura X ") + nro);
+    else if (r.comprobante) toast((r.comprobante.tipo === "remito_interno" ? "Remito X " : "Comprobante ") + nro);
     else toast(c.modo === "salida" ? "Salida grabada" : "Venta grabada");
     const modo = c.modo;
     const medio = c.medioPago;
@@ -9012,7 +9079,7 @@ function claseFilaVenta(v) {
 
 function htmlMenuVenta(v) {
   const cid = v.comprobante_id || v.id_comprobante;
-  const tipoFc = String(v.comprobante_tipo || "");
+  const tipoFc = String(v.comprobante_tipo || v.tipo || "");
   const fiscal = ["factura_a", "factura_b", "factura_c"].includes(tipoFc) && (v.comprobante_cae || v.cae);
   const pdf = v.tipo === "salida"
     ? `#/venta/${v.id}/imprimir`
@@ -9023,11 +9090,30 @@ function htmlMenuVenta(v) {
       <summary title="Más opciones">⋯</summary>
       <div class="menu-3p-panel">
         <a href="${pdf}">📄 ${pdfTxt}</a>
-        ${v.id ? `<button type="button" data-edit-v="${v.id}">✎ Editar</button>` : ""}
-        ${fiscal ? `<button type="button" data-nc-total="${cid}">Nota de crédito</button>` : ""}
-        ${fiscal ? `<button type="button" data-nc-parcial="${cid}">Nota de crédito por artículo</button>` : ""}
+        ${v.id && !fiscal ? `<button type="button" data-edit-v="${v.id}">✎ Editar</button>` : ""}
+        ${fiscal ? `<button type="button" data-nc-total="${cid}">Comprobante cancelatorio</button>` : ""}
+        ${fiscal ? `<button type="button" data-nc-parcial="${cid}">Cancelatorio por artículo</button>` : ""}
       </div>
     </details>`;
+}
+
+function nroCbteMini(v) {
+  const nro = v.comprobante_numero || v.numero_txt || "";
+  if (!nro) return "";
+  const t = String(v.comprobante_tipo || v.tipo || "");
+  let lab = "";
+  if (t.startsWith("nota_credito")) lab = "NC";
+  else if (t === "factura_a") lab = "FA";
+  else if (t === "factura_b") lab = "FB";
+  else if (t === "factura_c") lab = "FC";
+  else if (t === "remito_interno") lab = "RX";
+  else if (t === "factura_x") lab = "FX";
+  return `<small class="cbte-mini">${esc(lab ? lab + " " + nro : nro)}</small>`;
+}
+
+function volverPantallaAnterior(fallback) {
+  if (window.history.length > 1) window.history.back();
+  else location.hash = fallback || "#/ventas";
 }
 
 function hashVentas(f) {
@@ -9171,7 +9257,7 @@ async function emitirNcComprobante(id, extra = {}) {
 }
 
 async function confirmarNcTotal(id, saldo) {
-  if (!confirm("¿Emitir nota de crédito por el total de esta factura?")) return;
+  if (!confirm("¿Emitir comprobante cancelatorio (nota de crédito) por el total de esta factura?")) return;
   const cancelar = Number(saldo || 0) <= 0.009 || confirm("Esta factura tiene saldo. ¿Cancelar la deuda?");
   const anularVenta = confirm("¿Anular esta venta en las estadísticas?\nAceptar = sí (recomendado).");
   await emitirNcComprobante(id, { cancelar_deuda: cancelar, anular_venta: anularVenta });
@@ -9300,24 +9386,27 @@ async function vistaFacturacion(params) {
       ${esAdmin ? `<a class="btn ghost" href="#/caja/config">⚙ Precios</a>` : ""}
     </div>
 
-    <h2 style="margin:8px 0;font-size:1.1rem">Hoy <small>(${ventasHoy.length})</small></h2>
-    <div class="card table-wrap">
-      <table>
-        <thead><tr><th>Hora</th><th>Detalle</th><th>Cliente</th><th>Pago</th><th>Total</th><th>Estado</th><th></th></tr></thead>
-        <tbody>
-          ${ventasHoy.map((v) => `
-            <tr class="${claseFilaVenta(v)}">
-              <td class="mono">${esc(v.hora || "")}</td>
-              <td>${esc(v.descripcion)}</td>
-              <td>${esc(v.cliente_nombre || "—")}</td>
-              <td>${esc(etiquetaMedio(v.medio_pago) || "—")}</td>
-              <td class="mono">${v.tipo === "salida" ? "−" : ""}${money(v.total)}</td>
-              <td>${etiquetaMov(v)}</td>
-              <td class="actions">${htmlMenuVenta(v)}</td>
-            </tr>`).join("") || `<tr><td colspan="7" class="empty">Hoy no hay cobros.</td></tr>`}
-        </tbody>
-      </table>
-    </div>
+    <details class="hoy-ventas card" ${params.get("hoy") === "1" ? "open" : ""}>
+      <summary>Ventas de hoy (${ventasHoy.length})</summary>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Hora</th><th>Detalle</th><th>Cliente</th><th>Pago</th><th>Total</th><th>Estado</th><th>Cobró</th><th></th></tr></thead>
+          <tbody>
+            ${ventasHoy.map((v) => `
+              <tr class="${claseFilaVenta(v)}">
+                <td class="mono">${esc(v.hora || "")}</td>
+                <td>${esc(v.descripcion)}</td>
+                <td>${esc(v.cliente_nombre || "—")}</td>
+                <td>${esc(etiquetaMedio(v.medio_pago) || "—")}</td>
+                <td class="mono">${v.tipo === "salida" ? "−" : ""}${money(v.total)}</td>
+                <td>${etiquetaMov(v)} ${nroCbteMini(v)}</td>
+                <td><small>${esc(v.usuario_nombre || "—")}</small></td>
+                <td class="actions">${htmlMenuVenta(v)}</td>
+              </tr>`).join("") || `<tr><td colspan="8" class="empty">Hoy no hay cobros.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </details>
 
     ${panel === "stats" ? `
     <div class="card" id="panel-stats" style="margin:14px 0">
@@ -9381,40 +9470,19 @@ async function vistaFacturacion(params) {
 
     <div class="card table-wrap">
       <table>
-        <thead><tr><th>Fecha</th><th>Detalle</th><th>Cliente</th><th>Pago</th><th>Total</th><th>Estado</th><th></th></tr></thead>
+        <thead><tr><th>Fecha</th><th>Detalle</th><th>Cliente</th><th>Pago</th><th>Total</th><th>Estado</th><th>Cobró</th><th></th></tr></thead>
         <tbody>
           ${(data.ventas || []).map((v) => `
             <tr class="${claseFilaVenta(v)}">
               <td class="mono">${fmtFecha(v.fecha)} ${esc(v.hora || "")}</td>
-              <td>${esc(v.descripcion)}<br><small>${esc(v.usuario_nombre || "")}</small></td>
+              <td>${esc(v.descripcion)}</td>
               <td>${esc(v.cliente_nombre || "—")}</td>
               <td>${esc(etiquetaMedio(v.medio_pago) || "—")}</td>
               <td class="mono">${v.tipo === "salida" ? "−" : ""}${money(v.total)}</td>
-              <td>${etiquetaMov(v)}</td>
+              <td>${etiquetaMov(v)} ${nroCbteMini(v)}</td>
+              <td><small>${esc(v.usuario_nombre || "")}</small></td>
               <td class="actions">${htmlMenuVenta(v)}</td>
-            </tr>`).join("") || `<tr><td colspan="7" class="empty">No hay movimientos con esos filtros.</td></tr>`}
-        </tbody>
-      </table>
-    </div>
-
-    <h2 style="margin:18px 0 8px;font-size:1.1rem">Comprobantes</h2>
-    <div class="card table-wrap">
-      <table>
-        <thead><tr><th>Fecha</th><th>Número</th><th>Cliente</th><th>Estado</th><th>Total</th><th>Saldo</th><th></th></tr></thead>
-        <tbody>
-          ${comprobantes.map((c) => {
-            const ncAsoc = comprobantes.some((x) => String(x.tipo || "").startsWith("nota_credito") && Number(x.asoc_id) === Number(c.id));
-            return `
-            <tr class="${claseFilaVenta({ ...c, nc_count: ncAsoc ? 1 : 0 })}">
-              <td class="mono">${esc(fmtFecha(c.fecha))}</td>
-              <td>${esc(c.tipo_label || c.tipo)} ${esc(c.numero_txt)}</td>
-              <td>${esc(c.cliente_nombre || "—")}</td>
-              <td>${etiquetaMov({ ...c, nc_count: ncAsoc ? 1 : 0 })}</td>
-              <td class="mono">${String(c.tipo || "").startsWith("nota_credito") ? "−" : ""}${money(c.total)}</td>
-              <td class="mono">${money(c.saldo)}</td>
-              <td class="actions">${htmlMenuVenta({ ...c, comprobante_id: c.id, comprobante_tipo: c.tipo, comprobante_cae: c.cae, id: c.venta_caja_id, nc_count: ncAsoc ? 1 : 0 })}</td>
-            </tr>`;
-          }).join("") || `<tr><td colspan="7" class="empty">Sin comprobantes en el período.</td></tr>`}
+            </tr>`).join("") || `<tr><td colspan="8" class="empty">No hay movimientos con esos filtros.</td></tr>`}
         </tbody>
       </table>
     </div>`;
@@ -10721,7 +10789,8 @@ async function vistaVentaImprimir(id, params) {
     <div class="toolbar no-print">
       <button type="button" class="btn copper" id="btn-print-v">🖨 Imprimir / Guardar PDF</button>
       <button type="button" class="btn secondary" id="btn-dl-v">⬇ Descargar</button>
-      <a class="btn ghost" href="#/ventas">← Ventas</a>
+      <button type="button" class="btn ghost" id="btn-volver-v">← Volver</button>
+      <a class="btn ghost" href="#/ventas">Ventas</a>
       <a class="btn ghost" href="#/cobrar">Cobrar</a>
     </div>
     ${htmlDocGn({
@@ -10745,6 +10814,7 @@ async function vistaVentaImprimir(id, params) {
     <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF».</p>`;
   $("#btn-print-v").onclick = () => window.print();
   $("#btn-dl-v").onclick = () => descargarArticuloPrint("#art-venta-print", nomArchivo);
+  $("#btn-volver-v").onclick = () => volverPantallaAnterior("#/ventas");
 }
 
 async function vistaComprobanteImprimir(id) {
@@ -10760,6 +10830,7 @@ async function vistaComprobanteImprimir(id) {
     <div class="toolbar no-print">
       <button type="button" class="btn copper" id="btn-print-comp">🖨 Imprimir / Guardar PDF</button>
       <button type="button" class="btn secondary" id="btn-dl-comp">⬇ Descargar</button>
+      <button type="button" class="btn ghost" id="btn-volver-comp">← Volver</button>
       <a class="btn ghost" href="#/deudas?cliente_id=${c.cliente_id}">Cuenta corriente</a>
       <a class="btn ghost" href="#/ventas">Ventas</a>
       <a class="btn ghost" href="#/facturar">Nueva factura</a>
@@ -10803,6 +10874,7 @@ async function vistaComprobanteImprimir(id) {
     <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF». El QR del CAE es el de AFIP (RG 4892).</p>`;
   $("#btn-print-comp").onclick = () => window.print();
   $("#btn-dl-comp").onclick = () => descargarArticuloPrint("#art-comp-print", nomArchivo);
+  $("#btn-volver-comp").onclick = () => volverPantallaAnterior("#/ventas");
   $("#btn-nc")?.addEventListener("click", () => {
     confirmarNcTotal(id, c.saldo).catch((err) => toast(err.message, true));
   });

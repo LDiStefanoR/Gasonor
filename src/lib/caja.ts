@@ -337,7 +337,7 @@ function conLabel(row: Record<string, unknown> | null) {
 function tipoCbteDeFicha(facturaTipo: string, fiscalBlanco: boolean, doc: string) {
   const d = String(doc || "").trim().toLowerCase();
   if (d === "remito" || d === "remito_interno" || d === "remito_x") return "remito_interno";
-  if (!fiscalBlanco) return "factura_x";
+  if (!fiscalBlanco) return "remito_interno";
   const m: Record<string, string> = {
     ri: "factura_a",
     a: "factura_a",
@@ -1375,6 +1375,15 @@ export async function handleCaja(
         let cant = Math.round(Number(raw.cantidad || 0) * 100) / 100;
         if (!(cant > 0)) return "Indicá la cantidad de cada ítem.";
         let pu = Number(rowP.precio);
+        const puIn = raw.precio ?? raw.precio_unitario;
+        if (puIn != null && puIn !== "") {
+          try {
+            pu = typeof puIn === "number" ? Math.round(Number(puIn) * 100) / 100 : parseMonto(puIn);
+          } catch {
+            return "El precio de un ítem no es válido.";
+          }
+          if (pu < 0) return "El precio de un ítem no es válido.";
+        }
         let tot = Math.round(cant * pu * 100) / 100;
         if (raw.total != null && raw.total !== "") {
           try {
@@ -1383,7 +1392,7 @@ export async function handleCaja(
             return "El total de un ítem no es válido.";
           }
           if (tot <= 0) return "El total de cada ítem debe ser mayor a cero.";
-          pu = cant ? Math.round((tot / cant) * 100) / 100 : pu;
+          if (puIn == null || puIn === "") pu = cant ? Math.round((tot / cant) * 100) / 100 : pu;
         }
         const unidad = String(rowP.unidad || "m3").toLowerCase();
         const suf = ["kg", "kilo", "kilos"].includes(unidad) ? "kg" : "m³";
@@ -1447,15 +1456,22 @@ export async function handleCaja(
         total = Math.round(lineas.reduce((s, x) => s + x.total, 0) * 100) / 100;
         precio = total;
       }
-      if (lineas.length > 1 && data.total != null && data.total !== "") {
+      if (data.total != null && data.total !== "") {
         try {
           const totalManual = parseMonto(data.total);
           if (totalManual <= 0) return err("El total debe ser mayor a cero.");
-          const last = lineas[lineas.length - 1];
-          last.total = Math.round((last.total + (totalManual - total)) * 100) / 100;
-          if (last.cantidad) last.precio = Math.round((last.total / last.cantidad) * 100) / 100;
+          if (Math.abs(totalManual - total) > 0.02) {
+            if (lineas.length === 1) {
+              lineas[0].total = totalManual;
+              if (lineas[0].cantidad) lineas[0].precio = Math.round((totalManual / lineas[0].cantidad) * 100) / 100;
+            } else {
+              const last = lineas[lineas.length - 1];
+              last.total = Math.round((last.total + (totalManual - total)) * 100) / 100;
+              if (last.cantidad) last.precio = Math.round((last.total / last.cantidad) * 100) / 100;
+            }
+          }
           total = totalManual;
-          precio = total;
+          precio = lineas.length === 1 ? lineas[0].precio : total;
         } catch {
           return err("El total no es válido.");
         }
@@ -1470,6 +1486,13 @@ export async function handleCaja(
       cantidad = Math.round(Number(data.cantidad || 0) * 100) / 100;
       if (!(cantidad > 0)) return err("Indicá la cantidad.");
       precio = Number(rowP.precio);
+      if (data.precio != null && data.precio !== "") {
+        try {
+          precio = parseMonto(data.precio);
+        } catch {
+          return err("El precio no es válido.");
+        }
+      }
       if (tipo === "gas") {
         const unidad = String(rowP.unidad || "m3").toLowerCase();
         const suf = ["kg", "kilo", "kilos"].includes(unidad) ? "kg" : "m³";
@@ -1514,33 +1537,43 @@ export async function handleCaja(
 
     let estado = "no";
     let clienteFacturaTipo = "";
-    if (facturar) {
-      const nuevo = data.cliente_nuevo && typeof data.cliente_nuevo === "object"
-        ? (data.cliente_nuevo as Record<string, unknown>)
-        : null;
-      let cli: Record<string, unknown> | null = null;
-      if (nuevo) {
-        const created = await crearClienteCaja(nuevo);
-        if (created.error) return err(created.error);
-        cli = created.cliente;
-      } else {
-        const cid = Number(data.cliente_id);
-        if (!Number.isFinite(cid)) return err("Elegí el cliente o cargá uno nuevo.");
-        cli = await one("SELECT * FROM clientes WHERE id=? AND activo=1", [cid]);
-        if (!cli) return err("Elegí el cliente o cargá uno nuevo.");
-      }
+    const nuevo = data.cliente_nuevo && typeof data.cliente_nuevo === "object"
+      ? (data.cliente_nuevo as Record<string, unknown>)
+      : null;
+    if (nuevo) {
+      const created = await crearClienteCaja(nuevo);
+      if (created.error) return err(created.error);
+      const cli = created.cliente;
       cliente_id = Number(cli!.id);
       cliente_nombre = String(cli!.nombre || "");
       cliente_cuit = String(cli!.cuit || "");
       clienteFacturaTipo = String(cli!.factura_tipo || "");
-      estado = "no";
+    } else if (data.cliente_id) {
+      const cid = Number(data.cliente_id);
+      if (Number.isFinite(cid)) {
+        const cli = await one("SELECT * FROM clientes WHERE id=? AND activo=1", [cid]);
+        if (!cli) return err("Elegí el cliente o cargá uno nuevo.");
+        cliente_id = Number(cli.id);
+        cliente_nombre = String(cli.nombre || "");
+        cliente_cuit = String(cli.cuit || "");
+        clienteFacturaTipo = String(cli.factura_tipo || "");
+      }
     }
 
     const fiscal = String(data.fiscal || "").trim().toLowerCase();
-    const docPedido = String(data.doc || data.cbte || "").trim().toLowerCase();
+    const docPedido = String(data.doc || data.cbte || "remito_interno").trim().toLowerCase();
     const fiscalBlanco = facturar && ["afip", "blanco", "blanca"].includes(fiscal);
     if (fiscalBlanco && !cliente_id) {
-      return err("En blanco hay que elegir el cliente: el tipo de factura sale de su ficha de IVA.");
+      const cf = await clienteConsumidorFinal();
+      if (cf) {
+        cliente_id = Number(cf.id);
+        cliente_nombre = String(cf.nombre || "CONSUMIDOR FINAL");
+        cliente_cuit = String(cf.cuit || "");
+        clienteFacturaTipo = String(cf.factura_tipo || "b");
+      } else {
+        cliente_nombre = "CONSUMIDOR FINAL";
+        clienteFacturaTipo = "b";
+      }
     }
     const cbte = tipoCbteDeFicha(clienteFacturaTipo, fiscalBlanco, docPedido);
     const quiereAfip = fiscalBlanco && ["factura_a", "factura_b", "factura_c"].includes(cbte);
