@@ -21,6 +21,7 @@ const INFORME_MOV = {
   PLANENTR: "Entrada",
   TRANSALI: "SalidaCL",
   TRANSENT: "EntradaCL",
+  CARGA: "Carga",
 };
 
 const state = {
@@ -64,6 +65,13 @@ function hoyInput() {
 function primerDiaMes() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
+}
+
+function fechaOffset(dias) {
+  const d = new Date();
+  d.setDate(d.getDate() + dias);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
 function esc(v) {
@@ -2500,18 +2508,18 @@ async function vistaEnvios(tipo) {
 }
 
 async function vistaOperaciones(params) {
-  setNav("ciclo-" + tab);
-  const tab = params.get("tab") || "cargar";
+  const tab = params.get("tab") || "retorno";
+  const navTab = tab === "cargar" ? "cargar" : tab;
+  setNav("ciclo-" + (navTab === "retorno" ? "retorno" : navTab === "cliente" ? "cliente" : navTab === "vacio" ? "vacio" : navTab === "planta" ? "planta" : "retorno"));
   const q = params.get("q") || "";
   app().innerHTML = `
-    <h1>Ciclo de despacho</h1>
-    <p class="lead">Carga, despacho y recepción de planta y cliente (operación por lotes en PC).</p>
+    <h1>Ciclo de tubos</h1>
+    <p class="lead">Lleno llega de planta → se manda a cliente → vuelve vacío → sale a planta. Cada paso queda en el informe de expedición (solo lectura).</p>
     <div class="tabs">
-      <button data-tab="cargar" class="${tab === "cargar" ? "active" : ""}">Cargar vacíos</button>
-      <button data-tab="cliente" class="${tab === "cliente" ? "active" : ""}">Despacho a cliente</button>
-      <button data-tab="vacio" class="${tab === "vacio" ? "active" : ""}">Recepción de cliente</button>
-      <button data-tab="planta" class="${tab === "planta" ? "active" : ""}">Despacho a planta</button>
-      <button data-tab="retorno" class="${tab === "retorno" ? "active" : ""}">Recepción de planta</button>
+      <button data-tab="retorno" class="${tab === "retorno" ? "active" : ""}">1. Recibir lleno</button>
+      <button data-tab="cliente" class="${tab === "cliente" ? "active" : ""}">2. Enviar a cliente</button>
+      <button data-tab="vacio" class="${tab === "vacio" ? "active" : ""}">3. Recibir vacío</button>
+      <button data-tab="planta" class="${tab === "planta" ? "active" : ""}">4. Enviar a planta</button>
     </div>
     <div id="op-box" class="card">Cargando…</div>`;
   app().querySelectorAll("[data-tab]").forEach((b) => {
@@ -2913,7 +2921,7 @@ async function vistaInforme(params) {
   const stamp = `${p(generado.getDate())}/${p(generado.getMonth() + 1)}/${String(generado.getFullYear()).slice(2)} ${p(generado.getHours())}:${p(generado.getMinutes())}:${p(generado.getSeconds())}`;
   app().innerHTML = `
     <h1 class="no-print">Informe de expedición</h1>
-    <p class="lead no-print">Solo movimientos de planta y cliente (desde el historial): Salida, Entrada, SalidaCL, EntradaCL.</p>
+    <p class="lead no-print">Listado de solo lectura. Salida/Entrada de planta, SalidaCL/EntradaCL de cliente y cargas. No se edita desde acá.</p>
     <form class="toolbar no-print" id="f-inf">
       <div class="field"><label>Desde</label><input name="desde" type="date" value="${desde}"></div>
       <div class="field"><label>Hasta</label><input name="hasta" type="date" value="${hasta}"></div>
@@ -2924,6 +2932,7 @@ async function vistaInforme(params) {
           <option value="PLANENTR" ${tipo === "PLANENTR" ? "selected" : ""}>Entrada (de planta)</option>
           <option value="TRANSALI" ${tipo === "TRANSALI" ? "selected" : ""}>SalidaCL (a cliente)</option>
           <option value="TRANSENT" ${tipo === "TRANSENT" ? "selected" : ""}>EntradaCL (de cliente)</option>
+          <option value="CARGA" ${tipo === "CARGA" ? "selected" : ""}>Carga en empresa</option>
         </select>
       </div>
       <button class="btn" type="submit">Generar</button>
@@ -6314,12 +6323,18 @@ function abrirModalOrdenServicio(opts = {}) {
   const st = {
     cliente: null,
     cliente_nombre: "",
+    codigo_q: "",
     descripcion_item: "",
-    capacidad: "chico",
-    ph: true,
+    capacidad: "",
+    gas: "",
+    tubo_numero: "",
+    ph: false,
     cambio_gas: false,
     robinete: false,
     otro: false,
+    deja_otro: false,
+    deja_otro_txt: "",
+    a_cuenta: "",
     detalle: "",
     otro_monto: "",
     telefono: "",
@@ -6328,6 +6343,7 @@ function abrirModalOrdenServicio(opts = {}) {
     medio_pago: "efectivo",
     paga_al_retirar: true,
     extras: [],
+    alta: false,
   };
 
   const pintarTotal = () => {
@@ -6347,12 +6363,18 @@ function abrirModalOrdenServicio(opts = {}) {
 
   const leerForm = () => {
     st.cliente_nombre = $("#os-cli-nombre")?.value || st.cliente_nombre;
+    st.codigo_q = $("#os-cli-cod")?.value || st.codigo_q;
     st.descripcion_item = $("#os-desc")?.value || st.descripcion_item;
     st.capacidad = $("#os-cap")?.value || st.capacidad;
+    st.gas = $("#os-gas")?.value || st.gas;
+    st.tubo_numero = $("#os-tubo")?.value || st.tubo_numero;
     st.ph = !!$("#os-ph")?.checked;
     st.cambio_gas = !!$("#os-cambio")?.checked;
     st.robinete = !!$("#os-rob")?.checked;
     st.otro = !!$("#os-otro")?.checked;
+    st.deja_otro = !!$("#os-deja-otro")?.checked;
+    st.deja_otro_txt = $("#os-deja-otro-txt")?.value || "";
+    st.a_cuenta = $("#os-a-cuenta")?.value || "";
     st.extras = [...document.querySelectorAll("[data-os-extra]:checked")].map((el) => el.dataset.osExtra);
     st.detalle = $("#os-detalle")?.value || "";
     st.otro_monto = $("#os-otro-monto")?.value || "";
@@ -6373,84 +6395,111 @@ function abrirModalOrdenServicio(opts = {}) {
   };
 
   const render = () => {
+    const gasesCaja = ((state.caja && state.caja.precios) || []).filter((p) => p.tipo === "gas");
     mostrar(`
       ${embebido ? `<h1>Nueva orden de servicio</h1>` : `<h2>Nueva orden de servicio</h2>`}
-      <p class="lead">Escribí el nombre del cliente. La PH tarda alrededor de 2 días; pedile teléfono y dirección.</p>
-      <div class="grid form os-form">
-        <div class="field full">
-          <label>Nombre del cliente</label>
-          <div class="os-cli-row">
-            <input id="os-cli-nombre" value="${esc(st.cliente_nombre)}" placeholder="Escribí el nombre" autocomplete="off">
-            <button type="button" class="btn ghost" id="os-pick-cli">Buscar en la base</button>
+      <p class="lead">El cliente deja un tubo u otra cosa. Primero el código o el nombre; teléfono obligatorio si es nuevo.</p>
+      <div class="os-alta card">
+        <h3>1. Cliente</h3>
+        <div class="grid form os-form">
+          <div class="field full">
+            <label>Código o nombre</label>
+            <div class="os-cli-row">
+              <input id="os-cli-cod" value="${esc(st.codigo_q)}" placeholder="Código, nombre o CUIT" autocomplete="off">
+              <button type="button" class="btn" id="os-pick-cli">Buscar cliente</button>
+              <button type="button" class="btn secondary" id="os-nuevo-cli">Cliente nuevo</button>
+            </div>
+            ${st.cliente ? `<p class="lead" style="margin:8px 0 0">Ficha: <b>${esc(st.cliente.codigo ? st.cliente.codigo + " · " : "")}${esc(st.cliente.nombre)}</b> · ${esc(st.telefono || "")}</p>` : ""}
           </div>
-          ${st.cliente ? `<small class="lead">Ficha: ${esc(st.cliente.codigo ? st.cliente.codigo + " · " : "")}${esc(st.cliente.nombre)}</small>` : `<small class="lead">Casi no se usa: el buscador es por si ya está cargado.</small>`}
+          <div class="field"><label>Nombre ${st.alta || !st.cliente ? "*" : ""}</label><input id="os-cli-nombre" value="${esc(st.cliente_nombre)}" placeholder="Nombre" autocomplete="off"></div>
+          <div class="field"><label>Teléfono *</label><input id="os-tel" value="${esc(st.telefono)}" inputmode="tel" placeholder="Para avisar cuando esté listo"></div>
+          <div class="field full"><label>Dirección (opcional)</label><input id="os-dir" value="${esc(st.direccion)}" placeholder="Domicilio"></div>
         </div>
-        <div class="field"><label>Teléfono</label><input id="os-tel" value="${esc(st.telefono)}" required inputmode="tel" placeholder="Para avisar cuando esté listo"></div>
-        <div class="field"><label>Dirección</label><input id="os-dir" value="${esc(st.direccion)}" required placeholder="Domicilio"></div>
-        <div class="field full"><label>¿Qué deja? (tubo, regulador…)</label>
-          <input id="os-desc" value="${esc(st.descripcion_item)}" placeholder="Ej. Tubo O2 10 m³ nº 12345" required>
-        </div>
-        <div class="field full"><label>Capacidad del tubo</label>
-          <select id="os-cap">
-            <option value="chico" ${st.capacidad !== "grande" ? "selected" : ""}>≤ 3 m³</option>
-            <option value="grande" ${st.capacidad === "grande" ? "selected" : ""}>Mayor a 3 m³</option>
-          </select>
-        </div>
-        <div class="field full">
-          <label>Trabajos</label>
-          <div class="os-checks">
-            <label class="check-inline"><input type="checkbox" id="os-ph" ${st.ph ? "checked" : ""}> Prueba hidráulica (PH)</label>
-            <label class="check-inline"><input type="checkbox" id="os-cambio" ${st.cambio_gas ? "checked" : ""}> Cambio de gas</label>
-            <label class="check-inline"><input type="checkbox" id="os-rob" ${st.robinete ? "checked" : ""}> Cambio de robinete</label>
-            <label class="check-inline"><input type="checkbox" id="os-otro" ${st.otro ? "checked" : ""}> Otro</label>
-            ${((state.caja && state.caja.precios) || []).filter((p) => p.tipo === "servicio" && !["serv:robinete", "serv:ph_chico", "serv:ph_grande", "serv:cambio_gas_chico", "serv:cambio_gas_grande"].includes(p.clave)).map((p) =>
-              `<label class="check-inline"><input type="checkbox" data-os-extra="${esc(p.clave)}" ${st.extras.includes(p.clave) ? "checked" : ""}> ${esc(p.nombre)}</label>`
-            ).join("")}
+      </div>
+      <div class="os-alta card">
+        <h3>2. Qué deja</h3>
+        <div class="grid form os-form">
+          <div class="field"><label>Gas</label>
+            <select id="os-gas">
+              <option value="">— Sin especificar —</option>
+              ${gasesCaja.map((p) => `<option value="${esc(p.nombre || p.gas)}" ${st.gas === (p.nombre || p.gas) ? "selected" : ""}>${esc(p.nombre)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field"><label>Capacidad del tubo</label>
+            <input id="os-cap" value="${esc(st.capacidad)}" placeholder="Ej. 10 m³ / 1 m³ (opcional)">
+          </div>
+          <div class="field"><label>Número de tubo</label>
+            <input id="os-tubo" value="${esc(st.tubo_numero)}" placeholder="Opcional" autocomplete="off">
+          </div>
+          <div class="field full">
+            <label class="check-inline"><input type="checkbox" id="os-deja-otro" ${st.deja_otro ? "checked" : ""}> Deja otra cosa</label>
+          </div>
+          <div class="field full" id="os-deja-otro-wrap" ${st.deja_otro ? "" : "hidden"}>
+            <label>Qué deja (detalle)</label>
+            <input id="os-deja-otro-txt" value="${esc(st.deja_otro_txt)}" placeholder="Ej. regulador, válvula, envase…">
+          </div>
+          <div class="field"><label>Plata a cuenta (opcional)</label>
+            <input id="os-a-cuenta" inputmode="decimal" value="${esc(st.a_cuenta)}" placeholder="0">
+          </div>
+          <div class="field full"><label>Nota (opcional)</label>
+            <input id="os-desc" value="${esc(st.descripcion_item)}" placeholder="Observación libre">
           </div>
         </div>
-        <div class="field full" id="os-otro-wrap" ${st.otro ? "" : "hidden"}>
-          <label>Detalle / importe otro</label>
+      </div>
+      <div class="os-alta card">
+        <h3>3. Trabajo (si ya se sabe)</h3>
+        <div class="os-checks">
+          <label class="check-inline"><input type="checkbox" id="os-ph" ${st.ph ? "checked" : ""}> Prueba hidráulica (PH)</label>
+          <label class="check-inline"><input type="checkbox" id="os-cambio" ${st.cambio_gas ? "checked" : ""}> Cambio de gas</label>
+          <label class="check-inline"><input type="checkbox" id="os-rob" ${st.robinete ? "checked" : ""}> Cambio de robinete</label>
+          <label class="check-inline"><input type="checkbox" id="os-otro" ${st.otro ? "checked" : ""}> Otro trabajo</label>
+          ${((state.caja && state.caja.precios) || []).filter((p) => p.tipo === "servicio" && !["serv:robinete", "serv:ph_chico", "serv:ph_grande", "serv:cambio_gas_chico", "serv:cambio_gas_grande"].includes(p.clave)).map((p) =>
+            `<label class="check-inline"><input type="checkbox" data-os-extra="${esc(p.clave)}" ${st.extras.includes(p.clave) ? "checked" : ""}> ${esc(p.nombre)}</label>`
+          ).join("")}
+        </div>
+        <div class="field full" id="os-otro-wrap" ${st.otro ? "" : "hidden"} style="margin-top:10px">
+          <label>Detalle / importe otro trabajo</label>
           <div class="grid two">
             <input id="os-detalle" value="${esc(st.detalle)}" placeholder="Descripción">
             <input id="os-otro-monto" inputmode="decimal" value="${esc(st.otro_monto)}" placeholder="Monto">
           </div>
         </div>
-        <div class="field full">
-          <label>¿Cuándo paga?</label>
-          <div class="os-pago-modo">
-            <label class="check-inline"><input type="radio" name="os-pago" value="retirar" ${st.paga_al_retirar ? "checked" : ""}> Paga cuando retira</label>
-            <label class="check-inline"><input type="radio" name="os-pago" value="ahora" ${st.paga_al_retirar ? "" : "checked"}> Cobrar ahora</label>
+        <div class="grid form" style="margin-top:12px">
+          <div class="field full">
+            <label>¿Cuándo paga el trabajo?</label>
+            <div class="os-pago-modo">
+              <label class="check-inline"><input type="radio" name="os-pago" value="retirar" ${st.paga_al_retirar ? "checked" : ""}> Paga cuando retira</label>
+              <label class="check-inline"><input type="radio" name="os-pago" value="ahora" ${st.paga_al_retirar ? "" : "checked"}> Cobrar ahora</label>
+            </div>
           </div>
-        </div>
-        <div class="field"><label>Medio de pago</label>
-          <select id="os-medio">
-            <option value="efectivo">Efectivo</option>
-            <option value="transferencia">Transferencia</option>
-            <option value="tarjeta">Tarjeta</option>
-            <option value="cheque">Cheque</option>
-          </select>
-        </div>
-        <div class="field full">
-          <div class="os-checks">
-            <label class="check-inline"><input type="checkbox" id="os-fc" ${st.facturar ? "checked" : ""}> Quiere factura (FC) · + IVA aparte</label>
+          <div class="field"><label>Medio de pago</label>
+            <select id="os-medio">
+              <option value="efectivo">Efectivo</option>
+              <option value="transferencia">Transferencia</option>
+              <option value="tarjeta">Tarjeta</option>
+              <option value="cheque">Cheque</option>
+            </select>
           </div>
         </div>
         <div class="field full" id="os-total-box"></div>
       </div>
       <div class="toolbar ace-acciones">
         <a class="btn ghost" href="#/ordenes-servicio${embebido ? "?vista=historial" : ""}">${embebido ? "← Historial" : "Ver órdenes"}</a>
-        <button type="button" class="btn copper" id="os-grabar">${st.paga_al_retirar ? "Crear orden (paga al retirar)" : "Crear orden y cobrar ahora"}</button>
+        <button type="button" class="btn copper" id="os-grabar">${st.paga_al_retirar ? "Crear orden" : "Crear orden y cobrar ahora"}</button>
       </div>
       ${embebido ? `<p class="lead" style="margin-top:12px"><a href="#/ordenes-servicio">← Órdenes de servicio</a></p>` : ""}`);
     const bindCalc = () => {
       leerForm();
-      $("#os-otro-wrap").hidden = !st.otro;
+      const ow = $("#os-otro-wrap");
+      if (ow) ow.hidden = !st.otro;
+      const dw = $("#os-deja-otro-wrap");
+      if (dw) dw.hidden = !st.deja_otro;
       pintarTotal();
     };
     document.querySelectorAll("[data-os-extra]").forEach((el) => {
       el.addEventListener("change", bindCalc);
     });
-    ["os-cap", "os-ph", "os-cambio", "os-rob", "os-otro", "os-otro-monto", "os-detalle", "os-fc", "os-medio"].forEach((id) => {
+    ["os-cap", "os-ph", "os-cambio", "os-rob", "os-otro", "os-otro-monto", "os-detalle", "os-fc", "os-medio", "os-deja-otro", "os-a-cuenta"].forEach((id) => {
       const el = document.getElementById(id);
       if (el) el.addEventListener("change", bindCalc);
       if (el) el.addEventListener("input", bindCalc);
@@ -6458,37 +6507,55 @@ function abrirModalOrdenServicio(opts = {}) {
     document.querySelectorAll('input[name="os-pago"]').forEach((el) => {
       el.addEventListener("change", bindCalc);
     });
-    $("#os-pick-cli").onclick = () => {
+    const aplicarCli = (cli) => {
+      st.cliente = cli;
+      st.alta = false;
+      st.cliente_nombre = cli.nombre || st.cliente_nombre;
+      st.telefono = cli.telefono || st.telefono || "";
+      st.direccion = cli.direccion || st.direccion || "";
+      st.codigo_q = cli.codigo || st.codigo_q;
+      if (cli.factura_tipo && cli.factura_tipo !== "x") st.facturar = true;
+      render();
+    };
+    $("#os-pick-cli").onclick = async () => {
       leerForm();
+      const q = (st.codigo_q || st.cliente_nombre || "").trim();
+      if (q.length >= 1) {
+        try {
+          const res = await api("/api/clientes?q=" + encodeURIComponent(q));
+          const lista = res.clientes || [];
+          if (lista.length === 1) { aplicarCli(lista[0]); toast("Cliente encontrado"); return; }
+        } catch (_) { /* modal */ }
+      }
       abrirModalClienteCobrar({
-        titulo: "Buscar cliente en la base",
-        onPick: (cli) => {
-          st.cliente = cli;
-          st.cliente_nombre = cli.nombre || st.cliente_nombre;
-          st.telefono = cli.telefono || st.telefono || "";
-          st.direccion = cli.direccion || st.direccion || "";
-          if (cli.factura_tipo && cli.factura_tipo !== "x") st.facturar = true;
-          cerrarModal();
-          render();
-        },
+        titulo: "Buscar cliente",
+        onPick: (cli) => { cerrarModal(); aplicarCli(cli); },
       });
+    };
+    $("#os-nuevo-cli").onclick = () => {
+      leerForm();
+      st.alta = true;
+      st.cliente = null;
+      render();
+      $("#os-cli-nombre")?.focus();
     };
     pintarTotal();
     $("#os-grabar").onclick = async () => {
       leerForm();
       if (!st.cliente_nombre.trim()) { toast("Indicá el nombre del cliente", true); return; }
       if (!st.telefono.trim()) { toast("Falta el teléfono", true); return; }
-      if (!st.direccion.trim()) { toast("Falta la dirección", true); return; }
-      if (!st.descripcion_item.trim()) { toast("Describí qué deja el cliente", true); return; }
-      if (!st.ph && !st.cambio_gas && !st.robinete && !st.otro && !(st.extras || []).length) {
-        toast("Elegí al menos un trabajo", true);
-        return;
-      }
       const trabajos = [];
       if (st.ph) trabajos.push("ph");
       if (st.cambio_gas) trabajos.push("cambio_gas");
       if (st.otro) trabajos.push("otro");
       try {
+        if (st.alta && !st.cliente) {
+          const creado = await api("/api/caja/clientes-rapido", {
+            method: "POST",
+            body: { nombre: st.cliente_nombre.trim(), telefono: st.telefono, direccion: st.direccion },
+          });
+          st.cliente = creado.cliente;
+        }
         const r = await api("/api/caja/ordenes-servicio", {
           method: "POST",
           body: {
@@ -6498,7 +6565,12 @@ function abrirModalOrdenServicio(opts = {}) {
             cliente_direccion: st.direccion,
             cliente_cuit: st.cliente?.cuit || "",
             descripcion_item: st.descripcion_item,
-            capacidad: st.capacidad,
+            gas: st.gas,
+            tubo_numero: st.tubo_numero,
+            capacidad_txt: st.capacidad,
+            capacidad: /grande|>\s*3/i.test(st.capacidad) ? "grande" : "chico",
+            deja_otro: st.deja_otro ? st.deja_otro_txt : "",
+            a_cuenta: st.a_cuenta,
             trabajos,
             robinete: st.robinete,
             servicios: st.extras || [],
@@ -6575,7 +6647,7 @@ async function vistaOrdenesServicio(params) {
           <p class="lead">Órdenes abiertas, listas y entregadas</p>
         </a>
       </div>
-      <p class="lead" style="margin-top:12px"><a href="#/envios/planta">← Envíos planta</a> · <a href="#/envios/cliente">Envíos cliente</a> · <a href="#/cobrar">Cobrar</a></p>`;
+      <p class="lead" style="margin-top:12px"><a href="#/cobrar">← Cobrar</a></p>`;
     return;
   }
   const estado = params.get("estado") || "abiertas";
@@ -9340,16 +9412,16 @@ async function vistaFacturacion(params) {
   const porProd = data.por_producto || [];
   const totalProd = porProd.reduce((s, x) => s + Number(x.total || 0), 0);
   const nVentas = (data.ventas || []).filter((v) => v.tipo !== "salida").length;
-  const ventasHoy = (data.ventas || []).filter((v) => v.fecha === hoyInput());
   let comprobantes = comps.comprobantes || [];
-  if (estado === "caja" || estado === "salida") comprobantes = [];
-  else if (estado === "facturado") comprobantes = comprobantes.filter((c) => c.cae);
-  else if (estado === "nc") comprobantes = comprobantes.filter((c) => String(c.tipo || "").startsWith("nota_credito"));
-  else if (estado === "contado") comprobantes = comprobantes.filter((c) => !c.cae && (c.tipo === "factura_x" || c.tipo === "remito_interno"));
+  const estadosSel = estado.split(",").filter(Boolean);
+  if (estadosSel.includes("caja") && !estadosSel.includes("facturado") && !estadosSel.includes("nc") && !estadosSel.includes("comprobantes")) comprobantes = [];
+  else if (estadosSel.includes("salida") && estadosSel.length === 1) comprobantes = [];
+  else if (estadosSel.includes("facturado") && !estadosSel.includes("nc") && !estadosSel.includes("caja")) comprobantes = comprobantes.filter((c) => c.cae);
+  else if (estadosSel.includes("nc") && estadosSel.length === 1) comprobantes = comprobantes.filter((c) => String(c.tipo || "").startsWith("nota_credito"));
+  else if (estadosSel.includes("contado") && estadosSel.length === 1) comprobantes = comprobantes.filter((c) => !c.cae && (c.tipo === "factura_x" || c.tipo === "remito_interno"));
   const mesAnt = mesAnteriorRango();
   const baseHash = { desde, hasta, estado, q: qTxt, medio, cliente: clienteF, gas: gasF, ver, prod: prodQ };
   const filtrosEstado = [
-    ["", "Todos los movimientos"],
     ["caja", "Ventas de caja"],
     ["facturado", "Facturadas (con CAE)"],
     ["comprobantes", "Comprobantes"],
@@ -9357,6 +9429,11 @@ async function vistaFacturacion(params) {
     ["contado", "Contado / remito"],
     ["salida", "Salidas"],
   ];
+  const verLabel = !estadosSel.length
+    ? "Todos"
+    : filtrosEstado.filter(([id]) => estadosSel.includes(id)).map(([, n]) => n).join(" + ") || "Ver";
+  const ayer = fechaOffset(-1);
+  const d7 = fechaOffset(-6);
   const gasLabel = gasF === "general" ? "Otros / general" : ((gases.find((g) => g.gas === gasF) || {}).nombre || gasF);
   const listasCsv = [
     ["", "Todas las ventas del período", "Exporta el historial filtrado actual."],
@@ -9385,28 +9462,12 @@ async function vistaFacturacion(params) {
       <a class="btn ghost" href="#/cobrar">💵 Cobrar</a>
       ${esAdmin ? `<a class="btn ghost" href="#/caja/config">⚙ Precios</a>` : ""}
     </div>
-
-    <details class="hoy-ventas card" ${params.get("hoy") === "1" ? "open" : ""}>
-      <summary>Ventas de hoy (${ventasHoy.length})</summary>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Hora</th><th>Detalle</th><th>Cliente</th><th>Pago</th><th>Total</th><th>Estado</th><th>Cobró</th><th></th></tr></thead>
-          <tbody>
-            ${ventasHoy.map((v) => `
-              <tr class="${claseFilaVenta(v)}">
-                <td class="mono">${esc(v.hora || "")}</td>
-                <td>${esc(v.descripcion)}</td>
-                <td>${esc(v.cliente_nombre || "—")}</td>
-                <td>${esc(etiquetaMedio(v.medio_pago) || "—")}</td>
-                <td class="mono">${v.tipo === "salida" ? "−" : ""}${money(v.total)}</td>
-                <td>${etiquetaMov(v)} ${nroCbteMini(v)}</td>
-                <td><small>${esc(v.usuario_nombre || "—")}</small></td>
-                <td class="actions">${htmlMenuVenta(v)}</td>
-              </tr>`).join("") || `<tr><td colspan="8" class="empty">Hoy no hay cobros.</td></tr>`}
-          </tbody>
-        </table>
-      </div>
-    </details>
+    <div class="toolbar hist-rapidos">
+      <a class="btn ${desde === hoyInput() && hasta === hoyInput() ? "" : "ghost"}" href="${hashVentas({ ...baseHash, desde: hoyInput(), hasta: hoyInput() })}">Hoy</a>
+      <a class="btn ${desde === ayer && hasta === ayer ? "" : "ghost"}" href="${hashVentas({ ...baseHash, desde: ayer, hasta: ayer })}">Ayer</a>
+      <a class="btn ${desde === d7 && hasta === hoyInput() ? "" : "ghost"}" href="${hashVentas({ ...baseHash, desde: d7, hasta: hoyInput() })}">7 días</a>
+      <a class="btn ${desde === primerDiaMes() && hasta === hoyInput() ? "" : "ghost"}" href="${hashVentas({ ...baseHash, desde: primerDiaMes(), hasta: hoyInput() })}">Este mes</a>
+    </div>
 
     ${panel === "stats" ? `
     <div class="card" id="panel-stats" style="margin:14px 0">
@@ -9452,8 +9513,15 @@ async function vistaFacturacion(params) {
       <div class="field"><label>Desde</label><input type="date" name="desde" value="${esc(desde)}"></div>
       <div class="field"><label>Hasta</label><input type="date" name="hasta" value="${esc(hasta)}"></div>
       <div class="field" style="flex:1.2"><label>Buscar</label><input name="q" value="${esc(qTxt)}" placeholder="Detalle o cliente"></div>
-      <div class="field"><label>Ver</label>
-        <select name="estado">${filtrosEstado.map(([id, nom]) => `<option value="${esc(id)}" ${estado === id ? "selected" : ""}>${esc(nom)}</option>`).join("")}</select>
+      <div class="field filtro-ver">
+        <label>Ver</label>
+        <button type="button" class="btn secondary" id="btn-ver-combo">${esc(verLabel)} ▾</button>
+        <div class="dl-panel" id="ver-panel" hidden>
+          ${filtrosEstado.map(([id, nom]) =>
+            `<label class="dl-item"><input type="checkbox" name="estado_multi" value="${esc(id)}" ${estadosSel.includes(id) ? "checked" : ""}> ${esc(nom)}</label>`
+          ).join("")}
+          <button type="submit" class="btn" style="margin:8px">Aplicar</button>
+        </div>
       </div>
       <div class="field"><label>Pago</label>
         <select name="medio">
@@ -9468,12 +9536,20 @@ async function vistaFacturacion(params) {
       <a class="btn ghost" href="#/ventas">Limpiar</a>
     </form>
 
+    <div class="toolbar" style="margin:8px 0">
+      <button type="button" class="btn ghost" id="btn-sel-todas">Seleccionar / deseleccionar todo</button>
+      <button type="button" class="btn secondary" id="btn-pdf-sel">⬇ PDF de seleccionados</button>
+    </div>
     <div class="card table-wrap">
       <table>
-        <thead><tr><th>Fecha</th><th>Detalle</th><th>Cliente</th><th>Pago</th><th>Total</th><th>Estado</th><th>Cobró</th><th></th></tr></thead>
+        <thead><tr>
+          <th></th>
+          <th>Fecha</th><th>Detalle</th><th>Cliente</th><th>Pago</th><th>Total</th><th>Estado</th><th>Cobró</th><th></th>
+        </tr></thead>
         <tbody>
           ${(data.ventas || []).map((v) => `
             <tr class="${claseFilaVenta(v)}">
+              <td><input type="checkbox" class="hist-chk" checked data-total="${v.tipo === "salida" ? -Number(v.total || 0) : Number(v.total || 0)}" data-cid="${v.comprobante_id || ""}" data-vid="${v.id || ""}"></td>
               <td class="mono">${fmtFecha(v.fecha)} ${esc(v.hora || "")}</td>
               <td>${esc(v.descripcion)}</td>
               <td>${esc(v.cliente_nombre || "—")}</td>
@@ -9482,16 +9558,54 @@ async function vistaFacturacion(params) {
               <td>${etiquetaMov(v)} ${nroCbteMini(v)}</td>
               <td><small>${esc(v.usuario_nombre || "")}</small></td>
               <td class="actions">${htmlMenuVenta(v)}</td>
-            </tr>`).join("") || `<tr><td colspan="8" class="empty">No hay movimientos con esos filtros.</td></tr>`}
+            </tr>`).join("") || `<tr><td colspan="9" class="empty">No hay movimientos con esos filtros.</td></tr>`}
         </tbody>
+        <tfoot>
+          <tr>
+            <td colspan="5" style="text-align:right;font-weight:700">Suma de seleccionados</td>
+            <td class="mono" id="suma-hist" colspan="4"></td>
+          </tr>
+        </tfoot>
       </table>
     </div>`;
   $("#form-hist-filtros").onsubmit = (e) => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(e.target).entries());
+    const multi = [...e.target.querySelectorAll("input[name=estado_multi]:checked")].map((x) => x.value);
+    fd.estado = multi.join(",");
     if (panel === "stats") fd.panel = "stats";
     location.hash = hashVentas(fd);
   };
+  const vp = $("#ver-panel");
+  $("#btn-ver-combo")?.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (vp) vp.hidden = !vp.hidden;
+  });
+  vp?.addEventListener("click", (e) => e.stopPropagation());
+  const recalcSuma = () => {
+    let s = 0;
+    let n = 0;
+    document.querySelectorAll(".hist-chk:checked").forEach((chk) => {
+      s += Number(chk.dataset.total || 0);
+      n++;
+    });
+    const el = $("#suma-hist");
+    if (el) el.innerHTML = `${n} · <b>${money(s)}</b>`;
+  };
+  document.querySelectorAll(".hist-chk").forEach((chk) => chk.addEventListener("change", recalcSuma));
+  recalcSuma();
+  $("#btn-sel-todas")?.addEventListener("click", () => {
+    const chks = [...document.querySelectorAll(".hist-chk")];
+    const allOn = chks.length && chks.every((c) => c.checked);
+    chks.forEach((c) => { c.checked = !allOn; });
+    recalcSuma();
+  });
+  $("#btn-pdf-sel")?.addEventListener("click", () => {
+    const cids = [...document.querySelectorAll(".hist-chk:checked")].map((c) => c.dataset.cid).filter(Boolean);
+    if (!cids.length) { toast("Las líneas seleccionadas no tienen comprobante para PDF", true); return; }
+    location.hash = "#/ventas/lote?c=" + encodeURIComponent(cids.join(","));
+  });
   const dl = $("#dl-ventas");
   $("#btn-listados").onclick = (e) => {
     e.preventDefault();
@@ -9550,6 +9664,67 @@ async function vistaFacturacion(params) {
   }
 }
 
+
+async function vistaImprimirLote(params) {
+  setNav("ventas");
+  const cids = String(params.get("c") || "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (!cids.length) {
+    app().innerHTML = `<p class="empty">No hay comprobantes para imprimir.</p><p><button type="button" class="btn" id="btn-volver-lote">← Volver</button></p>`;
+    $("#btn-volver-lote").onclick = () => volverPantallaAnterior("#/ventas");
+    return;
+  }
+  const bloques = [];
+  for (const id of cids) {
+    try {
+      const data = await api("/api/caja/comprobantes/" + id + "/imprimir");
+      const c = data.comprobante || {};
+      const cfg = data.empresa || {};
+      const condNom = c.condicion?.nombre || (Number(c.saldo) > 0.009 ? "CUENTA CORRIENTE" : "CONTADO");
+      bloques.push(htmlDocGn({
+        artId: "art-lote-" + id,
+        cfg,
+        tipo: c.tipo,
+        titulo: String(c.tipo_label || "").toUpperCase(),
+        numero: c.numero_txt,
+        fechaTxt: fmtFecha(c.fecha),
+        fechaIso: c.fecha,
+        cliente: {
+          nombre: c.cliente_nombre,
+          codigo: c.cliente_codigo,
+          cuit: c.cliente_cuit,
+          direccion: c.cliente_direccion,
+          localidad: c.cliente_localidad,
+          provincia: c.cliente_provincia,
+          telefono: c.cliente_telefono,
+          factura_tipo: c.cliente_factura_tipo,
+        },
+        items: c.items || [],
+        total: c.total,
+        neto: c.neto,
+        iva: c.iva,
+        ivaAlic: c.iva_alicuota,
+        condicion: String(condNom || "").toUpperCase(),
+        cae: c.cae,
+        caeVto: c.cae_vto,
+        puntoVenta: c.punto_venta_afip,
+        tipoAfip: c.tipo_afip,
+        nroCmp: c.numero,
+        vendedor: c.usuario_nombre,
+        modo: String(c.tipo || "").startsWith("recibo") ? "recibo" : "factura",
+      }));
+    } catch (err) {
+      bloques.push(`<p class="empty">Comprobante ${esc(id)}: ${esc(err.message)}</p>`);
+    }
+  }
+  app().innerHTML = `
+    <div class="toolbar no-print">
+      <button type="button" class="btn copper" id="btn-print-lote">🖨 Imprimir / Guardar PDF</button>
+      <button type="button" class="btn ghost" id="btn-volver-lote">← Volver</button>
+    </div>
+    ${bloques.join(`<div class="salto-pagina"></div>`)}`;
+  $("#btn-print-lote").onclick = () => window.print();
+  $("#btn-volver-lote").onclick = () => volverPantallaAnterior("#/ventas");
+}
 
 function refrescarTrasEditarVenta(desdeCobrar) {
   if (desdeCobrar || (location.hash || "").startsWith("#/cobrar")) return vistaCobrar();
@@ -11591,6 +11766,7 @@ async function route() {
       if (rolActual() !== "admin" && rolActual() !== "cobrador") return vistaInicio();
       if (parts[1] === "factura") return vistaFacturar(params);
       if (parts[1] === "cae") return vistaAdminCae(params);
+      if (parts[1] === "lote") return vistaImprimirLote(params);
       if (parts[1] === "cuentas") return vistaDeudas(params);
       if (parts[1] === "estadisticas") {
         const p = new URLSearchParams(params);

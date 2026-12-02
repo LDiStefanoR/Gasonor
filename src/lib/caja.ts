@@ -709,6 +709,25 @@ export async function handleCaja(
   const q = ctx.url.searchParams;
   const key = `${method} ${path}`;
 
+  if (key === "POST /api/caja/clientes-rapido") {
+    if (!puede(u, "admin", "cobrador")) return err("No tiene permiso para esta acción.", 403);
+    const data = (await ctx.request.json().catch(() => ({}))) as Record<string, unknown>;
+    const nombre = String(data.nombre || "").trim().toUpperCase();
+    const telefono = String(data.telefono || "").trim();
+    if (!nombre) return err("El nombre es obligatorio.");
+    if (!telefono) return err("El teléfono es obligatorio.");
+    try {
+      const r = await run(
+        "INSERT INTO clientes (nombre, direccion, telefono, cuit, factura_tipo, activo, creado_en) VALUES (?,?,?,?,?,1,?)",
+        [nombre, String(data.direccion || "").trim(), telefono, String(data.cuit || "").trim() || null, null, ahora()],
+      );
+      const cli = await one("SELECT * FROM clientes WHERE id=?", [Number(r.lastInsertRowid)]);
+      return json({ ok: true, cliente: cli });
+    } catch {
+      return err("Ya existe un cliente con ese nombre.");
+    }
+  }
+
   if (key === "GET /api/caja/buscar-tubo") {
     if (!puede(u, "admin", "cobrador", "despacho", "reparto")) return err("No tiene permiso para esta acción.", 403);
     const qq = String(q.get("q") || "").trim();
@@ -887,13 +906,29 @@ export async function handleCaja(
       direccion = direccion || String(cli.direccion || "");
       cuit = cuit || String(cli.cuit || "");
     }
-    if (!nombre) return err("Indicá el cliente que deja el trabajo.");
+    if (!nombre) return err("Indicá el nombre del cliente.");
     if (!telefono) return err("El teléfono es obligatorio para avisar cuando esté listo.");
-    if (!direccion) return err("La dirección es obligatoria.");
-    const descItem = String(data.descripcion_item || data.descripcion || "").trim();
-    if (descItem.length < 2) return err("Describí qué deja el cliente (tubo, regulador, etc.).");
-    const { items, total, capacidad, trabajoTxt } = await armarItemsOs(data);
-    if (!items.length) return err("Elegí al menos un trabajo o un artículo de servicio.");
+    const gasOs = String(data.gas || "").trim();
+    const tuboNro = String(data.tubo_numero || data.numero_tubo || "").trim();
+    const capTxt = String(data.capacidad_txt || data.capacidad || "").trim();
+    const dejaOtro = String(data.deja_otro || data.otro_deja || "").trim();
+    let descItem = String(data.descripcion_item || data.descripcion || "").trim();
+    const partesDeja = [gasOs && `Gas ${gasOs}`, capTxt && `cap. ${capTxt}`, tuboNro && `nº ${tuboNro}`, dejaOtro].filter(Boolean);
+    if (!descItem) descItem = partesDeja.join(" · ");
+    if (!descItem) descItem = "Orden de servicio";
+    const { items, total: totalTrab, capacidad, trabajoTxt } = await armarItemsOs(data);
+    let aCuenta = 0;
+    try { aCuenta = data.a_cuenta != null && data.a_cuenta !== "" ? parseMonto(data.a_cuenta) : 0; } catch { aCuenta = 0; }
+    if (aCuenta > 0) {
+      items.push({
+        clave: "serv:a_cuenta",
+        descripcion: "A cuenta / seña",
+        cantidad: 1,
+        precio: aCuenta,
+        total: aCuenta,
+      });
+    }
+    const total = Math.round((totalTrab + aCuenta) * 100) / 100;
     const detalle = String(data.detalle || "").trim();
     const facturar = [1, true, "1", "true", "si", "sí"].includes(data.facturar as never) ? 1 : 0;
     const cobrado = ![0, false, "0", "false", "no"].includes(data.cobrar as never);
@@ -915,7 +950,9 @@ export async function handleCaja(
     );
     const oid = Number(cur.lastInsertRowid);
     let ventaId: number | null = null;
-    if (cobrado && total > 0) {
+    const cobraSena = !cobrado && aCuenta > 0;
+    if ((cobrado && total > 0) || cobraSena) {
+      const montoVenta = cobraSena ? aCuenta : total;
       const descVenta = `OS #${oid} · ${descItem} · ${trabajoTxt.replace(/,/g, " + ")}`;
       const vcur = await run(
         `INSERT INTO ventas_caja (
@@ -923,14 +960,15 @@ export async function handleCaja(
           facturar, estado_factura, cliente_id, cliente_nombre, cliente_cuit, usuario_id, creado_en, actualizado_en
         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
-          fecha, hora, "general", "", descVenta, 1, total, total,
+          fecha, hora, "general", "", descVenta, 1, montoVenta, montoVenta,
           normalizarMedio(data.medio_pago || "efectivo", "gas"),
           facturar, facturar ? "pendiente" : "no",
           clienteId, nombre, cuit, u.id, t, t,
         ],
       );
       ventaId = Number(vcur.lastInsertRowid);
-      for (const it of items) {
+      const itemsVenta = cobraSena ? items.filter((it) => it.clave === "serv:a_cuenta") : items;
+      for (const it of itemsVenta) {
         await run(
           `INSERT INTO ventas_caja_items (venta_id, tipo, gas, descripcion, cantidad, precio_unitario, total, precio_clave)
            VALUES (?,?,?,?,?,?,?,?)`,
@@ -1046,13 +1084,20 @@ export async function handleCaja(
       )
       WHERE v.fecha>=? AND v.fecha<=?`;
     const args: (string | number)[] = [desde, hasta];
-    if (estado === "pendiente") sql += " AND v.estado_factura='pendiente'";
-    else if (estado === "facturado") sql += " AND IFNULL(c.cae,'')!=''";
-    else if (estado === "contado") sql += " AND v.tipo!='salida' AND IFNULL(c.cae,'')='' AND v.tipo NOT LIKE 'nota_credito%'";
-    else if (estado === "caja") sql += " AND v.tipo NOT LIKE 'nota_credito%' AND IFNULL(c.cae,'')=''";
-    else if (estado === "comprobantes") sql += " AND c.id IS NOT NULL";
-    else if (estado === "nc") sql += " AND v.tipo LIKE 'nota_credito%'";
-    else if (estado === "salida") sql += " AND v.tipo='salida'";
+    const estados = estado.split(",").map((s) => s.trim()).filter(Boolean);
+    if (estados.length) {
+      const parts: string[] = [];
+      for (const e of estados) {
+        if (e === "pendiente") parts.push("v.estado_factura='pendiente'");
+        else if (e === "facturado") parts.push("IFNULL(c.cae,'')!=''");
+        else if (e === "contado") parts.push("(v.tipo!='salida' AND IFNULL(c.cae,'')='' AND v.tipo NOT LIKE 'nota_credito%')");
+        else if (e === "caja") parts.push("(v.tipo NOT LIKE 'nota_credito%' AND v.tipo!='salida' AND IFNULL(c.cae,'')='')");
+        else if (e === "comprobantes") parts.push("c.id IS NOT NULL");
+        else if (e === "nc") parts.push("v.tipo LIKE 'nota_credito%'");
+        else if (e === "salida") parts.push("v.tipo='salida'");
+      }
+      if (parts.length) sql += " AND (" + parts.join(" OR ") + ")";
+    }
     const qTxt = String(q.get("q") || "").trim();
     if (qTxt) {
       sql += " AND (v.descripcion LIKE ? OR IFNULL(v.cliente_nombre,'') LIKE ? OR IFNULL(v.cliente_cuit,'') LIKE ?)";
@@ -1091,8 +1136,12 @@ export async function handleCaja(
         [desde, hasta],
       );
       for (const n of huerfanas) {
-        if (estado === "caja" || estado === "salida" || estado === "contado") continue;
-        if (estado === "facturado" && !n.cae) continue;
+        if (estados.length) {
+          const quiereNc = estados.includes("nc") || estados.includes("comprobantes");
+          const quiereFac = estados.includes("facturado") && n.cae;
+          if (!quiereNc && !quiereFac) continue;
+          if (estados.includes("facturado") && !estados.includes("nc") && !estados.includes("comprobantes") && !n.cae) continue;
+        }
         if (qTxt) {
           const hay = `${n.numero_txt || ""} ${n.cliente_nombre || ""}`.toLowerCase().includes(qTxt.toLowerCase());
           if (!hay) continue;

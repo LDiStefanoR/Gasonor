@@ -1478,8 +1478,9 @@ async function handleApiInner(ctx: APIContext) {
       PLANENTR: "Entrada",
       TRANSALI: "SalidaCL",
       TRANSENT: "EntradaCL",
+      CARGA: "Carga",
     };
-    const where = ["m.fecha >= ?", "m.fecha <= ?", "m.tipo IN ('PLANSALI','PLANENTR','TRANSALI','TRANSENT')"];
+    const where = ["m.fecha >= ?", "m.fecha <= ?", "m.tipo IN ('PLANSALI','PLANENTR','TRANSALI','TRANSENT','CARGA')"];
     const args: string[] = [desde, hasta];
     if (tipo in labels) {
       where.push("m.tipo=?");
