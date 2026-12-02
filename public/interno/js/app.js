@@ -8361,9 +8361,11 @@ function pintarFacturarPasoResumen() {
         · ${cond ? esc(cond.nombre) : "Sin condición"} · ${f.modoPago === "cuenta" ? "Cta. cte." : "Contado"}</p>
       ${htmlItemsFacturar(f)}
       <div class="fac-iva-box">
+        ${discriminaIvaEnComprobante(f.tipo) ? `
         <p>Neto gravado <strong>${money(tot.neto)}</strong></p>
         <p>IVA ${tot.alicuota ? tot.alicuota + "%" : "—"} <strong>${money(tot.iva)}</strong>
-          <small class="lead">${tot.preciosConIva ? "precios con IVA incluido" : "IVA agregado al neto"}</small></p>
+          <small class="lead">${tot.preciosConIva ? "precios con IVA incluido" : "IVA agregado al neto"}</small></p>` : `
+        <p class="lead">Factura ${esc(String(tipoNom).replace("Factura ", ""))}: el IVA no se discrimina. El total es el importe final.</p>`}
         <p class="fac-total-line" style="margin:6px 0 0">Total factura <strong>${money(tot.total)}</strong></p>
       </div>
       ${f.modoPago === "contado" ? `
@@ -10052,6 +10054,10 @@ function labelDocTipo(tipo) {
   })[tipo] || "COMPROBANTE";
 }
 
+function discriminaIvaEnComprobante(tipo) {
+  return /_a$/.test(String(tipo || ""));
+}
+
 function htmlDocGn(opts) {
   const cfg = opts.cfg || {};
   const tipo = opts.tipo || "factura_x";
@@ -10200,8 +10206,8 @@ function htmlDocGn(opts) {
               <div class="gn-son">Son: ${esc(numeroALetras(total))}</div>
             </div>
             <div class="gn-totales">
-              ${neto != null && modo === "factura" && tipo !== "factura_c" && tipo !== "factura_x" && tipo !== "remito_interno" ? `<div>Neto %${alic.toFixed(1)}: &nbsp; ${docImporte(neto)}</div>` : ""}
-              ${iva != null && modo === "factura" && tipo !== "factura_c" && tipo !== "factura_x" && tipo !== "remito_interno" ? `<div>I.V.A.%${alic.toFixed(1)}: &nbsp; ${docImporte(iva)}</div>` : ""}
+              ${discriminaIvaEnComprobante(tipo) && neto != null ? `<div>Neto %${alic.toFixed(1)}: &nbsp; ${docImporte(neto)}</div>` : ""}
+              ${discriminaIvaEnComprobante(tipo) && iva != null ? `<div>I.V.A.%${alic.toFixed(1)}: &nbsp; ${docImporte(iva)}</div>` : ""}
               <div class="tot">Total &nbsp; : &nbsp; ${docImporte(total)}</div>
             </div>
           </div>`}
