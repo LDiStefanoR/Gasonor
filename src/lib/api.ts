@@ -479,15 +479,28 @@ async function handleApiInner(ctx: APIContext) {
     if (q.get("tipo") === "tubo") where.push("IFNULL(a.es_tubo,0)=1");
     if (q.get("tipo") === "generico") where.push("IFNULL(a.es_tubo,0)=0");
     const qq = (q.get("q") || "").trim();
-    if (qq) {
+    const modoArt = (q.get("modo") || "").trim().toLowerCase();
+    let orderArt = "a.es_tubo DESC, a.codigo";
+    const orderArtArgs: string[] = [];
+    if (qq && modoArt === "codigo") {
+      where.push("(a.codigo = ? COLLATE NOCASE OR a.codigo LIKE ? COLLATE NOCASE)");
+      args.push(qq, `${qq}%`);
+      orderArt = "CASE WHEN a.codigo = ? COLLATE NOCASE THEN 0 WHEN a.codigo LIKE ? COLLATE NOCASE THEN 1 ELSE 2 END, a.codigo";
+      orderArtArgs.push(qq, `${qq}%`);
+    } else if (qq && modoArt === "nombre") {
+      where.push("a.descripcion LIKE ? COLLATE NOCASE");
+      args.push(`%${qq}%`);
+      orderArt = "CASE WHEN a.descripcion LIKE ? COLLATE NOCASE THEN 0 ELSE 1 END, a.descripcion";
+      orderArtArgs.push(`${qq}%`);
+    } else if (qq) {
       where.push("(a.codigo LIKE ? OR a.descripcion LIKE ? OR IFNULL(a.grupo,'') LIKE ? OR IFNULL(a.codigo_proveedor,'') LIKE ?)");
       const like = `%${qq}%`;
       args.push(like, like, like, like);
     }
     const sql = `SELECT a.*, (SELECT COUNT(*) FROM tubos t WHERE t.articulo_id=a.id AND t.activo=1) AS tubos
       FROM articulos a ${where.length ? "WHERE " + where.join(" AND ") : ""}
-      ORDER BY a.es_tubo DESC, a.codigo LIMIT 500`;
-    return json({ ok: true, articulos: await all(sql, args) });
+      ORDER BY ${orderArt} LIMIT 500`;
+    return json({ ok: true, articulos: await all(sql, [...args, ...orderArtArgs]) });
   }
 
   if (key === "POST /api/articulos") {
@@ -560,18 +573,22 @@ async function handleApiInner(ctx: APIContext) {
     const args: string[] = [];
     if (q.get("todos") !== "1") where.push("c.activo=1");
     const qq = (q.get("q") || "").trim();
-    const campo = (q.get("campo") || "").trim().toLowerCase();
+    const campo = (q.get("campo") || q.get("modo") || "").trim().toLowerCase();
     const codigoExacto = (q.get("codigo_exacto") || "").trim();
+    let orderCli = campo === "codigo" || codigoExacto ? "c.codigo" : "c.nombre";
+    const orderArgs: string[] = [];
     if (codigoExacto) {
       where.push("UPPER(TRIM(IFNULL(c.codigo,''))) = UPPER(?)");
       args.push(codigoExacto);
+    } else if (qq && campo === "codigo") {
+      where.push("(IFNULL(c.codigo,'') = ? OR IFNULL(c.codigo,'') LIKE ?)");
+      args.push(qq, `${qq}%`);
+      orderCli = "CASE WHEN IFNULL(c.codigo,'') = ? THEN 0 WHEN IFNULL(c.codigo,'') LIKE ? THEN 1 ELSE 2 END, c.codigo";
+      orderArgs.push(qq, `${qq}%`);
     } else if (qq) {
       const like = `%${qq}%`;
       if (campo === "nombre") {
         where.push("c.nombre LIKE ?");
-        args.push(like);
-      } else if (campo === "codigo") {
-        where.push("IFNULL(c.codigo,'') LIKE ?");
         args.push(like);
       } else if (campo === "direccion") {
         where.push("(IFNULL(c.direccion,'') LIKE ? OR IFNULL(c.localidad,'') LIKE ? OR IFNULL(c.provincia,'') LIKE ?)");
@@ -615,8 +632,8 @@ async function handleApiInner(ctx: APIContext) {
       );
     }
     const sql = `SELECT c.*, (SELECT COUNT(*) FROM tubos t WHERE t.cliente_id=c.id AND t.estado='en_cliente' AND t.activo=1) AS tubos
-      FROM clientes c ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY c.nombre LIMIT 200`;
-    return json({ ok: true, clientes: await all(sql, args) });
+      FROM clientes c ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY ${orderCli} LIMIT 200`;
+    return json({ ok: true, clientes: await all(sql, [...args, ...orderArgs]) });
   }
 
   if (key === "POST /api/clientes/padron") {
@@ -1194,7 +1211,10 @@ async function handleApiInner(ctx: APIContext) {
       args.push(prop);
     }
     const qq = (q.get("q") || "").trim();
-    if (qq) {
+    if (qq && q.get("solo") === "numero") {
+      where.push("(t.numero = ? COLLATE NOCASE OR t.numero LIKE ? COLLATE NOCASE)");
+      args.push(qq, `${qq}%`);
+    } else if (qq) {
       where.push(
         "(t.numero LIKE ? OR t.lote LIKE ? OR a.codigo LIKE ? OR a.descripcion LIKE ? OR IFNULL(c.nombre,'') LIKE ? OR IFNULL(t.codigo_proveedor,'') LIKE ? OR IFNULL(a.codigo_proveedor,'') LIKE ?)",
       );

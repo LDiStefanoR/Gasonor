@@ -6777,11 +6777,16 @@ function abrirModalCobrarOrdenServicio(oid, lista) {
 function abrirModalClienteCobrar(opts = {}) {
   const onPick = typeof opts.onPick === "function" ? opts.onPick : null;
   const titulo = opts.titulo || "Elegir cliente";
+  let modo = opts.modo === "nombre" ? "nombre" : "codigo";
   abrirModal(`
     <h2>${esc(titulo)}</h2>
-    <p class="lead">Buscá por código, nombre o CUIT. El tipo de factura del cliente se aplica solo.</p>
-    <div class="field"><label>Buscar</label>
-      <input id="m-cli-q" type="search" placeholder="Código, nombre o CUIT…" autocomplete="off" autofocus>
+    <p class="lead">Primero por <b>código</b>. Si no lo tenés, pasá a nombre.</p>
+    <div class="fiscal-switch" id="m-cli-modos">
+      <button type="button" class="btn big-soft ${modo === "codigo" ? "on" : ""}" data-cli-modo="codigo">Por código</button>
+      <button type="button" class="btn big-soft ${modo === "nombre" ? "on" : ""}" data-cli-modo="nombre">Por nombre</button>
+    </div>
+    <div class="field"><label id="m-cli-label">${modo === "nombre" ? "Nombre" : "Código"}</label>
+      <input id="m-cli-q" type="search" placeholder="${modo === "nombre" ? "Nombre del cliente…" : "Código del cliente…"}" autocomplete="off" autofocus>
     </div>
     <div id="m-cli-res" class="cli-popup-lista"></div>
     <details class="cli-nuevo-det">
@@ -6816,14 +6821,29 @@ function abrirModalClienteCobrar(opts = {}) {
   const buscar = async () => {
     const s = ($("#m-cli-q")?.value || "").trim();
     if (s.length < 1) {
-      pintarLista(state.caja?.recientes || []);
+      const box = $("#m-cli-res");
+      if (box) box.innerHTML = `<p class="empty">${modo === "nombre" ? "Escribí el nombre." : "Escribí el código."}</p>`;
       return;
     }
     try {
-      const res = await api("/api/clientes?q=" + encodeURIComponent(s));
+      const res = await api("/api/clientes?modo=" + modo + "&q=" + encodeURIComponent(s));
       pintarLista(res.clientes || []);
     } catch (err) { toast(err.message, true); }
   };
+  document.querySelectorAll("[data-cli-modo]").forEach((b) => {
+    b.onclick = () => {
+      modo = b.dataset.cliModo === "nombre" ? "nombre" : "codigo";
+      document.querySelectorAll("[data-cli-modo]").forEach((x) => x.classList.toggle("on", x.dataset.cliModo === modo));
+      const lab = $("#m-cli-label");
+      const inp = $("#m-cli-q");
+      if (lab) lab.textContent = modo === "nombre" ? "Nombre" : "Código";
+      if (inp) {
+        inp.placeholder = modo === "nombre" ? "Nombre del cliente…" : "Código del cliente…";
+        inp.focus();
+      }
+      buscar();
+    };
+  });
   $("#m-cli-q").oninput = () => { clearTimeout(timer); timer = setTimeout(buscar, 180); };
   pintarLista(state.caja?.recientes || []);
   vincularFichaCliente($("#m-cli-nuevo"));
@@ -7076,7 +7096,7 @@ function pintarCobrar() {
     const on = !!e.target.checked;
     state.caja.fiscal = on ? "blanco" : "negro";
     state.caja.facturar = on;
-    state.caja.doc = on ? "" : "remito_interno";
+    state.caja.doc = on ? "factura" : "remito_interno";
     pintarCobrar();
   });
   document.querySelectorAll("[data-tk]").forEach((inp) => {
@@ -7322,7 +7342,7 @@ async function grabarCaja() {
     cantidad: c.cantidad,
     facturar: enBlanco,
     fiscal: enBlanco ? "afip" : "interno",
-    doc: enBlanco ? "" : "remito_interno",
+    doc: enBlanco ? "factura" : (c.doc === "factura_x" ? "factura_x" : "remito_interno"),
     descripcion: c.descripcion,
     medio_pago: c.medioPago || "efectivo",
     precio: precioSelCaja(),
@@ -7457,6 +7477,9 @@ function facturarInicial() {
     obs: "",
     tuboQ: "",
     artQ: "",
+    cliQ: "",
+    cliModo: "codigo",
+    doc: "fc",
     hits: [],
     hitIdx: 0,
     fiscal: "blanco",
@@ -7813,11 +7836,14 @@ async function elegirClienteFacturar(id) {
     f.condicion_pago_id = c.condicion_pago_id;
     aplicarCondicionFacturar(f);
   }
-  if (c.factura_tipo) {
+  if (f.doc === "remito") {
+    f.tipo = "remito_interno";
+    f.fiscal = "negro";
+  } else if (c.factura_tipo) {
     f.tipo = cbteDesdeFacturaTipo(c.factura_tipo);
     f.fiscal = f.tipo === "factura_x" ? "negro" : "blanco";
   } else {
-    f.tipo = f.tipo || "factura_b";
+    f.tipo = "factura_b";
     f.fiscal = "blanco";
   }
   f.hits = [];
@@ -7960,8 +7986,12 @@ function pintarFacturarPasoCondicion() {
         <button type="button" class="btn ghost" data-fac="back">← Atrás (Esc)</button>
       </div>
       <h1>Condición de pago</h1>
+      <div class="fiscal-switch">
+        <button type="button" class="btn big-soft ${f.doc !== "remito" ? "on" : ""}" data-fac="doc" data-d="fc">FC con CAE</button>
+        <button type="button" class="btn big-soft ${f.doc === "remito" ? "on" : ""}" data-fac="doc" data-d="remito">Remito</button>
+      </div>
       <p class="fac-cli-mini">${esc(f.cliente?.codigo ? f.cliente.codigo + " · " : "")}${esc(f.cliente?.nombre || "")}
-        · CUIT ${esc(f.cliente?.cuit || "—")} · ${esc(tipoLabel)} (ficha)</p>
+        · CUIT ${esc(f.cliente?.cuit || "—")} · ${esc(f.doc === "remito" ? "Remito" : tipoLabel)}</p>
       <p class="lead">↑↓ elegí · <b>Enter</b> confirma y sigue</p>
       <ul id="fac-hits" class="fac-hits fac-hits-cond">
         ${conds.map((c, i) => `
@@ -8024,13 +8054,13 @@ function pintarFacturarPasoItems() {
         <button type="button" class="btn copper" data-fac="next">Siguiente · resumen (F2)</button>
       </div>
       <h1>Ítems de la factura</h1>
-      <p class="lead"><b>Enter</b> = lleno (gas × m³) · <b>Shift+Enter</b> = vacío · código de gas (OXIG, ACET…) · <b>F2</b> resumen${(() => {
+      <p class="lead"><b>Código</b> + Enter · <b>Shift+Enter</b> tubo vacío · <b>F4</b> busca por código, nombre o tubo · <b>F2</b> resumen${(() => {
         const { rec, des, cond } = factorCondicionFacturar(f);
         if (rec > 0) return ` · precios con <b>+${String(rec).replace(".", ",")}%</b>${cond ? " (" + esc(cond.nombre) + ")" : ""}`;
         if (des > 0) return ` · precios con <b>−${String(des).replace(".", ",")}%</b>`;
         return "";
       })()}</p>
-      <input id="fac-scan" class="fac-focus fac-big-input" autocomplete="off" placeholder="Código artículo, gas o nº de tubo…" value="${esc(f.artQ || "")}">
+      <input id="fac-scan" class="fac-focus fac-big-input" autocomplete="off" placeholder="Código de artículo…" value="${esc(f.artQ || "")}">
       <div class="fac-mano-row">
         <input id="fac-vacio-m" placeholder="Vacío a mano + Enter">
         <input id="fac-lleno-m" placeholder="Lleno a mano + Enter">
@@ -8049,13 +8079,13 @@ function pintarFacturarPasoItems() {
   app().onchange = onFacturarEdit;
   app().oninput = onFacturarEdit;
   const scan = $("#fac-scan");
-  let t;
-  scan.oninput = () => {
-    state.facturar.artQ = scan.value;
-    clearTimeout(t);
-    t = setTimeout(() => buscarHitsFacturar(scan.value).catch((e) => toast(e.message, true)), 180);
-  };
+  scan.oninput = () => { state.facturar.artQ = scan.value; };
   scan.onkeydown = (ev) => {
+    if (ev.key === "F4") {
+      ev.preventDefault();
+      abrirBuscadorArticulosFacturar();
+      return;
+    }
     if (ev.key === "Enter") {
       ev.preventDefault();
       const rol = ev.shiftKey ? "vacio" : "lleno";
@@ -8118,7 +8148,7 @@ async function buscarHitsFacturar(term) {
     return;
   }
   const [tub, arts] = await Promise.all([
-    api("/api/caja/buscar-tubo?q=" + encodeURIComponent(q)).catch(() => ({ tubos: [] })),
+    api("/api/tubos?solo=numero&q=" + encodeURIComponent(q)).catch(() => ({ tubos: [] })),
     api("/api/articulos?q=" + encodeURIComponent(q)).catch(() => ({ articulos: [] })),
   ]);
   const hits = [];
@@ -8172,31 +8202,148 @@ async function buscarHitsFacturar(term) {
 
 async function confirmarHitOScanFacturar(rol) {
   const f = state.facturar;
-  const hits = f.hits || [];
-  if (hits.length) {
-    await aplicarHitFacturar(hits[f.hitIdx] || hits[0], rol);
-    return;
-  }
   const q = ($("#fac-scan")?.value || f.artQ || "").trim();
   if (!q) return;
-  const gases = gasesFacturarMatch(q, f.precios);
-  if (gases.length) {
-    await aplicarHitFacturar({ kind: "gas", raw: gases[0], id: gases[0].clave }, "lleno");
+  const qLow = q.toLowerCase();
+  const gas = (f.precios || []).find((p) => p.tipo === "gas" && (
+    String(p.codigo || "").toLowerCase() === qLow || String(p.gas || "").toLowerCase() === qLow
+  ));
+  if (gas) {
+    await aplicarHitFacturar({ kind: "gas", raw: gas, id: gas.clave }, "lleno");
     return;
   }
-  const data = await api("/api/caja/buscar-tubo?q=" + encodeURIComponent(q));
-  const t = (data.tubos || [])[0];
+  const arts = await api("/api/articulos?modo=codigo&tipo=generico&q=" + encodeURIComponent(q));
+  const a = (arts.articulos || []).find((x) => String(x.codigo || "").toLowerCase() === qLow);
+  if (a) {
+    await aplicarHitFacturar({ kind: "articulo", raw: a, id: a.id }, "lleno");
+    return;
+  }
+  const tub = await api("/api/tubos?solo=numero&q=" + encodeURIComponent(q));
+  const t = (tub.tubos || []).find((x) => String(x.numero || "").toLowerCase() === qLow);
   if (t) {
     await aplicarHitFacturar({ kind: "tubo", raw: t, id: t.id, numero: t.numero }, rol);
     return;
   }
-  const arts = await api("/api/articulos?q=" + encodeURIComponent(q));
-  const a = (arts.articulos || []).find((x) => String(x.codigo || "").toLowerCase() === q.toLowerCase()) || (arts.articulos || [])[0];
-  if (a && !Number(a.es_tubo)) {
-    await aplicarHitFacturar({ kind: "articulo", raw: a, id: a.id }, "lleno");
-    return;
-  }
-  toast("No se encontró tubo, gas ni artículo con ese código", true);
+  toast("No hay un código exacto. F4 abre el buscador.", true);
+}
+
+function abrirBuscadorArticulosFacturar() {
+  let modo = "codigo";
+  let lista = [];
+  const titulos = { codigo: "Código", nombre: "Nombre", tubo: "Tubo" };
+  const pintar = () => {
+    const box = $("#art-pop-res");
+    if (!box) return;
+    box.innerHTML = lista.map((h, i) => `
+      <button type="button" class="btn big-soft cli-pick" data-pick="${i}">
+        <strong>${esc(h.badge)} · ${esc(h.label)}</strong>
+        <small>${esc(h.sub || "")}</small>
+      </button>`).join("") || `<p class="empty">Sin coincidencias en ${esc(titulos[modo] || modo).toLowerCase()}.</p>`;
+    box.querySelectorAll("[data-pick]").forEach((b) => {
+      b.onclick = () => {
+        const h = lista[Number(b.dataset.pick)];
+        if (!h) return;
+        cerrarModal();
+        aplicarHitFacturar(h.hit, h.rol || "lleno").catch((e) => toast(e.message, true));
+      };
+    });
+  };
+  const buscar = async () => {
+    const q = ($("#art-pop-q")?.value || "").trim();
+    lista = [];
+    if (q.length < 1) { pintar(); return; }
+    try {
+      const f = state.facturar;
+      if (modo === "tubo") {
+        const data = await api("/api/tubos?solo=numero&q=" + encodeURIComponent(q));
+        lista = (data.tubos || []).slice(0, 20).map((t) => ({
+          badge: "Tubo",
+          label: String(t.numero || ""),
+          sub: `${t.articulo_descripcion || t.grupo || ""} · ${t.estado || ""}`,
+          rol: "lleno",
+          hit: { kind: "tubo", raw: t, id: t.id, numero: t.numero },
+        }));
+      } else if (modo === "nombre") {
+        const gases = (f.precios || []).filter((p) => p.tipo === "gas" && String(p.nombre || "").toLowerCase().includes(q.toLowerCase()));
+        const arts = await api("/api/articulos?modo=nombre&tipo=generico&q=" + encodeURIComponent(q));
+        lista = [
+          ...gases.slice(0, 8).map((g) => ({
+            badge: "Gas",
+            label: g.nombre || g.gas,
+            sub: g.codigo ? `Código ${g.codigo}` : "Precio de caja",
+            rol: "lleno",
+            hit: { kind: "gas", raw: g, id: g.clave },
+          })),
+          ...(arts.articulos || []).slice(0, 16).map((a) => ({
+            badge: "Artículo",
+            label: a.descripcion || "",
+            sub: a.codigo ? `Código ${a.codigo}` : "",
+            rol: "lleno",
+            hit: { kind: "articulo", raw: a, id: a.id },
+          })),
+        ];
+      } else {
+        const gases = (f.precios || []).filter((p) => p.tipo === "gas" && (
+          String(p.codigo || "").toLowerCase().startsWith(q.toLowerCase())
+          || String(p.gas || "").toLowerCase().startsWith(q.toLowerCase())
+        ));
+        const arts = await api("/api/articulos?modo=codigo&tipo=generico&q=" + encodeURIComponent(q));
+        lista = [
+          ...gases.slice(0, 8).map((g) => ({
+            badge: "Gas",
+            label: g.codigo || g.gas,
+            sub: g.nombre || "",
+            rol: "lleno",
+            hit: { kind: "gas", raw: g, id: g.clave },
+          })),
+          ...(arts.articulos || []).slice(0, 16).map((a) => ({
+            badge: "Artículo",
+            label: a.codigo || "",
+            sub: a.descripcion || "",
+            rol: "lleno",
+            hit: { kind: "articulo", raw: a, id: a.id },
+          })),
+        ];
+      }
+      pintar();
+    } catch (e) { toast(e.message, true); }
+  };
+  abrirModal(`
+    <h2>Buscar para la factura</h2>
+    <p class="lead">Código, nombre y tubo van separados. Enter elige el primero.</p>
+    <div class="fiscal-switch" id="art-pop-modos">
+      <button type="button" class="btn big-soft on" data-art-modo="codigo">Por código</button>
+      <button type="button" class="btn big-soft" data-art-modo="nombre">Por nombre</button>
+      <button type="button" class="btn big-soft" data-art-modo="tubo">Por tubo</button>
+    </div>
+    <div class="field"><label id="art-pop-label">Código</label>
+      <input id="art-pop-q" autocomplete="off" placeholder="Código de artículo…" autofocus>
+    </div>
+    <div id="art-pop-res" class="cli-popup-lista"></div>`);
+  let timer;
+  const q = $("#art-pop-q");
+  q.oninput = () => { clearTimeout(timer); timer = setTimeout(buscar, 160); };
+  q.onkeydown = (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      const first = document.querySelector("#art-pop-res [data-pick]");
+      if (first) first.click();
+    }
+  };
+  document.querySelectorAll("[data-art-modo]").forEach((b) => {
+    b.onclick = () => {
+      modo = b.dataset.artModo || "codigo";
+      document.querySelectorAll("[data-art-modo]").forEach((x) => x.classList.toggle("on", x.dataset.artModo === modo));
+      const lab = $("#art-pop-label");
+      if (lab) lab.textContent = titulos[modo] || "Código";
+      if (q) {
+        q.placeholder = modo === "nombre" ? "Nombre del artículo…" : (modo === "tubo" ? "Número de tubo…" : "Código de artículo…");
+        q.focus();
+      }
+      buscar();
+    };
+  });
+  q.focus();
 }
 
 async function aplicarHitFacturar(hit, rol) {
@@ -8307,7 +8454,7 @@ function agregarNumeroManualFacturar(rol) {
   if (!num) { toast("Escribí el número", true); return; }
   (async () => {
     try {
-      const data = await api("/api/caja/buscar-tubo?q=" + encodeURIComponent(num));
+      const data = await api("/api/tubos?solo=numero&q=" + encodeURIComponent(num));
       const exact = (data.tubos || []).find((t) => String(t.numero).toLowerCase() === num.toLowerCase());
       if (exact) {
         pushTuboFacturar(exact, rol);
@@ -8414,6 +8561,7 @@ function onFacturarKeyGlobal(ev) {
   if (ev.key === "F4") {
     ev.preventDefault();
     if (f.paso === 1 && !f4Abierto) abrirF4ClienteFacturar();
+    else if (f.paso === 3 && !document.querySelector(".modal-back")) abrirBuscadorArticulosFacturar();
     return;
   }
   if (f4Abierto) {
@@ -8441,6 +8589,11 @@ function onFacturarKeyGlobal(ev) {
     return;
   }
   if (ev.key === "Escape") {
+    if (document.querySelector(".modal-back")) {
+      ev.preventDefault();
+      cerrarModal();
+      return;
+    }
     if (f.paso > 1) {
       ev.preventDefault();
       facAtras();
