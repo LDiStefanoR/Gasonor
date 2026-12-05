@@ -1451,6 +1451,26 @@ body.es-celular .sidebar nav a[data-solo-pc="1"] { display: none !important; }
 .fac-hits li:last-child { border-bottom: 0; }
 .fac-hits li.on, .fac-hits li:hover { background: #fff3e8; }
 .fac-hits li small { color: var(--muted); font-weight: 600; }
+.fac-linea-pendiente {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: .75rem;
+  align-items: center;
+  margin: .7rem 0 1rem;
+  padding: .75rem .9rem;
+  background: #fff7ef;
+  border: 1px solid #e7c7a4;
+  border-radius: 10px;
+}
+.fac-linea-pendiente input {
+  font-size: 1.35rem;
+  width: 7.5rem;
+  font-weight: 700;
+}
+.fac-linea-pendiente .fac-sub-live { font-size: 1.05rem; white-space: nowrap; }
+@media (max-width: 720px) {
+  .fac-linea-pendiente { grid-template-columns: 1fr; }
+}
 .fac-cli-card {
   margin-top: 14px; padding: 12px 14px; border-radius: 12px;
   background: #f4f7f2; border: 1px solid var(--line);

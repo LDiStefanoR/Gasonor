@@ -334,18 +334,27 @@ function conLabel(row: Record<string, unknown> | null) {
   return { ...row, tipo_label: LABELS_CBTE[String(row.tipo || "")] || String(row.tipo || "") };
 }
 
+function claveFacturaTipo(facturaTipo: string) {
+  const t = String(facturaTipo || "").trim().toLowerCase();
+  if (t === "ri" || t === "a" || t === "responsable_inscripto" || t === "responsable inscripto") return "ri";
+  if (t === "exento") return "exento";
+  if (t === "c" || t === "monotributo") return "c";
+  if (t === "b") return "b";
+  if (t === "x") return "x";
+  return t;
+}
+
 function tipoCbteDeFicha(facturaTipo: string, fiscalBlanco: boolean, doc: string) {
   const d = String(doc || "").trim().toLowerCase();
   if (fiscalBlanco || d === "factura" || d === "fc" || d === "fc_cae") {
     const m: Record<string, string> = {
       ri: "factura_a",
-      a: "factura_a",
       exento: "factura_b",
       b: "factura_b",
       c: "factura_b",
       x: "factura_x",
     };
-    return m[String(facturaTipo || "").trim().toLowerCase()] || "factura_b";
+    return m[claveFacturaTipo(facturaTipo)] || "factura_b";
   }
   if (d === "factura_x" || d === "x") return "factura_x";
   return "remito_interno";
@@ -1612,8 +1621,17 @@ export async function handleCaja(
     }
 
     const fiscal = String(data.fiscal || "").trim().toLowerCase();
-    const docPedido = String(data.doc || data.cbte || "remito_interno").trim().toLowerCase();
-    const fiscalBlanco = facturar && ["afip", "blanco", "blanca"].includes(fiscal);
+    let docPedido = String(data.doc || data.cbte || "").trim().toLowerCase();
+    const marcaFiscal = ["afip", "blanco", "blanca"].includes(fiscal);
+    const esX = docPedido === "factura_x" || docPedido === "x";
+    const pideFactura = !esX && (
+      ["factura", "fc", "fc_cae"].includes(docPedido) || docPedido.startsWith("factura_")
+    );
+    if ((marcaFiscal || pideFactura) && tipo !== "salida" && !esX) {
+      facturar = true;
+      if (!pideFactura) docPedido = "factura";
+    }
+    const fiscalBlanco = facturar && tipo !== "salida" && !esX && (marcaFiscal || pideFactura);
     if (fiscalBlanco && !cliente_id) {
       const cf = await clienteConsumidorFinal();
       if (cf) {
@@ -1651,11 +1669,6 @@ export async function handleCaja(
           total,
         });
         estado = "facturado";
-        if (afipComp?.factura_tipo && cliente_id) {
-          try {
-            await run("UPDATE clientes SET factura_tipo=? WHERE id=?", [afipComp.factura_tipo, cliente_id]);
-          } catch { /* ok */ }
-        }
       } catch (e) {
         return err(e instanceof Error ? e.message : "Error AFIP");
       }
@@ -2204,11 +2217,6 @@ export async function handleCaja(
         puntoVentaAfip = af.punto_venta;
         tipoAfip = af.tipo_afip;
         if (af.tipo) tipo = af.tipo;
-        if (af.factura_tipo) {
-          try {
-            await run("UPDATE clientes SET factura_tipo=? WHERE id=?", [af.factura_tipo, clienteId]);
-          } catch { /* ok */ }
-        }
         if (af.neto != null) neto = af.neto;
         if (af.iva != null) iva = af.iva;
         if (af.alicuota != null) ivaUsed = af.alicuota;

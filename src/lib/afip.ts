@@ -512,17 +512,27 @@ async function resolverPtoVta(cfg: AfipCfg) {
   return elegido;
 }
 
+function claveFacturaTipo(facturaTipo: string) {
+  const t = String(facturaTipo || "").trim().toLowerCase();
+  if (t === "ri" || t === "a" || t === "responsable_inscripto" || t === "responsable inscripto") return "ri";
+  if (t === "exento") return "exento";
+  if (t === "c" || t === "monotributo") return "c";
+  if (t === "b") return "b";
+  if (t === "x") return "x";
+  return t;
+}
+
 /** IVA del receptor: RI → A; mono / exento / CF → B. Nunca C si el emisor es RI. */
 function mapIvaACbte(facturaTipo: string, emisorMono: boolean) {
-  const t = String(facturaTipo || "").toLowerCase();
+  const t = claveFacturaTipo(facturaTipo);
   let ficha = "b";
   let cond = 5;
   let tipo = "factura_b";
-  if (t === "ri" || t === "a") {
+  if (t === "ri") {
     ficha = "ri";
     cond = 1;
     tipo = "factura_a";
-  } else if (t === "c" || t.includes("mono")) {
+  } else if (t === "c") {
     ficha = "c";
     cond = 6;
     tipo = "factura_b";
@@ -536,7 +546,11 @@ function mapIvaACbte(facturaTipo: string, emisorMono: boolean) {
 }
 
 async function resolverIvaReceptor(cfg: AfipCfg, cuit: string, ficha: string) {
-  let facturaTipo = String(ficha || "").toLowerCase();
+  const explicita = claveFacturaTipo(ficha);
+  if (["ri", "b", "c", "exento"].includes(explicita)) {
+    return mapIvaACbte(explicita, emisorEsMonotributo(cfg));
+  }
+  let facturaTipo = explicita;
   if (cuit.length === 11) {
     const partes = await Promise.all([
       consultarPadronArca(cuit).catch(() => null),
@@ -755,11 +769,11 @@ function facturaDesdeIvaPublico(iva: string, mono: string) {
   const i = String(iva || "").toUpperCase();
   const m = String(mono || "").trim().toUpperCase();
   const hayMono = Boolean(m && m !== "NI" && m !== "N" && m !== "0" && m !== "--");
-  if (hayMono) {
-    return { factura_tipo: "c", condicion_iva: m.length === 1 ? `Monotributo categoría ${m}` : "Monotributo" };
-  }
   if (i === "AC" || i === "S" || i === "ACTIVO") {
     return { factura_tipo: "ri", condicion_iva: "IVA Responsable Inscripto" };
+  }
+  if (hayMono) {
+    return { factura_tipo: "c", condicion_iva: m.length === 1 ? `Monotributo categoría ${m}` : "Monotributo" };
   }
   if (i === "EX" || i === "XN" || i.includes("EXENT")) {
     return { factura_tipo: "exento", condicion_iva: "IVA Exento" };
@@ -1113,7 +1127,12 @@ function mezclarPadron(
     if (!p) continue;
     for (const k of Object.keys(out) as (keyof typeof out)[]) {
       const v = String(p[k] || "").trim();
-      if (v) out[k] = v;
+      if (!v) continue;
+      if (k === "factura_tipo" && out.factura_tipo) {
+        const rank = (x: string) => ({ ri: 4, a: 4, exento: 3, c: 2, b: 1 }[x.toLowerCase()] || 0);
+        if (rank(v) < rank(out.factura_tipo)) continue;
+      }
+      out[k] = v;
     }
   }
   return out;

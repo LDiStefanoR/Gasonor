@@ -5766,6 +5766,12 @@ function leerCajaDom() {
   if (pu && (c.modo === "gas" || c.modo === "regulador")) {
     c.precioOverride = String(pu.value || "").trim() || null;
   }
+  const cae = $("#caja-cae");
+  if (cae && c.modo !== "salida") {
+    c.fiscal = cae.checked ? "blanco" : "negro";
+    c.facturar = cae.checked;
+    c.doc = cae.checked ? "factura" : "remito_interno";
+  }
 }
 
 function htmlGases(tipo) {
@@ -5830,8 +5836,10 @@ function etiquetaFacturaTipo(v) {
 }
 
 function cbteDesdeFacturaTipo(t) {
-  const m = { ri: "factura_a", exento: "factura_b", a: "factura_a", b: "factura_b", c: "factura_b", x: "factura_x" };
-  return m[String(t || "").toLowerCase()] || "factura_b";
+  const k = String(t || "").trim().toLowerCase();
+  if (k === "ri" || k === "a" || k === "responsable_inscripto" || k === "responsable inscripto") return "factura_a";
+  if (k === "x") return "factura_x";
+  return "factura_b";
 }
 
 function htmlSelectCondicionPago(conds, valor, name = "condicion_pago_id") {
@@ -6993,8 +7001,9 @@ function etiquetaMov(v) {
   if (esNcFila(v)) return `<span class="badge badge-fact">Nota de crédito</span>`;
   const cae = v.comprobante_cae || v.afip_cae || v.cae;
   const nro = v.comprobante_numero || v.afip_numero || v.numero_txt || "";
-  if (cae) return `<span class="badge badge-okfact">Facturado ${esc(nro)}</span>`;
-  const ct = String(v.comprobante_tipo || v.tipo || "");
+  const ct = String(v.comprobante_tipo || "");
+  const letra = { factura_a: "A", factura_b: "B", factura_c: "C" }[ct];
+  if (cae || letra) return `<span class="badge badge-okfact">Factura ${letra || ""}${nro ? " " + esc(nro) : ""}</span>`;
   if (ct === "factura_x" || ct === "remito_interno") return `<span class="badge">Remito X</span>`;
   if (v.estado_factura === "facturado" && !cae) return `<span class="badge">Remito X</span>`;
   return `<span class="badge">Contado</span>`;
@@ -7397,9 +7406,13 @@ async function grabarCaja() {
     const r = await api("/api/caja/ventas", { method: "POST", body, label: "Guardando en caja…" });
     if (navigator.vibrate) navigator.vibrate([30, 40, 30]);
     const nro = r.comprobante?.numero_txt || "";
+    const docNom = ({
+      factura_a: "Factura A", factura_b: "Factura B", factura_c: "Factura C",
+      factura_x: "Factura X", remito_interno: "Remito X",
+    })[r.comprobante?.tipo] || "Comprobante";
     if (r.afip_error) toast("Cobro grabado. AFIP no emitió: " + r.afip_error, true);
-    else if (r.comprobante && r.comprobante.cae) toast("Factura " + nro + " · CAE " + r.comprobante.cae);
-    else if (r.comprobante) toast((r.comprobante.tipo === "remito_interno" ? "Remito X " : "Comprobante ") + nro);
+    else if (r.comprobante && r.comprobante.cae) toast(docNom + " " + nro + " · CAE " + r.comprobante.cae);
+    else if (r.comprobante) toast(docNom + " " + nro);
     else toast(c.modo === "salida" ? "Salida grabada" : "Venta grabada");
     const modo = c.modo;
     const medio = c.medioPago;
@@ -7482,6 +7495,7 @@ function facturarInicial() {
     doc: "fc",
     hits: [],
     hitIdx: 0,
+    pendiente: null,
     fiscal: "blanco",
     precios: [],
     condiciones: [],
@@ -7796,6 +7810,8 @@ function facSiguiente() {
     f.hitIdx = 0;
     f.paso = 3;
   } else if (f.paso === 3) {
+    if (f.pendiente) confirmarCantidadFacturar();
+    if (f.pendiente) return;
     if (!f.items.length && !f.vacios.length && !f.llenos.length) {
       toast("Cargá al menos un ítem o un tubo", true);
       return;
@@ -8042,9 +8058,27 @@ function htmlItemsFacturar(f) {
     </div>`;
 }
 
+function htmlPendienteFacturar(f) {
+  const p = f.pendiente;
+  if (!p) return "";
+  const cant = Number(p.cantidad) || 0;
+  const sub = cant * Number(p.precio_unitario || 0);
+  return `
+    <div class="fac-linea-pendiente">
+      <div>
+        <strong>${esc(p.descripcion)}</strong>
+        <br><small class="lead">Cantidad y Enter. Esc cancela.</small>
+      </div>
+      <label>Cantidad
+        <input id="fac-cant-linea" inputmode="decimal" autocomplete="off" value="${esc(fmtCantCaja(p.cantidad || 1))}">
+      </label>
+      <span class="fac-sub-live">Subtotal <b id="fac-sub-linea">${money(sub)}</b></span>
+    </div>`;
+}
+
 function pintarFacturarPasoItems() {
   const f = state.facturar;
-  const hits = f.hits || [];
+  f.hits = [];
   const tot = totalesFacturar(f);
   app().innerHTML = `
     <div class="fac-solo fac-solo-items">
@@ -8054,24 +8088,18 @@ function pintarFacturarPasoItems() {
         <button type="button" class="btn copper" data-fac="next">Siguiente · resumen (F2)</button>
       </div>
       <h1>Ítems de la factura</h1>
-      <p class="lead"><b>Código</b> + Enter · <b>Shift+Enter</b> tubo vacío · <b>F4</b> busca por código, nombre o tubo · <b>F2</b> resumen${(() => {
+      <p class="lead"><b>Código</b> + Enter, después la <b>cantidad</b> + Enter · <b>Shift+Enter</b> tubo vacío · <b>F4</b> buscador · <b>F2</b> resumen${(() => {
         const { rec, des, cond } = factorCondicionFacturar(f);
         if (rec > 0) return ` · precios con <b>+${String(rec).replace(".", ",")}%</b>${cond ? " (" + esc(cond.nombre) + ")" : ""}`;
         if (des > 0) return ` · precios con <b>−${String(des).replace(".", ",")}%</b>`;
         return "";
       })()}</p>
       <input id="fac-scan" class="fac-focus fac-big-input" autocomplete="off" placeholder="Código de artículo…" value="${esc(f.artQ || "")}">
+      ${htmlPendienteFacturar(f)}
       <div class="fac-mano-row">
         <input id="fac-vacio-m" placeholder="Vacío a mano + Enter">
         <input id="fac-lleno-m" placeholder="Lleno a mano + Enter">
       </div>
-      <ul id="fac-hits" class="fac-hits" ${hits.length ? "" : "hidden"}>
-        ${hits.map((h, i) => `
-          <li class="${i === f.hitIdx ? "on" : ""}" data-fac="pick-hit" data-i="${i}">
-            <strong>${esc(h.label)}</strong>
-            <small>${esc(h.sub || "")}</small>
-          </li>`).join("")}
-      </ul>
       ${htmlItemsFacturar(f)}
       <p class="fac-total-line">Total parcial <strong>${money(tot.total)}</strong> · F2 resumen</p>
     </div>`;
@@ -8098,7 +8126,25 @@ function pintarFacturarPasoItems() {
   $("#fac-lleno-m")?.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter") { ev.preventDefault(); agregarNumeroManualFacturar("lleno"); }
   });
-  scan.focus();
+  const cant = $("#fac-cant-linea");
+  if (cant && f.pendiente) {
+    cant.oninput = () => {
+      const n = parseMonto(cant.value);
+      const pu = Number(state.facturar.pendiente?.precio_unitario || 0);
+      const el = $("#fac-sub-linea");
+      if (el) el.textContent = money((Number.isFinite(n) && n > 0 ? n : 0) * pu);
+    };
+    cant.onkeydown = (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        confirmarCantidadFacturar();
+      }
+    };
+    cant.focus();
+    cant.select();
+  } else {
+    scan.focus();
+  }
 }
 
 function onFacturarEdit(ev) {
@@ -8346,17 +8392,66 @@ function abrirBuscadorArticulosFacturar() {
   q.focus();
 }
 
+function prepararLineaFacturar(item) {
+  const f = state.facturar;
+  if (!item) return;
+  f.pendiente = item;
+  f.artQ = "";
+  f.hits = [];
+  f.hitIdx = 0;
+  pintarFacturar();
+}
+
+function confirmarCantidadFacturar() {
+  const f = state.facturar;
+  const p = f.pendiente;
+  if (!p) return false;
+  const raw = $("#fac-cant-linea")?.value ?? p.cantidad;
+  const n = parseMonto(raw);
+  if (!Number.isFinite(n) || !(n > 0)) {
+    toast("Indicá la cantidad que se lleva", true);
+    $("#fac-cant-linea")?.focus();
+    return false;
+  }
+  const item = { ...p, cantidad: n };
+  if (item.es_tubo && item.rol !== "vacio" && item.gas_nombre) {
+    item.descripcion = `${item.gas_nombre} ${fmtCantCaja(n)} m³ · tubo ${item.tubo_numero}`;
+  }
+  if (item.es_tubo) anotarTuboFacturar(item);
+  f.items.push(item);
+  f.pendiente = null;
+  const sub = Math.round(n * Number(item.precio_unitario || 0) * 100) / 100;
+  toast(`${item.descripcion} · subtotal ${money(sub)}`);
+  pintarFacturar();
+  return true;
+}
+
+function anotarTuboFacturar(item) {
+  const f = state.facturar;
+  const num = String(item.tubo_numero || "").trim();
+  if (!num) return;
+  if (item.rol === "vacio") {
+    if (!(f.vacios || []).includes(num)) f.vacios = [...(f.vacios || []), num];
+  } else if (!(f.llenos || []).includes(num)) {
+    f.llenos = [...(f.llenos || []), num];
+  }
+}
+
 async function aplicarHitFacturar(hit, rol) {
   const f = state.facturar;
   if (!hit) return;
   if (hit.kind === "tubo") {
-    pushTuboFacturar(hit.raw, rol || "lleno");
-  } else if (hit.kind === "gas") {
+    const item = armarTuboFacturar(hit.raw, rol || "lleno");
+    if (!item) return;
+    prepararLineaFacturar(item);
+    return;
+  }
+  if (hit.kind === "gas") {
     const g = hit.raw;
     const u = String(g.unidad || "m3").toLowerCase() === "kg" ? "kg" : "m³";
     const lista = Number(g.precio) || 0;
     const { rec } = factorCondicionFacturar(f);
-    f.items.push({
+    prepararLineaFacturar({
       descripcion: `${g.codigo ? g.codigo + " · " : ""}${g.nombre || g.gas}`.trim(),
       cantidad: 1,
       precio_lista: lista,
@@ -8366,39 +8461,34 @@ async function aplicarHitFacturar(hit, rol) {
       es_tubo: false,
       nota_precio: rec
         ? `Lista ${money(lista)} / ${u} · recargo +${String(rec).replace(".", ",")}% incluido (editable)`
-        : `Precio de caja · editá cantidad (${u})`,
+        : `Precio de caja por ${u}`,
     });
-    toast(`Gas ${g.nombre} sumado — ajustá m³/kg si hace falta`);
-  } else if (hit.kind === "articulo") {
+    return;
+  }
+  if (hit.kind === "articulo") {
     const a = hit.raw;
-    f.items.push({
+    prepararLineaFacturar({
       descripcion: `${a.codigo ? a.codigo + " · " : ""}${a.descripcion || ""}`.trim(),
       cantidad: 1,
-      precio_unitario: 0,
+      precio_unitario: Number(a.precio) || 0,
       articulo_id: a.id,
       es_tubo: false,
     });
-    toast("Artículo sumado — completá el precio en la línea");
   }
-  f.artQ = "";
-  f.hits = [];
-  f.hitIdx = 0;
-  pintarFacturar();
-  $("#fac-scan")?.focus();
 }
 
-function pushTuboFacturar(t, rol) {
+function armarTuboFacturar(t, rol) {
   const f = state.facturar;
   rol = rol === "vacio" ? "vacio" : "lleno";
   const num = String(t.numero || "").trim();
-  if (!num) return;
+  if (!num) return null;
+  const ya = (it) => (t.id && Number(it.tubo_id) === Number(t.id)) || String(it.tubo_numero || "") === num;
   if (rol === "vacio") {
-    if (!(f.vacios || []).includes(num)) f.vacios = [...(f.vacios || []), num];
-    if (t.id && f.items.some((it) => Number(it.tubo_id) === Number(t.id) && it.rol === "vacio")) {
+    if ((f.items || []).some((it) => ya(it) && it.rol === "vacio") || (f.pendiente && ya(f.pendiente) && f.pendiente.rol === "vacio")) {
       toast("Ese vacío ya está", true);
-      return;
+      return null;
     }
-    f.items.push({
+    return {
       descripcion: `Tubo vacío ${num} · ${t.articulo_descripcion || t.grupo || ""}`.trim(),
       cantidad: 1,
       precio_unitario: 0,
@@ -8410,14 +8500,11 @@ function pushTuboFacturar(t, rol) {
       capacidad: t.capacidad || "",
       articulo_id: t.articulo_id || null,
       nota_precio: "Trazabilidad · sin cargo de gas",
-    });
-    toast("Vacío registrado");
-    return;
+    };
   }
-  if (!(f.llenos || []).includes(num)) f.llenos = [...(f.llenos || []), num];
-  if (t.id && f.items.some((it) => Number(it.tubo_id) === Number(t.id) && it.rol !== "vacio")) {
+  if ((f.items || []).some((it) => ya(it) && it.rol !== "vacio") || (f.pendiente && ya(f.pendiente) && f.pendiente.rol !== "vacio")) {
     toast("Ese lleno ya está en la factura", true);
-    return;
+    return null;
   }
   const prec = precioLineaDesdeTubo(t, f.precios);
   const nomGas = prec.gas_slug
@@ -8425,9 +8512,9 @@ function pushTuboFacturar(t, rol) {
     : (t.articulo_descripcion || t.grupo || "Gas");
   const lista = Number(prec.precio_unitario) || 0;
   const { rec } = factorCondicionFacturar(f);
-  f.items.push({
+  return {
     descripcion: prec.auto
-      ? `${nomGas} ${fmtCantCaja(prec.cantidad)} m³ · tubo ${num}`
+      ? `${nomGas} · tubo ${num}`
       : `Tubo ${num} · ${t.articulo_descripcion || t.grupo || ""}`.trim(),
     cantidad: prec.cantidad || 1,
     precio_lista: lista,
@@ -8439,12 +8526,20 @@ function pushTuboFacturar(t, rol) {
     grupo: t.grupo || "",
     capacidad: t.capacidad || "",
     articulo_id: t.articulo_id || null,
+    gas_nombre: prec.auto ? nomGas : "",
     precio_caja_clave: prec.precio_caja_clave || "",
     nota_precio: prec.auto
       ? (rec ? `${prec.nota} · lista ${money(lista)} · +${String(rec).replace(".", ",")}% incluido` : prec.nota)
       : "Sin precio automático — completá cant. y P.U. (gas × m³)",
-  });
-  toast(prec.auto ? `Lleno · ${prec.nota}` : "Lleno sumado — revisá el importe");
+  };
+}
+
+function pushTuboFacturar(t, rol) {
+  const item = armarTuboFacturar(t, rol);
+  if (!item) return;
+  anotarTuboFacturar(item);
+  state.facturar.items.push(item);
+  toast(item.rol === "vacio" ? "Vacío registrado" : (item.gas_nombre ? `Lleno · ${item.nota_precio}` : "Lleno sumado — revisá el importe"));
 }
 
 function agregarNumeroManualFacturar(rol) {
@@ -8592,6 +8687,12 @@ function onFacturarKeyGlobal(ev) {
     if (document.querySelector(".modal-back")) {
       ev.preventDefault();
       cerrarModal();
+      return;
+    }
+    if (f.paso === 3 && f.pendiente) {
+      ev.preventDefault();
+      f.pendiente = null;
+      pintarFacturar();
       return;
     }
     if (f.paso > 1) {
