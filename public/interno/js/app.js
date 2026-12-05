@@ -8088,13 +8088,13 @@ function pintarFacturarPasoItems() {
         <button type="button" class="btn copper" data-fac="next">Siguiente · resumen (F2)</button>
       </div>
       <h1>Ítems de la factura</h1>
-      <p class="lead"><b>Código</b> + Enter, después la <b>cantidad</b> + Enter · <b>Shift+Enter</b> tubo vacío · <b>F4</b> buscador · <b>F2</b> resumen${(() => {
+      <p class="lead"><b>Código</b> + Enter, después la <b>cantidad</b> + Enter · <b>Shift+Enter</b> tubo vacío · <b>F4</b> busca por código, nombre o CUIT · <b>F2</b> resumen${(() => {
         const { rec, des, cond } = factorCondicionFacturar(f);
         if (rec > 0) return ` · precios con <b>+${String(rec).replace(".", ",")}%</b>${cond ? " (" + esc(cond.nombre) + ")" : ""}`;
         if (des > 0) return ` · precios con <b>−${String(des).replace(".", ",")}%</b>`;
         return "";
       })()}</p>
-      <input id="fac-scan" class="fac-focus fac-big-input" autocomplete="off" placeholder="Código de artículo…" value="${esc(f.artQ || "")}">
+      <input id="fac-scan" class="fac-focus fac-big-input" name="codigo-item-factura" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-autocomplete="none" placeholder="Código de artículo…" value="${esc(f.artQ || "")}">
       ${htmlPendienteFacturar(f)}
       <div class="fac-mano-row">
         <input id="fac-vacio-m" placeholder="Vacío a mano + Enter">
@@ -8183,67 +8183,11 @@ function gasesFacturarMatch(term, precios) {
     .slice(0, 6);
 }
 
-async function buscarHitsFacturar(term) {
-  const q = String(term || "").trim();
+function buscarHitsFacturar() {
   const f = state.facturar;
-  if (q.length < 1) {
-    f.hits = [];
-    f.hitIdx = 0;
-    const box = $("#fac-hits");
-    if (box) { box.hidden = true; box.innerHTML = ""; }
-    return;
-  }
-  const [tub, arts] = await Promise.all([
-    api("/api/tubos?solo=numero&q=" + encodeURIComponent(q)).catch(() => ({ tubos: [] })),
-    api("/api/articulos?q=" + encodeURIComponent(q)).catch(() => ({ articulos: [] })),
-  ]);
-  const hits = [];
-  for (const g of gasesFacturarMatch(q, f.precios)) {
-    const u = String(g.unidad || "m3").toLowerCase() === "kg" ? "kg" : "m³";
-    hits.push({
-      kind: "gas",
-      id: g.clave,
-      label: `${g.codigo || g.gas} · ${g.nombre}`,
-      sub: `Gas de caja · ${money(precioConCondicion(g.precio, f))} / ${u}${factorCondicionFacturar(f).rec ? " · +" + String(factorCondicionFacturar(f).rec).replace(".", ",") + "%" : ""} · podés cambiar cant. en la línea`,
-      raw: g,
-    });
-  }
-  for (const t of (tub.tubos || []).slice(0, 8)) {
-    const prec = precioLineaDesdeTubo(t, f.precios);
-    const cap = capacidadEfectivaTubo(t);
-    hits.push({
-      kind: "tubo",
-      id: t.id,
-      numero: t.numero,
-      label: `Tubo ${t.numero}`,
-      sub: `${t.articulo_descripcion || t.grupo || ""} · ${cap != null ? cap + " m³" : (t.capacidad || "?")} · ${t.estado || ""}${prec.auto ? " · " + money(prec.cantidad * precioConCondicion(prec.precio_unitario, f)) : ""}`,
-      raw: t,
-    });
-  }
-  for (const a of (arts.articulos || []).slice(0, 8)) {
-    if (Number(a.es_tubo)) continue;
-    hits.push({
-      kind: "articulo",
-      id: a.id,
-      label: `${a.codigo || ""} · ${a.descripcion || ""}`,
-      sub: "Artículo (no tubo)",
-      raw: a,
-    });
-  }
-  f.hits = hits;
+  if (!f) return;
+  f.hits = [];
   f.hitIdx = 0;
-  const box = $("#fac-hits");
-  if (!box) return;
-  if (!hits.length) {
-    box.innerHTML = `<li class="empty-li">Sin coincidencias — Enter prueba alta directa</li>`;
-    box.hidden = false;
-    return;
-  }
-  box.innerHTML = hits.map((h, i) => `
-    <li class="${i === f.hitIdx ? "on" : ""}" data-fac="pick-hit" data-i="${i}">
-      <strong>${esc(h.label)}</strong><small>${esc(h.sub || "")}</small>
-    </li>`).join("");
-  box.hidden = false;
 }
 
 async function confirmarHitOScanFacturar(rol) {
@@ -8276,7 +8220,7 @@ async function confirmarHitOScanFacturar(rol) {
 function abrirBuscadorArticulosFacturar() {
   let modo = "codigo";
   let lista = [];
-  const titulos = { codigo: "Código", nombre: "Nombre", tubo: "Tubo" };
+  const titulos = { codigo: "Código", nombre: "Nombre", cuit: "CUIT" };
   const pintar = () => {
     const box = $("#art-pop-res");
     if (!box) return;
@@ -8300,12 +8244,12 @@ function abrirBuscadorArticulosFacturar() {
     if (q.length < 1) { pintar(); return; }
     try {
       const f = state.facturar;
-      if (modo === "tubo") {
-        const data = await api("/api/tubos?solo=numero&q=" + encodeURIComponent(q));
+      if (modo === "cuit") {
+        const data = await api("/api/tubos?cuit=" + encodeURIComponent(q));
         lista = (data.tubos || []).slice(0, 20).map((t) => ({
-          badge: "Tubo",
+          badge: "CUIT",
           label: String(t.numero || ""),
-          sub: `${t.articulo_descripcion || t.grupo || ""} · ${t.estado || ""}`,
+          sub: `${t.cliente_nombre || "Sin cliente"} · ${t.cliente_cuit || ""} · ${t.articulo_descripcion || t.grupo || ""}`,
           rol: "lleno",
           hit: { kind: "tubo", raw: t, id: t.id, numero: t.numero },
         }));
@@ -8356,11 +8300,11 @@ function abrirBuscadorArticulosFacturar() {
   };
   abrirModal(`
     <h2>Buscar para la factura</h2>
-    <p class="lead">Código, nombre y tubo van separados. Enter elige el primero.</p>
+    <p class="lead">Solo por código, nombre o CUIT. Enter elige el primero.</p>
     <div class="fiscal-switch" id="art-pop-modos">
       <button type="button" class="btn big-soft on" data-art-modo="codigo">Por código</button>
       <button type="button" class="btn big-soft" data-art-modo="nombre">Por nombre</button>
-      <button type="button" class="btn big-soft" data-art-modo="tubo">Por tubo</button>
+      <button type="button" class="btn big-soft" data-art-modo="cuit">Por CUIT</button>
     </div>
     <div class="field"><label id="art-pop-label">Código</label>
       <input id="art-pop-q" autocomplete="off" placeholder="Código de artículo…" autofocus>
@@ -8383,7 +8327,7 @@ function abrirBuscadorArticulosFacturar() {
       const lab = $("#art-pop-label");
       if (lab) lab.textContent = titulos[modo] || "Código";
       if (q) {
-        q.placeholder = modo === "nombre" ? "Nombre del artículo…" : (modo === "tubo" ? "Número de tubo…" : "Código de artículo…");
+        q.placeholder = modo === "nombre" ? "Nombre del artículo…" : (modo === "cuit" ? "CUIT del cliente…" : "Código de artículo…");
         q.focus();
       }
       buscar();

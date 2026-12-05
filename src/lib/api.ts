@@ -177,7 +177,7 @@ async function fetchTubos(extra = "", args: (string | number | null)[] = []) {
     `SELECT t.*, a.codigo AS articulo_codigo, a.descripcion AS articulo_descripcion,
             a.es_tubo AS articulo_es_tubo, a.codigo_proveedor AS articulo_codigo_proveedor,
             a.grupo, a.capacidad, IFNULL(a.retener, 0) AS articulo_retener,
-            c.nombre AS cliente_nombre, p.nombre AS proveedor_nombre,
+            c.nombre AS cliente_nombre, c.cuit AS cliente_cuit, p.nombre AS proveedor_nombre,
             COALESCE(NULLIF(TRIM(IFNULL(t.codigo_proveedor,'')), ''), a.codigo_proveedor) AS codigo_proveedor_mostrar,
             (SELECT COALESCE(m.creado_en, m.fecha) FROM movimientos m
              WHERE m.tubo_id=t.id ORDER BY m.id DESC LIMIT 1) AS ultimo_movimiento,
@@ -1209,6 +1209,12 @@ async function handleApiInner(ctx: APIContext) {
     if (prop === "empresa" || prop === "cliente") {
       where.push("t.propiedad=?");
       args.push(prop);
+    }
+    if (q.has("cuit")) {
+      const cuitQ = String(q.get("cuit") || "").replace(/\D/g, "");
+      if (cuitQ.length < 2) return json({ ok: true, tubos: [] });
+      where.push("REPLACE(REPLACE(IFNULL(c.cuit,''),'-',''),' ','') LIKE ?");
+      args.push(`%${cuitQ}%`);
     }
     const qq = (q.get("q") || "").trim();
     if (qq && q.get("solo") === "numero") {
