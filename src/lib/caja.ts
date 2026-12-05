@@ -2357,41 +2357,6 @@ export async function handleCaja(
     });
   }
 
-  const printComp = path.match(/^\/api\/caja\/comprobantes\/(\d+)\/imprimir$/);
-  if (method === "GET" && printComp) {
-    if (!puede(u, "admin", "cobrador")) return err("No tiene permiso para esta acción.", 403);
-    const cid = Number(printComp[1]);
-    const comp = await one("SELECT * FROM comprobantes WHERE id=?", [cid]);
-    if (!comp) return err("Comprobante no encontrado.", 404);
-    const items = await all("SELECT * FROM comprobante_items WHERE comprobante_id=? ORDER BY id", [cid]);
-    const labels: Record<string, string> = {
-      factura_a: "FACTURA A",
-      factura_b: "FACTURA B",
-      factura_c: "FACTURA C",
-      factura_x: "FACTURA X",
-      recibo: "RECIBO",
-      remito_interno: "REMITO",
-    };
-    const cli = comp.cliente_id ? await one("SELECT direccion FROM clientes WHERE id=?", [Number(comp.cliente_id)]) : null;
-    const cond = comp.condicion_pago_id
-      ? await one("SELECT * FROM condiciones_pago WHERE id=?", [Number(comp.condicion_pago_id)])
-      : null;
-    const cfgRows = await all("SELECT clave, valor FROM config");
-    const empresa: Record<string, string> = {};
-    for (const r of cfgRows) empresa[String(r.clave)] = String(r.valor ?? "");
-    return json({
-      ok: true,
-      empresa,
-      comprobante: {
-        ...comp,
-        items,
-        tipo_label: labels[String(comp.tipo)] || String(comp.tipo || ""),
-        cliente_direccion: cli?.direccion || "",
-        condicion: cond,
-      },
-    });
-  }
-
   const compMatch = path.match(/^\/api\/caja\/comprobantes\/(\d+)$/);
   if (method === "GET" && compMatch) {
     if (!puede(u, "admin", "cobrador")) return err("No tiene permiso para esta acción.", 403);
