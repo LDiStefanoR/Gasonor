@@ -2081,6 +2081,7 @@ async function vistaClienteFicha(id, params) {
           ${c.cuit ? " · CUIT " + esc(c.cuit) : ""}
           ${c.telefono ? " · " + esc(c.telefono) : ""}
           ${c.factura_tipo ? " · " + esc(etiquetaFacturaTipo(c.factura_tipo)) : ""}
+          · ${c.rubro === "medicinal" ? "Medicinal" : "Industrial"}
           ${c.activo ? "" : " · <em>Inactivo</em>"}
         </p>
         <p class="cli-alta">${c.creado_en ? "Alta " + esc(fmtFecha(c.creado_en, false)) : "Alta sin fecha"}${c.creado_por_nombre || c.creado_por_usuario ? " · " + esc(c.creado_por_nombre || c.creado_por_usuario) : " · usuario no registrado"}${c.notas ? " · " + esc(c.notas) : ""}</p>
@@ -3048,7 +3049,8 @@ async function vistaConfig() {
       <p class="lead">Precios con IVA incluido. Al emitir se calcula neto + IVA para ARCA. Certificado y clave: AFIP factura electrónica.</p>
       <form id="form-afip" class="grid form">
         <div class="field"><label>CUIT emisor</label><input name="afip_cuit" value="${esc(cfg.afip_cuit || cfg.cuit || "")}" placeholder="30-00000000-0"></div>
-        <div class="field"><label>Punto de venta</label><input name="afip_pto_vta" value="${esc(cfg.afip_pto_vta || "1")}"></div>
+        <div class="field"><label>Punto de venta industrial</label><input name="afip_pto_vta" value="${esc(cfg.afip_pto_vta || "1")}"></div>
+        <div class="field"><label>Punto de venta medicinal</label><input name="afip_pto_vta_medicinal" value="${esc(cfg.afip_pto_vta_medicinal || "")}" placeholder="El número que asigne ARCA"></div>
         <div class="field"><label>Condición</label>
           <select name="afip_condicion">
             <option value="responsable_inscripto" ${String(cfg.afip_condicion || "").includes("mono") ? "" : "selected"}>Responsable inscripto</option>
@@ -5835,6 +5837,16 @@ function etiquetaFacturaTipo(v) {
   return (FACTURA_TIPOS_CLIENTE.find((x) => x[0] === v) || ["", v || "—"])[1] || "—";
 }
 
+function textoPuntoVenta(rubro) {
+  const medicinal = rubro === "medicinal";
+  const nro = medicinal
+    ? String(state.config?.afip_pto_vta_medicinal || "").trim()
+    : String(state.config?.afip_pto_vta || "").trim();
+  const nombre = medicinal ? "Medicinal" : "Industrial";
+  if (!nro) return medicinal ? "Medicinal · falta el punto de venta" : "Industrial";
+  return `${nombre} · PV ${nro}`;
+}
+
 function cbteDesdeFacturaTipo(t) {
   const k = String(t || "").trim().toLowerCase();
   if (k === "ri" || k === "a" || k === "responsable_inscripto" || k === "responsable inscripto") return "factura_a";
@@ -5897,6 +5909,13 @@ function htmlCamposCliente(c = {}, conds = [], opts = {}) {
     <div class="field full"><label>Tipo de factura / IVA</label>
       ${htmlSelectFacturaTipo(c.factura_tipo || "")}
       <small class="lead">RI / Exento / A / B / C / X. Facturar y Cobrar en blanco lo toman solos.</small>
+    </div>
+    <div class="field full"><label>Actividad</label>
+      <select name="rubro">
+        <option value="industrial" ${c.rubro === "medicinal" ? "" : "selected"}>Industrial</option>
+        <option value="medicinal" ${c.rubro === "medicinal" ? "selected" : ""}>Medicinal</option>
+      </select>
+      <small class="lead">Industrial usa el punto de venta actual. Medicinal usa el punto de venta de oxígeno medicinal.</small>
     </div>
     <div class="field full"><label>Condición de pago</label>
       ${htmlSelectCondicionPago(conds, c.condicion_pago_id || "")}
@@ -5996,6 +6015,7 @@ function aplicarClienteCaja(cli) {
     telefono: cli.telefono || "",
     codigo: cli.codigo || "",
     factura_tipo: cli.factura_tipo || "",
+    rubro: cli.rubro === "medicinal" ? "medicinal" : "industrial",
   };
   state.caja.nuevo = false;
   if (cli.factura_tipo) state.caja.cbte = cbteDesdeFacturaTipo(cli.factura_tipo);
@@ -6009,7 +6029,7 @@ function htmlClienteResumen() {
   return `<div class="cliente-elegido">
     <div>
       <strong>${c.codigo ? esc(c.codigo) + " · " : ""}${esc(c.nombre)}</strong>
-      <br><small>${esc(c.cuit || "")}${c.factura_tipo ? " · " + esc(etiquetaFacturaTipo(c.factura_tipo)) : ""}</small>
+      <br><small>${esc(c.cuit || "")}${c.factura_tipo ? " · " + esc(etiquetaFacturaTipo(c.factura_tipo)) : ""} · ${textoPuntoVenta(c.rubro)}</small>
     </div>
     <button type="button" class="btn ghost" data-act="abrir-cli">Cambiar</button>
   </div>`;
@@ -6031,8 +6051,8 @@ function htmlFacturarCaja() {
       <div class="fiscal-blanco-row">
         ${htmlClienteResumen()}
         <p class="lead cae-aviso" style="margin:0">${cli
-          ? `Se emite <b>${esc(tipoBlanco)}</b> a ${esc(cli.nombre)}.`
-          : `No hay cliente cargado: si continuás se facturará a <b>consumidor final</b>.`}</p>
+          ? `Se emite <b>${esc(tipoBlanco)}</b> a ${esc(cli.nombre)} por <b>${esc(textoPuntoVenta(cli.rubro))}</b>.`
+          : `No hay cliente cargado: si continuás se facturará a <b>consumidor final</b> por el punto de venta industrial.`}</p>
         ${!cli ? `<button type="button" class="btn ghost btn-cli-popup" data-act="abrir-cli">Elegir cliente</button>` : ""}
       </div>
     ` : `<p class="lead" style="margin:0">Sale <b>Remito X</b> (venta en negro).</p>`}
@@ -7847,6 +7867,7 @@ async function elegirClienteFacturar(id) {
     provincia: c.provincia || "",
     condicion_pago_id: c.condicion_pago_id || null,
     factura_tipo: c.factura_tipo || "",
+    rubro: c.rubro === "medicinal" ? "medicinal" : "industrial",
   };
   if (c.condicion_pago_id) {
     f.condicion_pago_id = c.condicion_pago_id;
@@ -8007,7 +8028,8 @@ function pintarFacturarPasoCondicion() {
         <button type="button" class="btn big-soft ${f.doc === "remito" ? "on" : ""}" data-fac="doc" data-d="remito">Remito</button>
       </div>
       <p class="fac-cli-mini">${esc(f.cliente?.codigo ? f.cliente.codigo + " · " : "")}${esc(f.cliente?.nombre || "")}
-        · CUIT ${esc(f.cliente?.cuit || "—")} · ${esc(f.doc === "remito" ? "Remito" : tipoLabel)}</p>
+        · CUIT ${esc(f.cliente?.cuit || "—")} · ${esc(f.doc === "remito" ? "Remito" : tipoLabel)}
+        · ${esc(f.doc === "remito" ? "Sin CAE" : textoPuntoVenta(f.cliente?.rubro))}</p>
       <p class="lead">↑↓ elegí · <b>Enter</b> confirma y sigue</p>
       <ul id="fac-hits" class="fac-hits fac-hits-cond">
         ${conds.map((c, i) => `
@@ -8543,7 +8565,7 @@ function pintarFacturarPasoResumen() {
       </div>
       <h1>Resumen</h1>
       <p class="fac-cli-mini">${esc(f.cliente?.codigo ? f.cliente.codigo + " · " : "")}${esc(f.cliente?.nombre || "")}
-        · CUIT ${esc(f.cliente?.cuit || "—")} · ${esc(tipoNom)}
+        · CUIT ${esc(f.cliente?.cuit || "—")} · ${esc(tipoNom)} · ${esc(f.tipo === "remito_interno" || f.tipo === "factura_x" ? "Sin CAE" : textoPuntoVenta(f.cliente?.rubro))}
         · ${cond ? esc(cond.nombre) : "Sin condición"} · ${f.modoPago === "cuenta" ? "Cta. cte." : "Contado"}</p>
       ${htmlItemsFacturar(f)}
       <div class="fac-iva-box">

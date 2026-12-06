@@ -344,6 +344,25 @@ function claveFacturaTipo(facturaTipo: string) {
   return t;
 }
 
+function rubroCliente(valor: unknown) {
+  return String(valor || "").trim().toLowerCase() === "medicinal" ? "medicinal" : "industrial";
+}
+
+async function puntoVentaDeRubro(rubro: string) {
+  const rows = await all("SELECT clave, valor FROM config");
+  const map: Record<string, string> = {};
+  for (const r of rows) map[String(r.clave)] = String(r.valor ?? "");
+  if (rubro === "medicinal") {
+    const n = parseInt(String(map.afip_pto_vta_medicinal || "").trim(), 10);
+    if (!Number.isFinite(n) || n < 1) {
+      return { error: "Falta el punto de venta medicinal en Datos de la empresa. Se da de alta en ARCA como factura electrónica por web service." };
+    }
+    return { pto: n };
+  }
+  const n = parseInt(String(map.afip_pto_vta || "1").trim(), 10);
+  return { pto: Number.isFinite(n) && n > 0 ? n : 1 };
+}
+
 function tipoCbteDeFicha(facturaTipo: string, fiscalBlanco: boolean, doc: string) {
   const d = String(doc || "").trim().toLowerCase();
   if (fiscalBlanco || d === "factura" || d === "fc" || d === "fc_cae") {
@@ -1597,6 +1616,7 @@ export async function handleCaja(
 
     let estado = "no";
     let clienteFacturaTipo = "";
+    let clienteRubro = "industrial";
     const nuevo = data.cliente_nuevo && typeof data.cliente_nuevo === "object"
       ? (data.cliente_nuevo as Record<string, unknown>)
       : null;
@@ -1608,6 +1628,7 @@ export async function handleCaja(
       cliente_nombre = String(cli!.nombre || "");
       cliente_cuit = String(cli!.cuit || "");
       clienteFacturaTipo = String(cli!.factura_tipo || "");
+      clienteRubro = rubroCliente(cli!.rubro);
     } else if (data.cliente_id) {
       const cid = Number(data.cliente_id);
       if (Number.isFinite(cid)) {
@@ -1617,6 +1638,7 @@ export async function handleCaja(
         cliente_nombre = String(cli.nombre || "");
         cliente_cuit = String(cli.cuit || "");
         clienteFacturaTipo = String(cli.factura_tipo || "");
+        clienteRubro = rubroCliente(cli.rubro);
       }
     }
 
@@ -1661,9 +1683,12 @@ export async function handleCaja(
     } | null = null;
     if (quiereAfip) {
       try {
+        const pv = await puntoVentaDeRubro(clienteRubro);
+        if (pv.error || !pv.pto) return err(pv.error || "Falta el punto de venta.");
         const { emitirAfip } = await import("./afip");
         afipComp = await emitirAfip({
           tipo: cbte,
+          pto: pv.pto,
           cliente: { cuit: cliente_cuit, nombre: cliente_nombre, factura_tipo: clienteFacturaTipo },
           fecha: hoy(),
           total,
@@ -2199,9 +2224,12 @@ export async function handleCaja(
 
     if (quiereAfip && ["factura_a", "factura_b", "factura_c"].includes(tipo)) {
       try {
+        const pv = await puntoVentaDeRubro(rubroCliente(cli.rubro));
+        if (pv.error || !pv.pto) return err(pv.error || "Falta el punto de venta.");
         const { emitirAfip, AfipError } = await import("./afip");
         const af = await emitirAfip({
           tipo,
+          pto: pv.pto,
           cliente: {
             cuit: String(cli.cuit || ""),
             nombre: String(cli.nombre || ""),
@@ -2474,8 +2502,10 @@ export async function handleCaja(
     const fecha = hoy();
     if (fiscal === "afip") {
       try {
+        const ptoNc = parseInt(String(orig.punto_venta_afip || "").trim(), 10);
         const af = await emitirAfip({
           tipo: tipoNc,
+          pto: Number.isFinite(ptoNc) && ptoNc > 0 ? ptoNc : undefined,
           cliente: {
             cuit: String(orig.cliente_cuit || ""),
             nombre: String(orig.cliente_nombre || ""),

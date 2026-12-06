@@ -119,6 +119,7 @@ export async function resumenAfip() {
     afip_ambiente: c.ambiente,
     afip_cuit: c.cuit,
     afip_pto_vta: String(c.pto),
+    afip_pto_vta_medicinal: String(map.afip_pto_vta_medicinal || ""),
     afip_condicion: c.condicion,
     afip_cert_ok: c.cert.includes("BEGIN CERTIFICATE") ? "1" : "",
     afip_key_ok: c.key.includes("PRIVATE KEY") ? "1" : "",
@@ -489,7 +490,19 @@ export async function listarPuntosVenta(cfg: AfipCfg): Promise<PtoVtaAfip[]> {
   return out;
 }
 
-async function resolverPtoVta(cfg: AfipCfg) {
+async function resolverPtoVta(cfg: AfipCfg, fijo = false) {
+  if (fijo) {
+    try {
+      const ptos = await listarPuntosVenta(cfg);
+      const ok = ptos.some((p) => p.nro === cfg.pto && !p.bloqueado && !p.baja);
+      if (ptos.length && !ok) {
+        throw new AfipError(`ARCA no tiene activo el punto de venta ${cfg.pto}.`);
+      }
+    } catch (e) {
+      if (e instanceof AfipError) throw e;
+    }
+    return cfg.pto;
+  }
   let ptos: PtoVtaAfip[] = [];
   try {
     ptos = await listarPuntosVenta(cfg);
@@ -618,15 +631,18 @@ export async function emitirAfip(opts: {
   cliente: { cuit?: string | null; nombre?: string; factura_tipo?: string | null };
   fecha: string;
   total: number;
+  pto?: number;
   asoc?: { tipo_afip?: string | number; punto_venta?: string | number; numero?: string | number; fecha?: string } | null;
 }) {
   const cfg = await cfgFromDb();
+  const ptoPedido = Number(opts.pto || 0);
+  if (ptoPedido > 0) cfg.pto = ptoPedido;
   const emisorMono = emisorEsMonotributo(cfg);
   const doc = String(opts.cliente?.cuit || "").replace(/\D/g, "");
   const pedido = String(opts.tipo || "").toLowerCase();
   const esNcNd = pedido.startsWith("nota_credito") || pedido.startsWith("nota_debito");
   const [, ivaRec] = await Promise.all([
-    resolverPtoVta(cfg),
+    resolverPtoVta(cfg, ptoPedido > 0),
     resolverIvaReceptor(cfg, doc, String(opts.cliente?.factura_tipo || "")),
   ]);
   if (!esNcNd && ivaRec.tipo === "factura_a" && doc.length !== 11) {

@@ -401,7 +401,7 @@ async function handleApiInner(ctx: APIContext) {
       "empresa", "cuit", "condicion_iva", "direccion", "localidad", "telefono", "email",
       "web", "iibb", "inicio_actividades",
       "titulo_informe", "codigo_informe",
-      "afip_cuit", "afip_pto_vta", "afip_ambiente", "afip_condicion",
+      "afip_cuit", "afip_pto_vta", "afip_pto_vta_medicinal", "afip_ambiente", "afip_condicion",
       "afip_cert", "afip_key", "iva_alicuota", "precios_con_iva", "afip_iva_id",
     ];
     for (const clave of clavesConfig) {
@@ -662,6 +662,7 @@ async function handleApiInner(ctx: APIContext) {
     if (!cuit) return err("El CUIT es obligatorio.");
     let facturaTipo = String(data.factura_tipo || "").trim().toLowerCase();
     if (!["ri", "exento", "a", "b", "c", "x"].includes(facturaTipo)) facturaTipo = "";
+    const rubro = String(data.rubro || "").trim().toLowerCase() === "medicinal" ? "medicinal" : "industrial";
     let condPago: number | null = null;
     if (data.condicion_pago_id != null && String(data.condicion_pago_id) !== "") {
       const n = Number(data.condicion_pago_id);
@@ -678,7 +679,7 @@ async function handleApiInner(ctx: APIContext) {
     }
     try {
       const r = await run(
-        "INSERT INTO clientes (codigo, nombre, direccion, telefono, cuit, factura_tipo, localidad, provincia, condicion_pago_id, notas, direccion_facturacion, direccion_reparto, activo, creado_en, creado_por) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)",
+        "INSERT INTO clientes (codigo, nombre, direccion, telefono, cuit, factura_tipo, localidad, provincia, condicion_pago_id, notas, direccion_facturacion, direccion_reparto, rubro, activo, creado_en, creado_por) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)",
         [
           codigo,
           nombre,
@@ -692,6 +693,7 @@ async function handleApiInner(ctx: APIContext) {
           notas,
           direccion,
           dirReparto,
+          rubro,
           ahora(),
           u.id,
         ],
@@ -809,6 +811,8 @@ async function handleApiInner(ctx: APIContext) {
       const v = String(data.factura_tipo || "").trim().toLowerCase();
       facturaTipo = ["ri", "exento", "a", "b", "c", "x"].includes(v) ? v : null;
     }
+    let rubro = String(row.rubro || "industrial").toLowerCase() === "medicinal" ? "medicinal" : "industrial";
+    if ("rubro" in data) rubro = String(data.rubro || "").trim().toLowerCase() === "medicinal" ? "medicinal" : "industrial";
     let condPago = row.condicion_pago_id != null ? Number(row.condicion_pago_id) : null;
     if ("condicion_pago_id" in data) {
       const n = Number(data.condicion_pago_id);
@@ -816,7 +820,7 @@ async function handleApiInner(ctx: APIContext) {
     }
     const direccion = String(data.direccion_facturacion ?? data.direccion ?? row.direccion_facturacion ?? row.direccion ?? "").trim();
     await run(
-      `UPDATE clientes SET codigo=?, nombre=?, direccion=?, telefono=?, cuit=?, localidad=?, provincia=?, activo=?, factura_tipo=?, condicion_pago_id=?, notas=?, direccion_facturacion=?, direccion_reparto=? WHERE id=?`,
+      `UPDATE clientes SET codigo=?, nombre=?, direccion=?, telefono=?, cuit=?, localidad=?, provincia=?, activo=?, factura_tipo=?, condicion_pago_id=?, notas=?, direccion_facturacion=?, direccion_reparto=?, rubro=? WHERE id=?`,
       [
         String(data.codigo ?? row.codigo ?? "").trim(),
         nombre,
@@ -831,6 +835,7 @@ async function handleApiInner(ctx: APIContext) {
         String(data.notas ?? row.notas ?? "").trim(),
         direccion,
         String(data.direccion_reparto ?? row.direccion_reparto ?? "").trim(),
+        rubro,
         cid,
       ],
     );

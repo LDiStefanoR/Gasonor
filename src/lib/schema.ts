@@ -202,6 +202,7 @@ export async function ensureSchema() {
     "ALTER TABLE clientes ADD COLUMN direccion_facturacion TEXT",
     "ALTER TABLE clientes ADD COLUMN direccion_reparto TEXT",
     "ALTER TABLE clientes ADD COLUMN creado_por INTEGER",
+    "ALTER TABLE clientes ADD COLUMN rubro TEXT NOT NULL DEFAULT 'industrial'",
   ]) {
     try {
       await run(col);
