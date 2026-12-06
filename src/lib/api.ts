@@ -401,7 +401,7 @@ async function handleApiInner(ctx: APIContext) {
       "empresa", "cuit", "condicion_iva", "direccion", "localidad", "telefono", "email",
       "web", "iibb", "inicio_actividades",
       "titulo_informe", "codigo_informe",
-      "afip_cuit", "afip_pto_vta", "afip_pto_vta_medicinal", "afip_ambiente", "afip_condicion",
+      "afip_cuit", "afip_pto_vta", "afip_pto_nombre", "afip_pto_vta_medicinal", "afip_pto_nombre_medicinal", "afip_ambiente", "afip_condicion",
       "afip_cert", "afip_key", "iva_alicuota", "precios_con_iva", "afip_iva_id",
     ];
     for (const clave of clavesConfig) {

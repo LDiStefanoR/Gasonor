@@ -119,7 +119,9 @@ export async function resumenAfip() {
     afip_ambiente: c.ambiente,
     afip_cuit: c.cuit,
     afip_pto_vta: String(c.pto),
+    afip_pto_nombre: String(map.afip_pto_nombre || ""),
     afip_pto_vta_medicinal: String(map.afip_pto_vta_medicinal || ""),
+    afip_pto_nombre_medicinal: String(map.afip_pto_nombre_medicinal || ""),
     afip_condicion: c.condicion,
     afip_cert_ok: c.cert.includes("BEGIN CERTIFICATE") ? "1" : "",
     afip_key_ok: c.key.includes("PRIVATE KEY") ? "1" : "",
@@ -490,39 +492,17 @@ export async function listarPuntosVenta(cfg: AfipCfg): Promise<PtoVtaAfip[]> {
   return out;
 }
 
-async function resolverPtoVta(cfg: AfipCfg, fijo = false) {
-  if (fijo) {
-    try {
-      const ptos = await listarPuntosVenta(cfg);
-      const ok = ptos.some((p) => p.nro === cfg.pto && !p.bloqueado && !p.baja);
-      if (ptos.length && !ok) {
-        throw new AfipError(`ARCA no tiene activo el punto de venta ${cfg.pto}.`);
-      }
-    } catch (e) {
-      if (e instanceof AfipError) throw e;
+async function resolverPtoVta(cfg: AfipCfg, _fijo = false) {
+  try {
+    const ptos = await listarPuntosVenta(cfg);
+    const ok = ptos.some((p) => p.nro === cfg.pto && !p.bloqueado && !p.baja);
+    if (ptos.length && !ok) {
+      throw new AfipError(`ARCA no tiene activo el punto de venta ${cfg.pto}.`);
     }
-    return cfg.pto;
+  } catch (e) {
+    if (e instanceof AfipError) throw e;
   }
-  let ptos: PtoVtaAfip[] = [];
-  try {
-    ptos = await listarPuntosVenta(cfg);
-  } catch {
-    return cfg.pto;
-  }
-  const activos = ptos.filter((p) => !p.bloqueado && !p.baja);
-  if (!activos.length) return cfg.pto;
-  if (activos.some((p) => p.nro === cfg.pto)) return cfg.pto;
-  const elegido = activos[0].nro;
-  try {
-    await run(
-      "INSERT INTO config (clave, valor) VALUES ('afip_pto_vta', ?) ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor",
-      [String(elegido)],
-    );
-  } catch {
-    /* ok */
-  }
-  cfg.pto = elegido;
-  return elegido;
+  return cfg.pto;
 }
 
 function claveFacturaTipo(facturaTipo: string) {

@@ -3045,12 +3045,10 @@ async function vistaConfig() {
       </form>
     </div>
     <div class="card" style="max-width:720px;margin-top:16px">
-      <h2 style="margin-top:0">AFIP / ARCA e IVA</h2>
-      <p class="lead">Precios con IVA incluido. Al emitir se calcula neto + IVA para ARCA. Certificado y clave: AFIP factura electrónica.</p>
+      <h2 style="margin-top:0">Credenciales del CUIT</h2>
+      <p class="lead">ARCA entrega un solo certificado para el CUIT de Gasonor. No hay usuario ni certificado distinto por punto de venta. Estas credenciales firman el pedido. El número que viaja a ARCA lo elige la ficha del cliente.</p>
       <form id="form-afip" class="grid form">
         <div class="field"><label>CUIT emisor</label><input name="afip_cuit" value="${esc(cfg.afip_cuit || cfg.cuit || "")}" placeholder="30-00000000-0"></div>
-        <div class="field"><label>Punto de venta industrial</label><input name="afip_pto_vta" value="${esc(cfg.afip_pto_vta || "1")}"></div>
-        <div class="field"><label>Punto de venta medicinal</label><input name="afip_pto_vta_medicinal" value="${esc(cfg.afip_pto_vta_medicinal || "")}" placeholder="El número que asigne ARCA"></div>
         <div class="field"><label>Condición</label>
           <select name="afip_condicion">
             <option value="responsable_inscripto" ${String(cfg.afip_condicion || "").includes("mono") ? "" : "selected"}>Responsable inscripto</option>
@@ -3083,9 +3081,27 @@ async function vistaConfig() {
           <textarea name="afip_key" rows="4" placeholder="${cfg.afip_key_ok ? "Clave cargada. Pegá otra solo si la vas a cambiar." : "Pegá el PEM de la clave privada"}"></textarea>
         </div>
         <div class="field full toolbar">
-          <button class="btn" type="submit">Guardar AFIP</button>
+          <button class="btn" type="submit">Guardar credenciales</button>
           <button class="btn secondary" type="button" id="btn-afip-probar">Probar conexión</button>
         </div>
+      </form>
+    </div>
+    <div class="card" style="max-width:720px;margin-top:16px">
+      <h2 style="margin-top:0">Punto de venta industrial</h2>
+      <p class="lead">Se usa solo si la ficha del cliente dice Industrial. No se mezcla con el medicinal.</p>
+      <form id="form-pto-industrial" class="grid form">
+        <div class="field"><label>Número</label><input name="afip_pto_vta" value="${esc(cfg.afip_pto_vta || "")}" inputmode="numeric"></div>
+        <div class="field"><label>Nombre en ARCA</label><input name="afip_pto_nombre" value="${esc(cfg.afip_pto_nombre || "")}" placeholder="GASONOR WEB"></div>
+        <div class="field full"><button class="btn" type="submit">Guardar punto industrial</button></div>
+      </form>
+    </div>
+    <div class="card" style="max-width:720px;margin-top:16px">
+      <h2 style="margin-top:0">Punto de venta medicinal</h2>
+      <p class="lead">Se usa solo si la ficha del cliente dice Medicinal. El número es el que figura en ARCA para oxigeno medicinal.</p>
+      <form id="form-pto-medicinal" class="grid form">
+        <div class="field"><label>Número</label><input name="afip_pto_vta_medicinal" value="${esc(cfg.afip_pto_vta_medicinal || "")}" inputmode="numeric" placeholder="El número que asignó ARCA"></div>
+        <div class="field"><label>Nombre en ARCA</label><input name="afip_pto_nombre_medicinal" value="${esc(cfg.afip_pto_nombre_medicinal || "")}" placeholder="DROGERIA GASONOR"></div>
+        <div class="field full"><button class="btn" type="submit">Guardar punto medicinal</button></div>
       </form>
       <p class="lead">Respaldo: descargue una copia de la base o un archivo JSON.</p>
       <div class="toolbar">
@@ -3106,10 +3122,25 @@ async function vistaConfig() {
     try {
       await api("/api/config", { method: "PUT", body: Object.fromEntries(new FormData(e.target)) });
       await cargarCatalogos();
-      toast("Configuración de AFIP guardada");
+      toast("Credenciales guardadas");
       route();
     } catch (err) { toast(err.message, true); }
   };
+  const guardarPunto = (id, mensaje) => {
+    const form = $(id);
+    if (!form) return;
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await api("/api/config", { method: "PUT", body: Object.fromEntries(new FormData(e.target)) });
+        await cargarCatalogos();
+        toast(mensaje);
+        route();
+      } catch (err) { toast(err.message, true); }
+    };
+  };
+  guardarPunto("#form-pto-industrial", "Punto industrial guardado");
+  guardarPunto("#form-pto-medicinal", "Punto medicinal guardado");
   $("#btn-afip-probar").onclick = async () => {
     try {
       const r = await api("/api/afip/probar", { method: "POST", body: {} });
@@ -5842,9 +5873,12 @@ function textoPuntoVenta(rubro) {
   const nro = medicinal
     ? String(state.config?.afip_pto_vta_medicinal || "").trim()
     : String(state.config?.afip_pto_vta || "").trim();
+  const fantasia = medicinal
+    ? String(state.config?.afip_pto_nombre_medicinal || "").trim()
+    : String(state.config?.afip_pto_nombre || "").trim();
   const nombre = medicinal ? "Medicinal" : "Industrial";
   if (!nro) return medicinal ? "Medicinal · falta el punto de venta" : "Industrial";
-  return `${nombre} · PV ${nro}`;
+  return fantasia ? `${nombre} · ${fantasia} · PV ${nro}` : `${nombre} · PV ${nro}`;
 }
 
 function cbteDesdeFacturaTipo(t) {
