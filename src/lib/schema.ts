@@ -137,7 +137,7 @@ CREATE INDEX IF NOT EXISTS idx_art_codprov ON articulos(codigo_proveedor);
 CREATE INDEX IF NOT EXISTS idx_mov_fecha ON movimientos(fecha);
 `;
 
-const SCHEMA_VER = "14";
+const SCHEMA_VER = "15";
 let ready = false;
 
 function ahora() {
@@ -206,10 +206,12 @@ export async function ensureSchema() {
   ]) {
     try {
       await run(col);
-    } catch {
-      /* columna ya existe */
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!/duplicate column|already exists/i.test(msg)) throw e;
     }
   }
+  await run("UPDATE clientes SET rubro='industrial' WHERE rubro IS NULL OR TRIM(rubro)=''");
   await run("UPDATE proveedores SET clase='planta' WHERE clase IS NULL OR TRIM(clase)=''");
   try {
     await run(
