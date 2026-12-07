@@ -15,6 +15,7 @@ import {
 import { ensureSchema } from "./schema";
 import { ensureCaja, handleCaja } from "./caja";
 import { ensureProspeccion, handleProspeccion } from "./prospeccion";
+import { ensureEmpleo, handleEmpleo } from "./empleo";
 
 const ESTADOS = ["vacio", "en_planta", "cargado", "en_cliente"] as const;
 const CAMPOS_REPARTO = ["direccion", "telefono", "localidad", "tubos"] as const;
@@ -306,7 +307,7 @@ async function handleApiInner(ctx: APIContext) {
   }
   const u = await usuarioSesion(ctx);
 
-  const publicos = new Set(["POST /api/login", "GET /api/sesion"]);
+  const publicos = new Set(["POST /api/login", "GET /api/sesion", "GET /api/empleo", "POST /api/empleo/postular"]);
   const key = `${method} ${path}`;
   if (!publicos.has(key) && path.startsWith("/api/") && method !== "OPTIONS") {
     if (!u) return err("Debe iniciar sesión.", 401);
@@ -329,6 +330,12 @@ async function handleApiInner(ctx: APIContext) {
   if (u && path.startsWith("/api/prospeccion")) {
     await ensureProspeccion();
     const r = await handleProspeccion(ctx, u, method, path);
+    if (r) return r;
+  }
+
+  if (path === "/api/empleo" || path.startsWith("/api/empleo/")) {
+    await ensureEmpleo();
+    const r = await handleEmpleo(ctx, u, method, path);
     if (r) return r;
   }
 

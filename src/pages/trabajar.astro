@@ -1,0 +1,133 @@
+---
+import Layout from "../layouts/Layout.astro";
+---
+
+<Layout
+  title="¿Querés trabajar con nosotros?"
+  description="Gasonor busca chofer de camión con experiencia, por temporada, para el reparto en Rosario y la zona."
+  whatsappMessage="Hola Gasonor, vi la búsqueda de chofer y quiero consultar."
+>
+  <section class="section-pad bg-brand-50">
+    <div class="max-w-3xl mx-auto">
+      <p id="empleo-estado" class="text-center text-body">Cargando la búsqueda…</p>
+      <article id="empleo-pagina" class="hidden"></article>
+      <form id="empleo-form" class="hidden mt-8 p-6 sm:p-8 rounded-3xl bg-white border border-brand-200 shadow-xl shadow-gasonor-primary/5 space-y-5"></form>
+      <p id="empleo-ok" class="hidden mt-8 p-6 rounded-2xl bg-white border border-brand-200 text-gasonor-primary font-semibold"></p>
+    </div>
+  </section>
+</Layout>
+
+<script is:inline>
+  const estado = document.getElementById("empleo-estado");
+  const pagina = document.getElementById("empleo-pagina");
+  const form = document.getElementById("empleo-form");
+  const ok = document.getElementById("empleo-ok");
+
+  function esc(s) {
+    return String(s ?? "").replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    }[c]));
+  }
+
+  function lineas(texto) {
+    return String(texto || "").split(/\n/).map((l) => l.trim()).filter(Boolean);
+  }
+
+  function pintar(data) {
+    const p = data.pagina || {};
+    document.title = (p.titulo || "Trabajo") + " | Gasonor S.R.L.";
+    estado.classList.add("hidden");
+    pagina.classList.remove("hidden");
+    const requisitos = lineas(p.requisitos).map((l) => `<li>${esc(l.replace(/^[-•]\s*/, ""))}</li>`).join("");
+    pagina.innerHTML = `
+      <p class="text-sm font-bold uppercase tracking-wide text-gasonor-accent mb-3">Gasonor</p>
+      <h1 class="text-4xl sm:text-5xl font-extrabold text-gasonor-primary mb-4">${esc(p.titulo || "¿Querés trabajar con nosotros?")}</h1>
+      <p class="text-lg text-body leading-relaxed mb-8">${esc(p.bienvenida || "").replace(/\n/g, "<br>")}</p>
+      <div class="p-6 sm:p-8 rounded-3xl bg-white border border-brand-200 shadow-sm">
+        <p class="text-sm font-bold text-gasonor-accent">${esc(p.modalidad || "")}</p>
+        <h2 class="text-2xl font-extrabold text-gasonor-primary mt-1 mb-3">${esc(p.puesto || "")}</h2>
+        <p class="text-body leading-relaxed">${esc(p.descripcion || "").replace(/\n/g, "<br>")}</p>
+        ${requisitos ? `<h3 class="font-bold text-gasonor-primary mt-6 mb-3">Qué pedimos</h3><ul class="space-y-2 text-body list-disc pl-5">${requisitos}</ul>` : ""}
+      </div>
+      ${p.cierre ? `<p class="text-body mt-6">${esc(p.cierre).replace(/\n/g, "<br>")}</p>` : ""}
+    `;
+    if (!p.activo) {
+      form.classList.add("hidden");
+      ok.classList.remove("hidden");
+      ok.textContent = "En este momento no hay búsquedas abiertas. Volvé a mirar más adelante.";
+      return;
+    }
+    const preguntas = data.preguntas || [];
+    form.classList.remove("hidden");
+    form.innerHTML = `
+      <h2 class="text-xl font-extrabold text-gasonor-primary">Dejanos tus datos</h2>
+      <input type="text" name="empresa_web" tabindex="-1" autocomplete="off" class="hidden" aria-hidden="true">
+      <label class="block"><span class="font-semibold text-gasonor-ink">Nombre y apellido</span>
+        <input name="nombre" required autocomplete="name" class="mt-1 w-full rounded-xl border border-brand-200 px-4 py-3"></label>
+      <label class="block"><span class="font-semibold text-gasonor-ink">Teléfono</span>
+        <input name="telefono" required inputmode="tel" autocomplete="tel" class="mt-1 w-full rounded-xl border border-brand-200 px-4 py-3"></label>
+      <label class="block"><span class="font-semibold text-gasonor-ink">Email <span class="font-normal text-body">(si tenés)</span></span>
+        <input name="email" type="email" autocomplete="email" class="mt-1 w-full rounded-xl border border-brand-200 px-4 py-3"></label>
+      <label class="block"><span class="font-semibold text-gasonor-ink">Localidad</span>
+        <input name="localidad" autocomplete="address-level2" class="mt-1 w-full rounded-xl border border-brand-200 px-4 py-3"></label>
+      ${preguntas.map((q) => q.tipo === "si_no" ? `
+        <fieldset class="border border-brand-200 rounded-2xl p-4">
+          <legend class="font-semibold text-gasonor-ink px-1">${esc(q.texto)}</legend>
+          <div class="flex gap-4 mt-2">
+            <label class="inline-flex items-center gap-2"><input type="radio" name="p-${q.id}" value="si" required> Sí</label>
+            <label class="inline-flex items-center gap-2"><input type="radio" name="p-${q.id}" value="no"> No</label>
+          </div>
+        </fieldset>` : `
+        <label class="block"><span class="font-semibold text-gasonor-ink">${esc(q.texto)}</span>
+          <textarea name="p-${q.id}" required rows="4" class="mt-1 w-full rounded-xl border border-brand-200 px-4 py-3"></textarea>
+        </label>`).join("")}
+      <p id="empleo-error" class="hidden text-red-700 font-semibold"></p>
+      <button type="submit" class="btn-primary w-full sm:w-auto">Enviar postulación</button>
+    `;
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(form);
+      const error = document.getElementById("empleo-error");
+      const btn = form.querySelector("button[type=submit]");
+      error.classList.add("hidden");
+      btn.disabled = true;
+      const respuestas = preguntas.map((q) => ({
+        pregunta_id: q.id,
+        valor: String(fd.get("p-" + q.id) || ""),
+      }));
+      try {
+        const res = await fetch("/api/empleo/postular", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            nombre: fd.get("nombre"),
+            telefono: fd.get("telefono"),
+            email: fd.get("email"),
+            localidad: fd.get("localidad"),
+            empresa_web: fd.get("empresa_web"),
+            respuestas,
+          }),
+        });
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok || out.ok === false) throw new Error(out.error || "No se pudo enviar.");
+        form.classList.add("hidden");
+        ok.classList.remove("hidden");
+        ok.textContent = "Recibimos tu postulación. Si el perfil coincide, te llamamos.";
+      } catch (err) {
+        error.textContent = err.message || "No se pudo enviar.";
+        error.classList.remove("hidden");
+        btn.disabled = false;
+      }
+    };
+  }
+
+  fetch("/api/empleo")
+    .then((r) => r.json())
+    .then((data) => {
+      if (!data || data.ok === false) throw new Error(data && data.error);
+      pintar(data);
+    })
+    .catch(() => {
+      estado.textContent = "No se pudo abrir la búsqueda. Probá de nuevo en un rato.";
+    });
+</script>

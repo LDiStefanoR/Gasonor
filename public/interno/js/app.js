@@ -118,6 +118,7 @@ function etiquetaCargaRuta(seccion) {
     comprobante: "Armando el comprobante",
     venta: "Armando el comprobante",
     "recibo-cliente": "Armando el recibo",
+    trabajos: "Abriendo trabajos",
   })[seccion] || "Cargando la pantalla";
 }
 
@@ -11948,6 +11949,249 @@ async function vistaProspeccionFicha(params) {
   });
 }
 
+const ESTADOS_TRABAJO = [
+  ["inicial", "Fase inicial"],
+  ["visto", "Vistos"],
+  ["seleccionado", "Seleccionados para trabajar"],
+  ["borrado", "Borrados"],
+];
+
+function etiquetaEstadoTrabajo(estado) {
+  return (ESTADOS_TRABAJO.find((x) => x[0] === estado) || ["", estado || ""])[1];
+}
+
+async function vistaTrabajos(params) {
+  if (params.get("id")) return vistaTrabajoCandidato(params.get("id"));
+  setNav("trabajos");
+  const tab = params.get("tab") === "pagina" ? "pagina" : "candidatos";
+  const estado = ESTADOS_TRABAJO.some((x) => x[0] === params.get("estado")) ? params.get("estado") : "";
+  const data = await api("/api/empleo/admin" + (estado ? "?estado=" + encodeURIComponent(estado) : ""));
+  const conteo = {};
+  (data.conteos || []).forEach((c) => { conteo[c.estado] = Number(c.n || 0); });
+  const p = data.pagina || {};
+  const preguntas = data.preguntas || [];
+  const candidatos = data.candidatos || [];
+  const totalVisibles = ESTADOS_TRABAJO.reduce((n, [k]) => n + (k === "borrado" ? 0 : (conteo[k] || 0)), 0);
+  $("#view").innerHTML = `
+    <p class="crumb"><a href="#/prospeccion">Prospección</a> · Trabajos</p>
+    <div class="page-head">
+      <div>
+        <h1>Trabajos</h1>
+        <p class="lead">Postulaciones de la página pública. La ficha se clasifica y se anota el seguimiento por día.</p>
+      </div>
+      <a class="btn secondary" href="/trabajar" target="_blank" rel="noopener">Ver la página</a>
+    </div>
+    <div class="tabs">
+      <button type="button" data-tab="candidatos" class="${tab === "candidatos" ? "active" : ""}">Candidatos</button>
+      <button type="button" data-tab="pagina" class="${tab === "pagina" ? "active" : ""}">Página y preguntas</button>
+    </div>
+    ${tab === "pagina" ? htmlTrabajoPagina(p, preguntas) : htmlTrabajoCandidatos(candidatos, estado, conteo, totalVisibles)}
+  `;
+  $("#view").querySelectorAll("[data-tab]").forEach((b) => {
+    b.onclick = () => { location.hash = "#/trabajos?tab=" + b.dataset.tab + (estado ? "&estado=" + estado : ""); };
+  });
+  if (tab === "pagina") vincularTrabajoPagina(p, preguntas);
+  else vincularTrabajoLista(estado);
+}
+
+function htmlTrabajoCandidatos(candidatos, estado, conteo, totalVisibles) {
+  const chips = [
+    ["", "En curso", totalVisibles],
+    ...ESTADOS_TRABAJO.map(([k, label]) => [k, label, conteo[k] || 0]),
+  ];
+  return `
+    <div class="toolbar" style="flex-wrap:wrap;gap:8px;margin:12px 0">
+      ${chips.map(([k, label, n]) => `<a class="btn ${estado === k ? "" : "secondary"}" href="#/trabajos?estado=${esc(k)}">${esc(label)} (${n})</a>`).join("")}
+    </div>
+    <div class="card table-wrap">
+      <table>
+        <thead><tr><th>Candidato</th><th>Teléfono</th><th>Estado</th><th>Ingreso</th><th>Seguimiento</th><th></th></tr></thead>
+        <tbody>
+          ${candidatos.map((c) => `<tr>
+            <td><b>${esc(c.nombre)}</b><br><small>${esc(c.localidad || "")}</small></td>
+            <td>${esc(c.telefono || "")}</td>
+            <td>${esc(etiquetaEstadoTrabajo(c.estado))}</td>
+            <td class="mono">${esc(fmtFecha(c.creado_en))}</td>
+            <td>${c.ultimo_seguimiento ? esc(fmtFecha(c.ultimo_seguimiento)) + " · " + esc(c.notas) + " nota(s)" : "Sin notas"}</td>
+            <td><a class="btn secondary" href="#/trabajos?id=${c.id}">Abrir</a></td>
+          </tr>`).join("") || `<tr><td colspan="6" class="empty">No hay candidatos en esta lista.</td></tr>`}
+        </tbody>
+      </table>
+    </div>`;
+}
+
+function vincularTrabajoLista() {}
+
+function htmlTrabajoPagina(p, preguntas) {
+  return `
+    <form id="form-empleo-pagina" class="card grid form" style="margin-top:14px">
+      <div class="field full"><label>Mostrar la búsqueda en la web</label>
+        <select name="activo"><option value="1" ${p.activo ? "selected" : ""}>Sí, se puede postular</option><option value="0" ${p.activo ? "" : "selected"}>No, ocultar el formulario</option></select>
+      </div>
+      <div class="field full"><label>Título</label><input name="titulo" value="${esc(p.titulo || "")}" required></div>
+      <div class="field full"><label>Mensaje de bienvenida</label><textarea name="bienvenida" rows="4">${esc(p.bienvenida || "")}</textarea></div>
+      <div class="field"><label>Puesto</label><input name="puesto" value="${esc(p.puesto || "")}" required></div>
+      <div class="field"><label>Modalidad</label><input name="modalidad" value="${esc(p.modalidad || "")}"></div>
+      <div class="field full"><label>Descripción del trabajo</label><textarea name="descripcion" rows="4">${esc(p.descripcion || "")}</textarea></div>
+      <div class="field full"><label>Requisitos</label><textarea name="requisitos" rows="6">${esc(p.requisitos || "")}</textarea>
+        <small class="lead">Una línea por requisito.</small></div>
+      <div class="field full"><label>Texto de cierre, arriba del formulario</label><textarea name="cierre" rows="3">${esc(p.cierre || "")}</textarea></div>
+      <div class="field full"><button class="btn" type="submit">Guardar la página</button></div>
+    </form>
+    <div class="card" style="margin-top:14px">
+      <h3 style="margin-top:0">Preguntas del candidato</h3>
+      <p class="lead">Cada pregunta es de respuesta larga o de sí / no. Solo las activas se ven en la web.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Pregunta</th><th>Tipo</th><th>En la web</th><th></th></tr></thead>
+          <tbody>
+            ${preguntas.map((q) => `<tr>
+              <td><input data-preg-texto="${q.id}" value="${esc(q.texto)}" style="width:100%"></td>
+              <td><select data-preg-tipo="${q.id}">
+                <option value="texto" ${q.tipo === "si_no" ? "" : "selected"}>Respuesta larga</option>
+                <option value="si_no" ${q.tipo === "si_no" ? "selected" : ""}>Sí / no</option>
+              </select></td>
+              <td><select data-preg-activa="${q.id}">
+                <option value="1" ${q.activa ? "selected" : ""}>Sí</option>
+                <option value="0" ${q.activa ? "" : "selected"}>No</option>
+              </select></td>
+              <td class="toolbar">
+                <button type="button" class="btn secondary" data-preg-guardar="${q.id}">Guardar</button>
+                <button type="button" class="btn ghost" data-preg-borrar="${q.id}">Quitar</button>
+              </td>
+            </tr>`).join("") || `<tr><td colspan="4" class="empty">Todavía no hay preguntas.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+      <form id="form-empleo-pregunta" class="grid form" style="margin-top:16px">
+        <div class="field full"><label>Nueva pregunta</label><input name="texto" required placeholder="Por ejemplo: ¿Tenés carnet de camión vigente?"></div>
+        <div class="field"><label>Tipo de respuesta</label>
+          <select name="tipo"><option value="texto">Respuesta larga</option><option value="si_no">Sí / no</option></select>
+        </div>
+        <div class="field"><label>&nbsp;</label><button class="btn" type="submit">Agregar pregunta</button></div>
+      </form>
+    </div>`;
+}
+
+function vincularTrabajoPagina() {
+  $("#form-empleo-pagina").onsubmit = async (e) => {
+    e.preventDefault();
+    const body = Object.fromEntries(new FormData(e.target));
+    body.activo = body.activo === "1";
+    try {
+      await api("/api/empleo/pagina", { method: "PUT", body });
+      toast("Página guardada");
+      route();
+    } catch (err) { toast(err.message, true); }
+  };
+  $("#form-empleo-pregunta").onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/empleo/preguntas", { method: "POST", body: Object.fromEntries(new FormData(e.target)) });
+      toast("Pregunta agregada");
+      route();
+    } catch (err) { toast(err.message, true); }
+  };
+  $("#view").querySelectorAll("[data-preg-guardar]").forEach((b) => {
+    b.onclick = async () => {
+      const id = b.dataset.pregGuardar;
+      try {
+        await api("/api/empleo/preguntas/" + id, {
+          method: "PUT",
+          body: {
+            texto: $("#view").querySelector(`[data-preg-texto="${id}"]`).value,
+            tipo: $("#view").querySelector(`[data-preg-tipo="${id}"]`).value,
+            activa: $("#view").querySelector(`[data-preg-activa="${id}"]`).value === "1",
+          },
+        });
+        toast("Pregunta guardada");
+      } catch (err) { toast(err.message, true); }
+    };
+  });
+  $("#view").querySelectorAll("[data-preg-borrar]").forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm("¿Quitar esta pregunta de la página?")) return;
+      try {
+        await api("/api/empleo/preguntas/" + b.dataset.pregBorrar, { method: "DELETE" });
+        toast("Pregunta quitada");
+        route();
+      } catch (err) { toast(err.message, true); }
+    };
+  });
+}
+
+async function vistaTrabajoCandidato(id) {
+  setNav("trabajos");
+  const data = await api("/api/empleo/candidatos/" + id);
+  const c = data.candidato;
+  const respuestas = data.respuestas || [];
+  const notas = data.seguimiento || [];
+  $("#view").innerHTML = `
+    <p class="crumb"><a href="#/trabajos">Trabajos</a> · ${esc(c.nombre)}</p>
+    <div class="page-head">
+      <div>
+        <h1>${esc(c.nombre)}</h1>
+        <p class="lead">${esc(c.telefono || "")}${c.email ? " · " + esc(c.email) : ""}${c.localidad ? " · " + esc(c.localidad) : ""} · Ingresó ${esc(fmtFecha(c.creado_en))}</p>
+      </div>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0">Clasificación</h3>
+      <p class="lead">Ahora está en <b>${esc(etiquetaEstadoTrabajo(c.estado))}</b>.</p>
+      <div class="toolbar" style="flex-wrap:wrap;gap:8px">
+        ${ESTADOS_TRABAJO.map(([k, label]) => `<button type="button" class="btn ${c.estado === k ? "" : "secondary"}" data-estado="${k}">${esc(label)}</button>`).join("")}
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <h3 style="margin-top:0">Respuestas</h3>
+      ${respuestas.map((r) => `<p><b>${esc(r.pregunta_texto)}</b><br>${esc(r.tipo === "si_no" ? (r.valor === "si" ? "Sí" : "No") : r.valor)}</p>`).join("") || `<p class="empty">Sin respuestas.</p>`}
+    </div>
+    <div class="card" style="margin-top:14px">
+      <h3 style="margin-top:0">Seguimiento por día</h3>
+      <form id="form-empleo-nota" class="grid form">
+        <div class="field"><label>Día</label><input name="fecha" type="date" value="${hoyInput()}" required></div>
+        <div class="field full"><label>Comentario</label><textarea name="comentario" rows="3" required placeholder="Qué se habló, si vino, si queda para otra fecha…"></textarea></div>
+        <div class="field full"><button class="btn" type="submit">Guardar comentario</button></div>
+      </form>
+      <div class="table-wrap" style="margin-top:16px">
+        <table>
+          <thead><tr><th>Día</th><th>Comentario</th><th></th></tr></thead>
+          <tbody>
+            ${notas.map((n) => `<tr>
+              <td class="mono">${esc(fmtFecha(n.fecha))}</td>
+              <td>${esc(n.comentario)}</td>
+              <td><button type="button" class="btn ghost" data-nota-borrar="${n.id}">Quitar</button></td>
+            </tr>`).join("") || `<tr><td colspan="3" class="empty">Todavía no hay comentarios.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+  $("#view").querySelectorAll("[data-estado]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api("/api/empleo/candidatos/" + id, { method: "PUT", body: { estado: b.dataset.estado } });
+        toast("Clasificación guardada");
+        route();
+      } catch (err) { toast(err.message, true); }
+    };
+  });
+  $("#form-empleo-nota").onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/empleo/candidatos/" + id + "/seguimiento", { method: "POST", body: Object.fromEntries(new FormData(e.target)) });
+      toast("Comentario guardado");
+      route();
+    } catch (err) { toast(err.message, true); }
+  };
+  $("#view").querySelectorAll("[data-nota-borrar]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api("/api/empleo/seguimiento/" + b.dataset.notaBorrar, { method: "DELETE" });
+        route();
+      } catch (err) { toast(err.message, true); }
+    };
+  });
+}
+
 async function route() {
   const { path: pathHash } = parseHash();
   const seccionHash = (pathHash.split("/").filter(Boolean)[0] || "inicio");
@@ -12066,6 +12310,10 @@ async function route() {
     if (seccion === "prospeccion") {
       if (!puede("admin")) return vistaInicio();
       return vistaProspeccion(params);
+    }
+    if (seccion === "trabajos") {
+      if (!puede("admin")) return vistaInicio();
+      return vistaTrabajos(params);
     }
     if (seccion === "calendario") {
       if (!puede("admin")) return vistaInicio();
