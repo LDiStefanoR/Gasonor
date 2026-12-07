@@ -11757,12 +11757,18 @@ async function vistaCalendario(params) {
 }
 
 async function vistaProspeccion(params) {
-  setNav("prospeccion");
   const clienteId = params.get("cliente_id");
   const prospectoId = params.get("prospecto_id");
   if (clienteId || prospectoId) return vistaProspeccionFicha(params);
   const data = await api("/api/prospeccion");
   const tab = params.get("tab") || "agenda";
+  setNav(tab === "postulaciones" ? "postulaciones" : "prospeccion");
+  if (tab === "postulaciones" && params.get("postulacion")) return vistaTrabajoCandidato(params.get("postulacion"));
+  const estadoPost = ESTADOS_TRABAJO.some((x) => x[0] === params.get("estado")) ? params.get("estado") : "";
+  let empleo = null;
+  if (tab === "postulaciones") {
+    empleo = await api("/api/empleo/admin" + (estadoPost ? "?estado=" + encodeURIComponent(estadoPost) : ""));
+  }
   const fila = (frio, html) => `<tr class="${frio ? "fila-sin-novedad" : ""}">${html}</tr>`;
   const txtDias = (n, suf = "d") => (n == null ? "—" : `${n}${suf}`);
   const agenda = (data.agenda || []).map((a) => fila(a.vencida, `
@@ -11807,18 +11813,20 @@ async function vistaProspeccion(params) {
     <div class="tabs">
       <button data-tab="agenda" class="${tab === "agenda" ? "active" : ""}">Agenda (${(data.agenda || []).length})</button>
       <button data-tab="prospectos" class="${tab === "prospectos" ? "active" : ""}">Prospectos (${(data.prospectos || []).length})</button>
+      <button data-tab="postulaciones" class="${tab === "postulaciones" ? "active" : ""}">Postulaciones</button>
       <button data-tab="clientes" class="${tab === "clientes" ? "active" : ""}">Clientes en seguimiento</button>
       <button data-tab="dejaron" class="${tab === "dejaron" ? "active" : ""}">Dejaron de comprar (${(data.dejaron || []).length})</button>
     </div>
-    <div class="card table-wrap">
+    ${tab === "postulaciones" ? htmlPostulaciones(empleo, estadoPost) : `<div class="card table-wrap">
       ${tab === "agenda" ? `<table><thead><tr><th>Cuándo</th><th>Atraso</th><th>Cliente / prospecto</th><th>Actividad</th><th>Último contacto</th><th></th></tr></thead><tbody>${agenda}</tbody></table>` : ""}
       ${tab === "prospectos" ? `<table><thead><tr><th>Prospecto / lugar</th><th>Teléfono</th><th>Último contacto</th><th>Días</th><th>Nota</th><th></th></tr></thead><tbody>${prospectos}</tbody></table>` : ""}
       ${tab === "clientes" ? `<table><thead><tr><th>Código</th><th>Cliente</th><th>Último contacto</th><th>Días sin novedad</th><th>Nota</th><th></th></tr></thead><tbody>${seguidos}</tbody></table>` : ""}
       ${tab === "dejaron" ? `<table><thead><tr><th>Código</th><th>Cliente</th><th>Compró antes</th><th>Última compra</th><th></th></tr></thead><tbody>${dejaron}</tbody></table>` : ""}
-    </div>`;
+    </div>`}`;
   app().querySelectorAll("[data-tab]").forEach((b) => {
     b.onclick = () => { location.hash = "#/prospeccion?tab=" + b.dataset.tab; };
   });
+  if (tab === "postulaciones") vincularTrabajoPagina();
   app().querySelectorAll("[data-pros='hecha']").forEach((b) => {
     b.onclick = async () => {
       try {
@@ -11961,37 +11969,21 @@ function etiquetaEstadoTrabajo(estado) {
 }
 
 async function vistaTrabajos(params) {
-  if (params.get("id")) return vistaTrabajoCandidato(params.get("id"));
-  setNav("trabajos");
-  const tab = params.get("tab") === "pagina" ? "pagina" : "candidatos";
-  const estado = ESTADOS_TRABAJO.some((x) => x[0] === params.get("estado")) ? params.get("estado") : "";
-  const data = await api("/api/empleo/admin" + (estado ? "?estado=" + encodeURIComponent(estado) : ""));
+  const id = params.get("id") || params.get("postulacion") || "";
+  const estado = params.get("estado") || "";
+  location.hash = "#/prospeccion?tab=postulaciones" + (id ? "&postulacion=" + id : "") + (estado ? "&estado=" + encodeURIComponent(estado) : "");
+}
+
+function htmlPostulaciones(data, estado) {
   const conteo = {};
   (data.conteos || []).forEach((c) => { conteo[c.estado] = Number(c.n || 0); });
-  const p = data.pagina || {};
-  const preguntas = data.preguntas || [];
-  const candidatos = data.candidatos || [];
   const totalVisibles = ESTADOS_TRABAJO.reduce((n, [k]) => n + (k === "borrado" ? 0 : (conteo[k] || 0)), 0);
-  $("#view").innerHTML = `
-    <p class="crumb"><a href="#/prospeccion">Prospección</a> · Trabajos</p>
-    <div class="page-head">
-      <div>
-        <h1>Trabajos</h1>
-        <p class="lead">Postulaciones de la página pública. La ficha se clasifica y se anota el seguimiento por día.</p>
-      </div>
-      <a class="btn secondary" href="/trabajar" target="_blank" rel="noopener">Ver la página</a>
-    </div>
-    <div class="tabs">
-      <button type="button" data-tab="candidatos" class="${tab === "candidatos" ? "active" : ""}">Candidatos</button>
-      <button type="button" data-tab="pagina" class="${tab === "pagina" ? "active" : ""}">Página y preguntas</button>
-    </div>
-    ${tab === "pagina" ? htmlTrabajoPagina(p, preguntas) : htmlTrabajoCandidatos(candidatos, estado, conteo, totalVisibles)}
+  return `
+    <p class="lead">Datos de quienes se postulan para trabajar. Abajo se cambia el texto de la página y las preguntas, de respuesta larga o de sí / no.</p>
+    <p><a class="btn secondary" href="/trabajar" target="_blank" rel="noopener">Ver la página pública</a></p>
+    ${htmlTrabajoCandidatos(data.candidatos || [], estado, conteo, totalVisibles)}
+    ${htmlTrabajoPagina(data.pagina || {}, data.preguntas || [])}
   `;
-  $("#view").querySelectorAll("[data-tab]").forEach((b) => {
-    b.onclick = () => { location.hash = "#/trabajos?tab=" + b.dataset.tab + (estado ? "&estado=" + estado : ""); };
-  });
-  if (tab === "pagina") vincularTrabajoPagina(p, preguntas);
-  else vincularTrabajoLista(estado);
 }
 
 function htmlTrabajoCandidatos(candidatos, estado, conteo, totalVisibles) {
@@ -11999,9 +11991,10 @@ function htmlTrabajoCandidatos(candidatos, estado, conteo, totalVisibles) {
     ["", "En curso", totalVisibles],
     ...ESTADOS_TRABAJO.map(([k, label]) => [k, label, conteo[k] || 0]),
   ];
+  const base = "#/prospeccion?tab=postulaciones";
   return `
     <div class="toolbar" style="flex-wrap:wrap;gap:8px;margin:12px 0">
-      ${chips.map(([k, label, n]) => `<a class="btn ${estado === k ? "" : "secondary"}" href="#/trabajos?estado=${esc(k)}">${esc(label)} (${n})</a>`).join("")}
+      ${chips.map(([k, label, n]) => `<a class="btn ${estado === k ? "" : "secondary"}" href="${base}${k ? "&estado=" + esc(k) : ""}">${esc(label)} (${n})</a>`).join("")}
     </div>
     <div class="card table-wrap">
       <table>
@@ -12013,8 +12006,8 @@ function htmlTrabajoCandidatos(candidatos, estado, conteo, totalVisibles) {
             <td>${esc(etiquetaEstadoTrabajo(c.estado))}</td>
             <td class="mono">${esc(fmtFecha(c.creado_en))}</td>
             <td>${c.ultimo_seguimiento ? esc(fmtFecha(c.ultimo_seguimiento)) + " · " + esc(c.notas) + " nota(s)" : "Sin notas"}</td>
-            <td><a class="btn secondary" href="#/trabajos?id=${c.id}">Abrir</a></td>
-          </tr>`).join("") || `<tr><td colspan="6" class="empty">No hay candidatos en esta lista.</td></tr>`}
+            <td><a class="btn secondary" href="${base}&postulacion=${c.id}">Abrir</a></td>
+          </tr>`).join("") || `<tr><td colspan="6" class="empty">Todavía no hay postulaciones.</td></tr>`}
         </tbody>
       </table>
     </div>`;
@@ -12121,13 +12114,13 @@ function vincularTrabajoPagina() {
 }
 
 async function vistaTrabajoCandidato(id) {
-  setNav("trabajos");
+  setNav("postulaciones");
   const data = await api("/api/empleo/candidatos/" + id);
   const c = data.candidato;
   const respuestas = data.respuestas || [];
   const notas = data.seguimiento || [];
   $("#view").innerHTML = `
-    <p class="crumb"><a href="#/trabajos">Trabajos</a> · ${esc(c.nombre)}</p>
+    <p class="crumb"><a href="#/prospeccion?tab=postulaciones">← Postulaciones</a> · ${esc(c.nombre)}</p>
     <div class="page-head">
       <div>
         <h1>${esc(c.nombre)}</h1>
