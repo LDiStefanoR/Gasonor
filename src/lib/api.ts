@@ -287,10 +287,11 @@ export async function handleApi(ctx: APIContext) {
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     console.error("[api]", ctx.request.method, ctx.url.pathname, msg);
-    if (/DATABASE_URL|TURSO_|Faltan TURSO|SQLITE/i.test(msg)) {
+    if (/Faltan TURSO_DATABASE_URL|Faltan TURSO_AUTH_TOKEN/i.test(msg)) {
       return err("Base de datos no configurada en el servidor. Revisá TURSO_DATABASE_URL y TURSO_AUTH_TOKEN.", 503);
     }
-    return err("Error interno del servidor.", 500);
+    const limpio = msg.replace(/https?:\/\/\S+/gi, "").replace(/libsql:\/\/\S+/gi, "").replace(/\s+/g, " ").trim();
+    return err(limpio.slice(0, 280) || "Error interno del servidor.", 500);
   }
 }
 
