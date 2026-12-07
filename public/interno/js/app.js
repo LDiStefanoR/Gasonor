@@ -3084,6 +3084,7 @@ async function vistaConfig() {
           <button class="btn" type="submit">Guardar credenciales</button>
           <button class="btn secondary" type="button" id="btn-afip-probar">Probar conexión</button>
         </div>
+        <p id="afip-prueba" class="lead" style="white-space:pre-wrap;margin:12px 0 0"></p>
       </form>
     </div>
     <div class="card" style="max-width:720px;margin-top:16px">
@@ -3149,12 +3150,14 @@ async function vistaConfig() {
         r.emisor === "responsable_inscripto" ? "RI (factura A/B)" : r.emisor || "",
         r.cuit ? "CUIT " + r.cuit : "",
         r.pto ? "PV " + r.pto : "",
-        Array.isArray(r.puntos_venta) && r.puntos_venta.length ? "PV WS " + r.puntos_venta.join(", ") : "",
+        Array.isArray(r.puntos_venta) && r.puntos_venta.length ? "PV WS " + r.puntos_venta.join(", ") : "PV WS (ninguno)",
         r.appserver ? "WSFE " + r.appserver : "",
         r.ultimo_factura_a !== "" && r.ultimo_factura_a != null ? "última A " + r.ultimo_factura_a : "",
         r.ultimo_factura_b !== "" && r.ultimo_factura_b != null ? "última B " + r.ultimo_factura_b : "",
         r.ultimo_error || "",
       ].filter(Boolean);
+      const prueba = $("#afip-prueba");
+      if (prueba) prueba.textContent = partes.join("\n");
       toast("AFIP: " + partes.join(" · "));
     } catch (err) { toast(err.message, true); }
   };
