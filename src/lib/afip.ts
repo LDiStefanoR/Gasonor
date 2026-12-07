@@ -476,6 +476,13 @@ function emisorEsMonotributo(cfg: AfipCfg) {
 
 type PtoVtaAfip = { nro: number; emision: string; bloqueado: boolean; baja: string };
 
+/** AFIP manda la palabra NULL (o ceros) cuando el punto sigue activo. */
+function fechaBajaReal(valor: string) {
+  const v = String(valor || "").trim();
+  if (!v || /^(null|nil|n\/a|na|0+|0000-?00-?00)$/i.test(v)) return "";
+  return v;
+}
+
 export async function listarPuntosVenta(cfg: AfipCfg): Promise<PtoVtaAfip[]> {
   const root = await wsfe(cfg, "", "FEParamGetPtosVenta");
   const out: PtoVtaAfip[] = [];
@@ -486,7 +493,7 @@ export async function listarPuntosVenta(cfg: AfipCfg): Promise<PtoVtaAfip[]> {
       nro,
       emision: uno(b, "EmisionTipo") || "",
       bloqueado: (uno(b, "Bloqueado") || "N").toUpperCase() === "S",
-      baja: uno(b, "FchBaja") || "",
+      baja: fechaBajaReal(uno(b, "FchBaja") || ""),
     });
   }
   return out;
@@ -497,7 +504,10 @@ async function resolverPtoVta(cfg: AfipCfg, _fijo = false) {
     const ptos = await listarPuntosVenta(cfg);
     const ok = ptos.some((p) => p.nro === cfg.pto && !p.bloqueado && !p.baja);
     if (ptos.length && !ok) {
-      throw new AfipError(`ARCA no tiene activo el punto de venta ${cfg.pto}.`);
+      const vio = ptos
+        .map((p) => `${p.nro}${p.bloqueado ? " bloqueado" : ""}${p.baja ? " baja " + p.baja : ""}${p.emision ? " " + p.emision : ""}`)
+        .join(", ");
+      throw new AfipError(`ARCA no tiene activo el punto de venta ${cfg.pto}. Vio: ${vio}`);
     }
   } catch (e) {
     if (e instanceof AfipError) throw e;
