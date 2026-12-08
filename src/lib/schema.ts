@@ -137,7 +137,7 @@ CREATE INDEX IF NOT EXISTS idx_art_codprov ON articulos(codigo_proveedor);
 CREATE INDEX IF NOT EXISTS idx_mov_fecha ON movimientos(fecha);
 `;
 
-const SCHEMA_VER = "15";
+const SCHEMA_VER = "16";
 let ready = false;
 
 function ahora() {
@@ -179,6 +179,10 @@ export async function ensureSchema() {
     "ALTER TABLE reparto_paradas ADD COLUMN completada_en TEXT",
     "ALTER TABLE reparto_paradas ADD COLUMN completada_por INTEGER",
     "ALTER TABLE reparto_paradas ADD COLUMN comentario TEXT",
+    "ALTER TABLE reparto_paradas ADD COLUMN lugar TEXT",
+    "ALTER TABLE reparto_paradas ADD COLUMN direccion TEXT",
+    "ALTER TABLE reparto_paradas ADD COLUMN localidad TEXT",
+    "ALTER TABLE reparto_paradas ADD COLUMN telefono TEXT",
     "ALTER TABLE proveedores ADD COLUMN cuit TEXT",
     "ALTER TABLE proveedores ADD COLUMN fantasia TEXT",
     "ALTER TABLE proveedores ADD COLUMN condicion_iva TEXT",

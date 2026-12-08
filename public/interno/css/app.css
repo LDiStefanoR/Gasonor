@@ -122,7 +122,8 @@ button.nav-label:hover { background: rgba(255,255,255,0.06); color: #ebe4d6; }
   color: #c9c0b0;
 }
 .nav-group.acordeon.open button.nav-label::after { content: "▾"; }
-.nav-group.acordeon:not(.open) .nav-sub { display: none; }
+.nav-group.acordeon:not(.open) > .nav-sub { display: none; }
+.nav-sub .nav-group.acordeon > .nav-label { padding-left: 18px; font-size: 0.92rem; }
 .nav-sub {
   display: flex;
   flex-direction: column;

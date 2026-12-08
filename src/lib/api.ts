@@ -19,7 +19,7 @@ import { ensureEmpleo, handleEmpleo } from "./empleo";
 
 const ESTADOS = ["vacio", "en_planta", "cargado", "en_cliente"] as const;
 const CAMPOS_REPARTO = ["direccion", "telefono", "localidad", "tubos"] as const;
-const TAREAS = ["recarga_propios", "recambio_gn", "retiro_equipo", "entrega_equipo", "tarea"];
+const TAREAS = ["dejar", "retirar", "cargar", "tarea", "recarga_propios", "recambio_gn", "retiro_equipo", "entrega_equipo"];
 const TRANS: Record<string, [string, string, string]> = {
   "enviar-planta": ["vacio", "en_planta", "PLANSALI"],
   "recibir-planta": ["en_planta", "cargado", "PLANENTR"],
@@ -2499,12 +2499,26 @@ async function handleApiInner(ctx: APIContext) {
       (SELECT COUNT(*) FROM reparto_paradas rp WHERE rp.reparto_id=r.id) AS paradas_total,
       (SELECT COUNT(*) FROM reparto_paradas rp WHERE rp.reparto_id=r.id AND IFNULL(rp.completada,0)=1) AS paradas_hechas
       FROM repartos r LEFT JOIN usuarios u ON u.id=r.usuario_id`;
-    const args: number[] = [];
+    const args: Array<number | string> = [];
+    const where: string[] = [];
     if (u.rol === "reparto") {
-      sql += " WHERE r.usuario_id=? OR r.usuario_id IS NULL";
-      args.push(u.id);
+      where.push("r.usuario_id=?");
+      where.push("substr(r.fecha,1,10)=?");
+      args.push(u.id, hoy());
+    } else {
+      const desde = String(q.get("desde") || "").slice(0, 10);
+      const hasta = String(q.get("hasta") || "").slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(desde)) {
+        where.push("r.fecha>=?");
+        args.push(desde);
+      }
+      if (/^\d{4}-\d{2}-\d{2}$/.test(hasta)) {
+        where.push("r.fecha<=?");
+        args.push(hasta);
+      }
     }
-    sql += " ORDER BY r.fecha DESC, r.id DESC LIMIT 60";
+    if (where.length) sql += " WHERE " + where.join(" AND ");
+    sql += " ORDER BY r.fecha DESC, r.id DESC LIMIT 400";
     return json({ ok: true, repartos: await all(sql, args) });
   }
 
@@ -2517,8 +2531,10 @@ async function handleApiInner(ctx: APIContext) {
     if (!row) return err("Parada no encontrada.", 404);
     const rep = await one("SELECT * FROM repartos WHERE id=?", [rid]);
     if (!rep) return err("Reparto no encontrado.", 404);
-    if (u.rol === "reparto" && rep.usuario_id != null && Number(rep.usuario_id) !== Number(u.id)) {
-      return err("Este reparto no está asignado a tu usuario.", 403);
+    if (u.rol === "reparto") {
+      if (Number(rep.usuario_id) !== Number(u.id) || String(rep.fecha || "").slice(0, 10) !== hoy()) {
+        return err("Solo podés ver las tareas que te asignaron para hoy.", 403);
+      }
     }
     const data = await body(ctx);
     if ("comentario" in data) {
@@ -2563,6 +2579,11 @@ async function handleApiInner(ctx: APIContext) {
       [rid],
     );
     if (!r) return err("Reparto no encontrado.", 404);
+    if (u.rol === "reparto") {
+      if (Number(r.usuario_id) !== Number(u.id) || String(r.fecha || "").slice(0, 10) !== hoy()) {
+        return err("Solo podés ver las tareas que te asignaron para hoy.", 403);
+      }
+    }
     const raw = await one("SELECT valor FROM config WHERE clave='reparto_campos'");
     const campos = raw?.valor ? JSON.parse(String(raw.valor)) : {};
     return json({ ok: true, reparto: r, paradas: await paradasDe(rid, campos, u.rol) });
@@ -2581,13 +2602,16 @@ async function handleApiInner(ctx: APIContext) {
     const paradas = (data.paradas || []) as Record<string, unknown>[];
     let i = 1;
     for (const parada of paradas) {
-      const cid = Number(parada.cliente_id);
-      if (!cid) continue;
-      const pc = await run("INSERT INTO reparto_paradas (reparto_id, cliente_id, orden) VALUES (?,?,?)", [
-        rid,
-        cid,
-        Number(parada.orden || i),
-      ]);
+      const cid = Number(parada.cliente_id) || 0;
+      const lugar = String(parada.lugar || parada.nombre || "").trim();
+      const direccion = String(parada.direccion || "").trim();
+      const localidad = String(parada.localidad || "").trim();
+      const telefono = String(parada.telefono || "").trim();
+      if (!cid && !lugar) continue;
+      const pc = await run(
+        "INSERT INTO reparto_paradas (reparto_id, cliente_id, orden, lugar, direccion, localidad, telefono) VALUES (?,?,?,?,?,?,?)",
+        [rid, cid, Number(parada.orden || i), lugar || null, direccion || null, localidad || null, telefono || null],
+      );
       const pid = Number(pc.lastInsertRowid);
       for (const tar of (parada.tareas || []) as Record<string, unknown>[]) {
         const tipo = TAREAS.includes(String(tar.tipo)) ? String(tar.tipo) : "tarea";
@@ -2918,19 +2942,31 @@ async function guardarDocumento(u: Usuario, tipo: string, data: Record<string, u
 async function paradasDe(rid: number, campos: Record<string, boolean>, rol: string) {
   const paradas = [];
   for (const p of await all(
-    `SELECT rp.*, c.nombre, c.direccion, c.telefono, c.localidad, c.codigo
-     FROM reparto_paradas rp JOIN clientes c ON c.id=rp.cliente_id
+    `SELECT rp.id, rp.reparto_id, rp.cliente_id, rp.orden, rp.completada, rp.completada_en,
+            rp.completada_por, rp.comentario, rp.lugar, rp.direccion AS lugar_direccion,
+            rp.localidad AS lugar_localidad, rp.telefono AS lugar_telefono,
+            c.nombre AS cli_nombre, c.direccion AS cli_direccion, c.telefono AS cli_telefono,
+            c.localidad AS cli_localidad, c.codigo
+     FROM reparto_paradas rp
+     LEFT JOIN clientes c ON c.id=rp.cliente_id AND rp.cliente_id>0
      WHERE rp.reparto_id=? ORDER BY rp.orden, rp.id`,
     [rid],
   )) {
-    const item: Record<string, unknown> = { ...p };
+    const conCliente = Number(p.cliente_id) > 0;
+    const item: Record<string, unknown> = {
+      ...p,
+      nombre: conCliente ? (p.cli_nombre || p.lugar || "Cliente") : (p.lugar || "Parada"),
+      direccion: conCliente ? (p.cli_direccion || "") : (p.lugar_direccion || ""),
+      telefono: conCliente ? (p.cli_telefono || "") : (p.lugar_telefono || ""),
+      localidad: conCliente ? (p.cli_localidad || "") : (p.lugar_localidad || ""),
+    };
     if (rol === "reparto") {
       if (!campos.direccion) item.direccion = "";
       if (!campos.telefono) item.telefono = "";
       if (!campos.localidad) item.localidad = "";
     }
     item.tareas = await all("SELECT * FROM reparto_tareas WHERE parada_id=? ORDER BY id", [Number(p.id)]);
-    if (rol !== "reparto" || campos.tubos) {
+    if (conCliente && (rol !== "reparto" || campos.tubos)) {
       item.tubos = await all(
         `SELECT t.numero, t.codigo_proveedor, a.descripcion FROM tubos t JOIN articulos a ON a.id=t.articulo_id
          WHERE t.cliente_id=? AND t.estado='en_cliente' AND t.activo=1`,

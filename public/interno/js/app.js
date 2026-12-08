@@ -550,12 +550,13 @@ function setNav(name) {
     const on = a.dataset.nav === name;
     a.classList.toggle("active", on);
     if (on) {
-      const g = a.closest(".nav-group.acordeon");
-      if (g) {
+      let g = a.closest(".nav-group.acordeon");
+      while (g) {
         g.classList.add("open");
         if (g.dataset.acordeon) {
           try { localStorage.setItem("gasonor-nav-" + g.dataset.acordeon, "1"); } catch (_) { /* ignore */ }
         }
+        g = g.parentElement ? g.parentElement.closest(".nav-group.acordeon") : null;
       }
     }
   });
@@ -819,15 +820,14 @@ async function vistaInicio() {
     const hoy = hoyInput();
     const lista = data.repartos || [];
     const deHoy = lista.filter((r) => String(r.fecha || "").slice(0, 10) === hoy);
-    const base = deHoy.length ? deHoy : (lista[0] ? [lista[0]] : []);
     let hechas = 0;
     let total = 0;
-    base.forEach((r) => {
+    deHoy.forEach((r) => {
       hechas += Number(r.paradas_hechas || 0);
       total += Number(r.paradas_total || 0);
     });
     const pendientes = Math.max(0, total - hechas);
-    const verId = deHoy[0]?.id || lista[0]?.id;
+    const verId = deHoy[0]?.id;
     const saludo = (() => {
       const h = new Date().getHours();
       if (h < 12) return "Buenos días";
@@ -846,18 +846,18 @@ async function vistaInicio() {
       </div>
       <div class="quick-row no-print">
         <a class="quick" style="background:#2b5d8a;grid-column:1/-1" href="${verId ? `#/reparto?ver=${verId}` : "#/reparto"}">
-          ${verId ? (deHoy.length ? "Abrir hoja de hoy" : "Abrir hoja de ruta") : "Ver repartos"}
+          ${verId ? "Abrir tareas de hoy" : "Ver el reparto de hoy"}
         </a>
         <a class="quick green" href="#/cliente/despacho">Despacho a cliente</a>
         <a class="quick red" href="#/cliente/recepcion">Recepción de cliente</a>
       </div>
       <div class="card" style="margin-top:12px">
-        <h3>Tus hojas</h3>
-        ${lista.slice(0, 5).map((r) => {
+        <h3>Hoy</h3>
+        ${deHoy.length ? deHoy.map((r) => {
           const av = avanceReparto(r);
-          return `<p><a href="#/reparto?ver=${r.id}">${fmtFecha(r.fecha)} · ${esc(r.estado)} · ${Number(r.paradas_hechas || 0)}/${Number(r.paradas_total || 0)}</a>
-            ${av.ok ? "" : ` <span class="badge badge-warn-rep">${esc(av.texto)}</span>`}</p>`;
-        }).join("") || "<p class='empty'>Todavía no tenés hoja de ruta asignada.</p>"}
+          return `<p><a href="#/reparto?ver=${r.id}">${fmtFecha(r.fecha)} · ${Number(r.paradas_hechas || 0)}/${Number(r.paradas_total || 0)} paradas</a>
+            <span class="badge ${av.clase}">${esc(av.texto)}</span></p>`;
+        }).join("") : "<p class='empty'>Hoy no tenés tareas asignadas.</p>"}
       </div>`;
     const btnUbi = $("#btn-ubicacion");
     if (btnUbi) btnUbi.onclick = () => pedirUbicacion(true);
@@ -2977,6 +2977,52 @@ async function vistaInforme(params) {
     e.preventDefault();
     const fd = new FormData(e.target);
     location.hash = `#/informe?desde=${fd.get("desde")}&hasta=${fd.get("hasta")}&tipo=${fd.get("tipo")}`;
+  };
+}
+
+async function descargarLibroIva(desde, hasta, boton) {
+  if (boton) boton.disabled = true;
+  try {
+    const r = await fetch("/api/caja/libro-iva?desde=" + encodeURIComponent(desde) + "&hasta=" + encodeURIComponent(hasta));
+    if (!r.ok) {
+      const j = await r.json().catch(() => ({}));
+      toast(j.error || "No se pudo armar el libro de IVA", true);
+      return;
+    }
+    const blob = await r.blob();
+    const cd = r.headers.get("Content-Disposition") || "";
+    const m = cd.match(/filename="?([^";]+)"?/i);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = m ? m[1] : "COMP_LID_ALI.TXT";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(a.href);
+    toast("Listo el archivo para el estudio");
+  } catch (err) {
+    toast(err.message || "No se pudo armar el libro de IVA", true);
+  } finally {
+    if (boton) boton.disabled = false;
+  }
+}
+
+function vistaLibroIva(params) {
+  setNav("informe-iva");
+  const desde = params.get("desde") || primerDiaMes();
+  const hasta = params.get("hasta") || hoyInput();
+  app().innerHTML = `
+    <h1>Libro de IVA</h1>
+    <p class="lead">Arma el archivo de alícuotas que se le pasa al estudio, con las facturas que tienen CAE en el período. El nombre sale como COMP_LID_ALI_MES y el número del mes.</p>
+    <form id="form-libro-iva" class="toolbar">
+      <div class="field"><label>Desde</label><input name="desde" type="date" value="${esc(desde)}" required></div>
+      <div class="field"><label>Hasta</label><input name="hasta" type="date" value="${esc(hasta)}" required></div>
+      <button class="btn copper" type="submit" id="btn-libro-iva">Descargar TXT</button>
+    </form>`;
+  $("#form-libro-iva").onsubmit = (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    descargarLibroIva(fd.get("desde"), fd.get("hasta"), $("#btn-libro-iva"));
   };
 }
 
@@ -5266,6 +5312,21 @@ async function vistaConfirmarCliente(modo, clienteId) {
   };
 }
 
+const TAREA_REP = {
+  dejar: "Dejar",
+  retirar: "Retirar",
+  cargar: "Cargar",
+  tarea: "Tarea",
+  recarga_propios: "Recarga envases propios",
+  recambio_gn: "Recambio GN",
+  retiro_equipo: "Retiro de equipo",
+  entrega_equipo: "Entrega de equipo",
+};
+
+function labelTareaRep(tipo) {
+  return TAREA_REP[tipo] || tipo || "Tarea";
+}
+
 function avanceReparto(r) {
   const hechas = Number(r.paradas_hechas || 0);
   const total = Number(r.paradas_total || 0);
@@ -5315,7 +5376,8 @@ function htmlRepartoSubnav(activo) {
   if (!puede("admin")) return "";
   return `
     <div class="tabs repto-tabs">
-      <a class="${activo === "lista" ? "active" : ""}" href="#/reparto">📋 Hojas de ruta</a>
+      <a class="${activo === "lista" ? "active" : ""}" href="#/reparto">📋 Hoy</a>
+      <a class="${activo === "historial" ? "active" : ""}" href="#/reparto/historial">🕘 Historial</a>
       <a class="${activo === "mapa" ? "active" : ""}" href="#/reparto/mapa">📍 Localizar camión</a>
       <a class="${activo === "permisos" ? "active" : ""}" href="#/reparto/permisos">⚙️ Qué ve el chofer</a>
       <a class="${activo === "nuevo" ? "active" : ""}" href="#/reparto/nuevo">➕ Armar del día</a>
@@ -5331,9 +5393,11 @@ async function vistaReparto(params) {
     api("/api/repartos"),
     puede("admin") ? api("/api/reparto/tracking?fecha=" + hoyInput()).catch(() => null) : Promise.resolve(null),
   ]);
-  const incompletos = (data.repartos || []).filter((r) => !avanceReparto(r).ok);
+  const hoy = hoyInput();
+  const delDia = (data.repartos || []).filter((r) => String(r.fecha || "").slice(0, 10) === hoy);
+  const incompletos = delDia.filter((r) => !avanceReparto(r).ok);
   app().innerHTML = `
-    <h1>Reparto</h1>
+    <h1>Reparto de hoy</h1>
     ${htmlRepartoSubnav("lista")}
     ${puede("admin") && track ? `
       <div class="card" style="margin-bottom:12px">
@@ -5351,14 +5415,14 @@ async function vistaReparto(params) {
             : "sin GPS todavía"} · <a href="#/reparto/mapa?chofer=${c.id}">Ver</a></p>`;
         }).join("") || `<p class="empty">No hay choferes de reparto.</p>`}
       </div>` : ""}
-    ${puede("admin") ? `<div class="toolbar"><a class="btn copper" href="#/reparto/nuevo">Armar reparto del día</a></div>` : ""}
+    ${puede("admin") ? `<div class="toolbar"><a class="btn copper" href="#/reparto/nuevo">Armar reparto del día</a><a class="btn secondary" href="#/reparto/historial">Historial de repartos</a></div>` : ""}
     ${incompletos.length
-      ? `<div class="alerta-reparto" role="alert">⚠ ${incompletos.length} reparto(s) con paradas sin marcar como hechas.</div>`
+      ? `<div class="alerta-reparto" role="alert">⚠ Hoy hay ${incompletos.length} reparto(s) con paradas sin marcar.</div>`
       : ""}
     <div class="card table-wrap">
-      ${data.repartos.length ? `<table>
+      ${delDia.length ? `<table>
         <thead><tr><th>Fecha</th><th>Chofer</th><th>Estado</th><th>Paradas</th><th>Avance</th><th></th></tr></thead>
-        <tbody>${data.repartos.map((r) => {
+        <tbody>${delDia.map((r) => {
           const av = avanceReparto(r);
           return `
           <tr class="${av.ok ? "" : "fila-reparto-pend"}">
@@ -5370,11 +5434,11 @@ async function vistaReparto(params) {
             <td class="actions">
               <a class="btn" href="#/reparto?ver=${r.id}">Abrir</a>
               ${puede("admin") ? `<a class="btn ghost" href="#/reparto/editar/${r.id}">Editar</a>` : ""}
-              ${!av.ok ? `<button type="button" class="btn secondary" data-rep-ok="${r.id}">✓ Completar</button>` : ""}
+              ${puede("admin") && !av.ok ? `<button type="button" class="btn secondary" data-rep-ok="${r.id}">✓ Completar</button>` : ""}
             </td>
           </tr>`;
         }).join("")}</tbody>
-      </table>` : `<p class="empty">No hay repartos cargados.</p>`}
+      </table>` : `<p class="empty">${puede("admin") ? "Hoy no hay un reparto armado." : "Hoy no tenés tareas asignadas."}</p>`}
     </div>`;
   app().querySelectorAll("[data-rep-ok]").forEach((b) => {
     b.onclick = async () => {
@@ -5386,6 +5450,54 @@ async function vistaReparto(params) {
       } catch (err) { toast(err.message, true); }
     };
   });
+}
+
+async function vistaRepartoHistorial(params) {
+  setNav("reparto");
+  const desde = params.get("desde") || "";
+  const hasta = params.get("hasta") || "";
+  const q = new URLSearchParams();
+  if (desde) q.set("desde", desde);
+  if (hasta) q.set("hasta", hasta);
+  const data = await api("/api/repartos" + (q.toString() ? "?" + q.toString() : ""));
+  const lista = data.repartos || [];
+  const incompletos = lista.filter((r) => !avanceReparto(r).ok && Number(r.paradas_total || 0) > 0);
+  app().innerHTML = `
+    <h1>Historial de repartos</h1>
+    ${htmlRepartoSubnav("historial")}
+    <p class="lead">Cada fila dice si el chofer marcó todas las paradas o si quedó alguna sin hacer.</p>
+    <p><a href="#/reparto">← Reparto de hoy</a></p>
+    <form id="form-hist-rep" class="toolbar">
+      <div class="field"><label>Desde</label><input name="desde" type="date" value="${esc(desde)}"></div>
+      <div class="field"><label>Hasta</label><input name="hasta" type="date" value="${esc(hasta)}"></div>
+      <button class="btn" type="submit">Ver período</button>
+      <a class="btn ghost" href="#/reparto/historial">Quitar fechas</a>
+    </form>
+    ${incompletos.length ? `<div class="alerta-reparto" role="alert">⚠ ${incompletos.length} reparto(s) con paradas sin marcar.</div>` : `<div class="ok-reparto">En este listado no hay paradas pendientes.</div>`}
+    <div class="card table-wrap">
+      ${lista.length ? `<table>
+        <thead><tr><th>Fecha</th><th>Chofer</th><th>Paradas</th><th>Faltan</th><th>Estado</th><th></th></tr></thead>
+        <tbody>${lista.map((r) => {
+          const av = avanceReparto(r);
+          return `<tr class="${av.ok ? "" : "fila-reparto-pend"}">
+            <td class="mono">${fmtFecha(r.fecha)}</td>
+            <td>${esc(r.chofer || "Sin asignar")}</td>
+            <td class="mono">${Number(r.paradas_hechas || 0)}/${Number(r.paradas_total || 0)}</td>
+            <td class="mono">${av.faltan}</td>
+            <td><span class="badge ${av.clase}">${esc(av.texto)}</span></td>
+            <td><a class="btn" href="#/reparto?ver=${r.id}">Ver paradas</a></td>
+          </tr>`;
+        }).join("")}</tbody>
+      </table>` : `<p class="empty">No hay repartos en ese período.</p>`}
+    </div>`;
+  $("#form-hist-rep").onsubmit = (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const p = new URLSearchParams();
+    if (fd.get("desde")) p.set("desde", fd.get("desde"));
+    if (fd.get("hasta")) p.set("hasta", fd.get("hasta"));
+    location.hash = "#/reparto/historial" + (p.toString() ? "?" + p.toString() : "");
+  };
 }
 
 function horaCorta(ts) {
@@ -5442,7 +5554,7 @@ async function vistaRepartoDetalle(id) {
         : completo
           ? `<div class="ok-reparto">✓ Todas las paradas fueron marcadas como hechas.</div>`
           : ""}
-      <p><a href="#/reparto">← Volver</a></p>
+      <p><a href="${puede("admin") && String(r.fecha || "").slice(0, 10) !== hoyInput() ? "#/reparto/historial" : "#/reparto"}">← Volver</a></p>
       ${(data.paradas || []).map((p, i) => `
         <div class="card parada-card ${p.completada ? "hecha" : "pendiente"}" style="margin-bottom:12px">
           <div class="parada-top">
@@ -5452,7 +5564,7 @@ async function vistaRepartoDetalle(id) {
               : `<span class="badge badge-warn-rep">Pendiente</span>`}
           </div>
           ${!p.completada ? `<p class="parada-aviso-pend">Esta parada aún no fue marcada como completada.</p>` : ""}
-          ${htmlResumenTubosParada(p)}
+          ${Number(p.cliente_id) > 0 ? htmlResumenTubosParada(p) : ""}
           ${p.direccion ? `<p>${esc(p.direccion)} ${esc(p.localidad || "")}</p>` : ""}
           ${p.telefono ? `<p>Tel: <a href="tel:${esc(p.telefono)}">${esc(p.telefono)}</a></p>` : ""}
           ${htmlMapaParada(p)}
@@ -5463,7 +5575,7 @@ async function vistaRepartoDetalle(id) {
                 ? `<a class="btn btn-parada-recepcion" href="#/cliente/recepcion/${p.cliente_id}">Recepción de este cliente</a>`
                 : `<span class="btn btn-parada-recepcion off" title="Sin tubos en su poder">Sin tubos para recibir</span>`}
             </div>` : ""}
-          <ul>${(p.tareas || []).map((t) => `<li>${esc({ recarga_propios: "Recarga envases propios", recambio_gn: "Recambio GN", retiro_equipo: "Retiro de equipo", entrega_equipo: "Entrega de equipo", tarea: "Tarea" }[t.tipo] || t.tipo)}${t.detalle ? " — " + esc(t.detalle) : ""}</li>`).join("")}</ul>
+          <ul>${(p.tareas || []).map((t) => `<li>${esc(labelTareaRep(t.tipo))}${t.detalle ? " — " + esc(t.detalle) : ""}</li>`).join("")}</ul>
           ${p.tubos && p.tubos.length ? `<p class="lead">Detalle: ${p.tubos.map((t) => esc(t.numero)).join(", ")}</p>` : ""}
           <div class="field parada-comentario">
             <label>Comentario / nota (opcional)</label>
@@ -5539,37 +5651,92 @@ async function vistaRepartoNuevo() {
     </form>
     <div class="card">
       <h3>Paradas</h3>
+      <p class="lead">Podés sumar un cliente o un lugar a mano, sin cliente. En cada parada marcá dejar, retirar, cargar, las tres juntas, o una tarea con texto libre.</p>
       <form id="add-par" class="toolbar">
         <div class="field" style="flex:1"><label>Buscar cliente</label><input id="q-cli" placeholder="Nombre"></div>
         <button class="btn" type="submit">Buscar</button>
       </form>
       <div id="res-cli"></div>
+      <form id="add-lugar" class="grid form" style="margin-top:12px">
+        <div class="field"><label>Lugar sin cliente</label><input name="lugar" placeholder="Obra, portería, depósito…"></div>
+        <div class="field"><label>Dirección</label><input name="direccion"></div>
+        <div class="field"><label>Localidad</label><input name="localidad"></div>
+        <div class="field"><label>Teléfono</label><input name="telefono"></div>
+        <div class="field full">
+          <label>Qué hay que hacer</label>
+          <label style="margin-right:12px"><input type="checkbox" name="dejar"> Dejar</label>
+          <label style="margin-right:12px"><input type="checkbox" name="retirar"> Retirar</label>
+          <label style="margin-right:12px"><input type="checkbox" name="cargar"> Cargar</label>
+        </div>
+        <div class="field full"><label>Tarea o nota</label><input name="nota" placeholder="Si no marcás dejar / retirar / cargar, esto queda como tarea"></div>
+        <div class="field"><button class="btn secondary" type="submit">Agregar lugar</button></div>
+      </form>
       <div id="paradas"></div>
       <button class="btn copper" type="button" id="guardar-rep">Guardar reparto</button>
     </div>`;
+  const tareasDeForm = (fd) => {
+    const nota = String(fd.get("nota") || "").trim();
+    const tareas = [];
+    ["dejar", "retirar", "cargar"].forEach((tipo) => {
+      if (fd.get(tipo)) tareas.push({ tipo, detalle: nota });
+    });
+    if (!tareas.length && nota) tareas.push({ tipo: "tarea", detalle: nota });
+    return tareas;
+  };
   const pintar = () => {
     $("#paradas").innerHTML = state._paradas.map((p, i) => `
       <div class="card" style="margin:8px 0">
         <strong>${i + 1}. ${esc(p.nombre)}</strong>
-        ${(p.tareas || []).map((t) => `<div class="lead">${esc(t.tipo)} ${esc(t.detalle || "")}</div>`).join("")}
+        ${p.direccion ? `<div class="lead">${esc(p.direccion)}${p.localidad ? " · " + esc(p.localidad) : ""}</div>` : ""}
+        <div class="toolbar" style="margin-top:8px">
+          ${["dejar", "retirar", "cargar"].map((tipo) => {
+            const on = (p.tareas || []).some((t) => t.tipo === tipo);
+            return `<button type="button" class="btn ${on ? "" : "ghost"}" data-tog="${i}" data-tipo="${tipo}">${on ? "✓ " : ""}${labelTareaRep(tipo)}</button>`;
+          }).join("")}
+          <button type="button" class="btn ghost" data-quitar="${i}">Quitar parada</button>
+        </div>
         <form data-i="${i}" class="toolbar add-tar">
-          <select name="tipo">
-            <option value="recarga_propios">Recarga envases propios</option>
-            <option value="recambio_gn">Recambio GN</option>
-            <option value="retiro_equipo">Retiro de equipo</option>
-            <option value="entrega_equipo">Entrega de equipo</option>
-            <option value="tarea">Tarea</option>
-          </select>
-          <input name="detalle" placeholder="Detalle">
+          <input name="detalle" placeholder="Tarea genérica">
           <button class="btn secondary" type="submit">Agregar tarea</button>
         </form>
-      </div>`).join("") || `<p class="empty">Agregue clientes.</p>`;
+        ${(p.tareas || []).filter((t) => t.tipo === "tarea" || !["dejar", "retirar", "cargar"].includes(t.tipo)).map((t, j) => `
+          <div class="lead">${esc(labelTareaRep(t.tipo))}${t.detalle ? " — " + esc(t.detalle) : ""}
+            <button type="button" class="btn ghost" data-del-tar="${i}" data-j="${(p.tareas || []).indexOf(t)}">Quitar</button>
+          </div>`).join("")}
+      </div>`).join("") || `<p class="empty">Todavía no hay paradas.</p>`;
+    app().querySelectorAll("[data-tog]").forEach((b) => {
+      b.onclick = () => {
+        const i = Number(b.dataset.tog);
+        const tipo = b.dataset.tipo;
+        const lista = state._paradas[i].tareas || [];
+        const ya = lista.findIndex((t) => t.tipo === tipo);
+        if (ya >= 0) lista.splice(ya, 1);
+        else lista.push({ tipo, detalle: "" });
+        state._paradas[i].tareas = lista;
+        pintar();
+      };
+    });
+    app().querySelectorAll("[data-quitar]").forEach((b) => {
+      b.onclick = () => {
+        state._paradas.splice(Number(b.dataset.quitar), 1);
+        pintar();
+      };
+    });
     app().querySelectorAll(".add-tar").forEach((f) => {
       f.onsubmit = (e) => {
         e.preventDefault();
         const i = Number(f.dataset.i);
-        const fd = new FormData(f);
-        state._paradas[i].tareas.push({ tipo: fd.get("tipo"), detalle: fd.get("detalle") });
+        const detalle = String(new FormData(f).get("detalle") || "").trim();
+        if (!detalle) { toast("Escribí la tarea", true); return; }
+        state._paradas[i].tareas.push({ tipo: "tarea", detalle });
+        pintar();
+      };
+    });
+    app().querySelectorAll("[data-del-tar]").forEach((b) => {
+      b.onclick = () => {
+        const i = Number(b.dataset.delTar);
+        const j = Number(b.dataset.j);
+        state._paradas[i].tareas.splice(j, 1);
         pintar();
       };
     });
@@ -5592,6 +5759,23 @@ async function vistaRepartoNuevo() {
         pintar();
       };
     });
+  };
+  $("#add-lugar").onsubmit = (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const lugar = String(fd.get("lugar") || "").trim();
+    if (!lugar) { toast("Escribí el lugar", true); return; }
+    state._paradas.push({
+      cliente_id: 0,
+      nombre: lugar,
+      lugar,
+      direccion: String(fd.get("direccion") || "").trim(),
+      localidad: String(fd.get("localidad") || "").trim(),
+      telefono: String(fd.get("telefono") || "").trim(),
+      tareas: tareasDeForm(fd),
+    });
+    e.target.reset();
+    pintar();
   };
   $("#guardar-rep").onclick = async () => {
     const fd = new FormData($("#form-rep"));
@@ -9718,7 +9902,6 @@ async function vistaFacturacion(params) {
         </div>
       </div>
       <a class="btn secondary" href="${hashVentas({ ...baseHash, panel: panel === "stats" ? "" : "stats" })}">${panel === "stats" ? "📋 Historial" : "📊 Estadísticas"}</a>
-      ${esAdmin ? `<button type="button" class="btn secondary" id="btn-libro-iva" title="Archivo de alícuotas para el estudio, con las facturas con CAE de este período">📄 Libro IVA</button>` : ""}
       <a class="btn ghost" href="#/deudas">📉 Deudas</a>
       <a class="btn ghost" href="#/cobrar">💵 Cobrar</a>
       ${esAdmin ? `<a class="btn ghost" href="#/caja/config">⚙ Precios</a>` : ""}
@@ -9829,33 +10012,6 @@ async function vistaFacturacion(params) {
         </tfoot>
       </table>
     </div>`;
-  $("#btn-libro-iva")?.addEventListener("click", async () => {
-    const btn = $("#btn-libro-iva");
-    if (btn) btn.disabled = true;
-    try {
-      const r = await fetch("/api/caja/libro-iva?desde=" + encodeURIComponent(desde) + "&hasta=" + encodeURIComponent(hasta));
-      if (!r.ok) {
-        const j = await r.json().catch(() => ({}));
-        toast(j.error || "No se pudo armar el libro de IVA", true);
-        return;
-      }
-      const blob = await r.blob();
-      const cd = r.headers.get("Content-Disposition") || "";
-      const m = cd.match(/filename="?([^";]+)"?/i);
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = m ? m[1] : "COMP_LID_ALI.TXT";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(a.href);
-      toast("Listo el archivo para el estudio");
-    } catch (err) {
-      toast(err.message || "No se pudo armar el libro de IVA", true);
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-  });
   $("#form-hist-filtros").onsubmit = (e) => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(e.target).entries());
@@ -12360,7 +12516,11 @@ async function route() {
       if (tipo === "planta" && !puede("admin", "despacho")) return vistaInicio();
       return vistaEnvios(tipo);
     }
-    if (seccion === "informe") return vistaInforme(params);
+    if (seccion === "informe" || seccion === "informes") {
+      if (!puede("admin")) return vistaInicio();
+      if (seccion === "informes" && parts[1] === "iva") return vistaLibroIva(params);
+      return vistaInforme(params);
+    }
     if (seccion === "movimientos") return vistaMovimientos(params);
     if (seccion === "config") return vistaConfig();
     if (seccion === "proveedores") {
@@ -12410,12 +12570,14 @@ async function route() {
       return elegirClienteOp("despacho");
     }
     if (seccion === "reparto") {
+      if (!puede("admin", "reparto")) return vistaInicio();
+      if (parts[1] === "nuevo" || parts[1] === "permisos" || parts[1] === "historial" || parts[1] === "mapa") {
+        if (!puede("admin")) return vistaReparto(params);
+      }
       if (parts[1] === "nuevo") return vistaRepartoNuevo();
       if (parts[1] === "permisos") return vistaRepartoPermisos();
-      if (parts[1] === "mapa") {
-        if (!puede("admin")) return vistaInicio();
-        return vistaRepartoMapa(params);
-      }
+      if (parts[1] === "historial") return vistaRepartoHistorial(params);
+      if (parts[1] === "mapa") return vistaRepartoMapa(params);
       return vistaReparto(params);
     }
     return vistaInicio();
