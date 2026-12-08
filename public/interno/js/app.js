@@ -9718,6 +9718,7 @@ async function vistaFacturacion(params) {
         </div>
       </div>
       <a class="btn secondary" href="${hashVentas({ ...baseHash, panel: panel === "stats" ? "" : "stats" })}">${panel === "stats" ? "📋 Historial" : "📊 Estadísticas"}</a>
+      ${esAdmin ? `<button type="button" class="btn secondary" id="btn-libro-iva" title="Archivo de alícuotas para el estudio, con las facturas con CAE de este período">📄 Libro IVA</button>` : ""}
       <a class="btn ghost" href="#/deudas">📉 Deudas</a>
       <a class="btn ghost" href="#/cobrar">💵 Cobrar</a>
       ${esAdmin ? `<a class="btn ghost" href="#/caja/config">⚙ Precios</a>` : ""}
@@ -9828,6 +9829,33 @@ async function vistaFacturacion(params) {
         </tfoot>
       </table>
     </div>`;
+  $("#btn-libro-iva")?.addEventListener("click", async () => {
+    const btn = $("#btn-libro-iva");
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch("/api/caja/libro-iva?desde=" + encodeURIComponent(desde) + "&hasta=" + encodeURIComponent(hasta));
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        toast(j.error || "No se pudo armar el libro de IVA", true);
+        return;
+      }
+      const blob = await r.blob();
+      const cd = r.headers.get("Content-Disposition") || "";
+      const m = cd.match(/filename="?([^";]+)"?/i);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = m ? m[1] : "COMP_LID_ALI.TXT";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(a.href);
+      toast("Listo el archivo para el estudio");
+    } catch (err) {
+      toast(err.message || "No se pudo armar el libro de IVA", true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
   $("#form-hist-filtros").onsubmit = (e) => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(e.target).entries());

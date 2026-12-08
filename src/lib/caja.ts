@@ -1,6 +1,7 @@
 import type { APIContext } from "astro";
 import { all, one, run } from "./db";
 import { puede, type Usuario } from "./auth";
+import { armarLibroIva, nombreLibroIva } from "./libroIva";
 
 const GASES: [string, string, number][] = [
   ["oxigeno", "Oxígeno", 1],
@@ -1286,6 +1287,23 @@ export async function handleCaja(
       headers: {
         "Content-Type": "text/csv; charset=utf-8",
         "Content-Disposition": `attachment; filename=caja-${desde}_${hasta}.csv`,
+      },
+    });
+  }
+
+  if (key === "GET /api/caja/libro-iva") {
+    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    let desde = parseFecha(q.get("desde") || `${hoy().slice(0, 8)}01`);
+    let hasta = parseFecha(q.get("hasta") || hoy());
+    if (hasta < desde) [desde, hasta] = [hasta, desde];
+    const cuerpo = await armarLibroIva(desde, hasta);
+    if (!cuerpo) return err("No hay facturas con CAE en ese período.");
+    const nombre = nombreLibroIva(desde, hasta);
+    return new Response(cuerpo, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${nombre}"`,
       },
     });
   }
