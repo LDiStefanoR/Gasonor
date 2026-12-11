@@ -16,6 +16,7 @@ import { ensureSchema } from "./schema";
 import { ensureCaja, handleCaja } from "./caja";
 import { ensureProspeccion, handleProspeccion } from "./prospeccion";
 import { ensureEmpleo, handleEmpleo } from "./empleo";
+import { ensureEmpleados, handleEmpleados } from "./empleados";
 
 const ESTADOS = ["vacio", "en_planta", "cargado", "en_cliente"] as const;
 const CAMPOS_REPARTO = ["direccion", "telefono", "localidad", "tubos"] as const;
@@ -339,6 +340,12 @@ async function handleApiInner(ctx: APIContext) {
     if (r) return r;
   }
 
+  if (path === "/api/empleados" || path.startsWith("/api/empleados/")) {
+    await ensureEmpleados();
+    const r = await handleEmpleados(ctx, u, method, path);
+    if (r) return r;
+  }
+
   if (key === "POST /api/login") {
     const data = await body(ctx);
     const user = String(data.usuario || "").trim().toLowerCase();
@@ -599,8 +606,8 @@ async function handleApiInner(ctx: APIContext) {
         where.push("c.nombre LIKE ?");
         args.push(like);
       } else if (campo === "direccion") {
-        where.push("(IFNULL(c.direccion,'') LIKE ? OR IFNULL(c.localidad,'') LIKE ? OR IFNULL(c.provincia,'') LIKE ?)");
-        args.push(like, like, like);
+        where.push("(IFNULL(c.direccion,'') LIKE ? OR IFNULL(c.direccion_reparto,'') LIKE ? OR IFNULL(c.direccion_facturacion,'') LIKE ? OR IFNULL(c.localidad,'') LIKE ? OR IFNULL(c.provincia,'') LIKE ?)");
+        args.push(like, like, like, like, like);
       } else if (campo === "cuit") {
         where.push("REPLACE(REPLACE(IFNULL(c.cuit,''),'-',''),' ','') LIKE ?");
         args.push(`%${qq.replace(/\D/g, "")}%`);
@@ -2626,6 +2633,51 @@ async function handleApiInner(ctx: APIContext) {
     return json({ ok: true, id: rid });
   }
 
+  const rPut = path.match(/^\/api\/repartos\/(\d+)$/);
+  if (rPut && method === "PUT") {
+    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    const rid = Number(rPut[1]);
+    const rep = await one("SELECT * FROM repartos WHERE id=?", [rid]);
+    if (!rep) return err("Reparto no encontrado.", 404);
+    const data = await body(ctx);
+    const fecha = parseFecha(data.fecha as string);
+    const usuario_id = data.usuario_id ? Number(data.usuario_id) : null;
+    await run(
+      "UPDATE repartos SET fecha=?, usuario_id=?, observaciones=? WHERE id=?",
+      [fecha, usuario_id, String(data.observaciones || "").trim() || null, rid],
+    );
+    const viejas = await all("SELECT id FROM reparto_paradas WHERE reparto_id=?", [rid]);
+    for (const p of viejas) {
+      await run("DELETE FROM reparto_tareas WHERE parada_id=?", [Number(p.id)]);
+    }
+    await run("DELETE FROM reparto_paradas WHERE reparto_id=?", [rid]);
+    const paradas = (data.paradas || []) as Record<string, unknown>[];
+    let i = 1;
+    for (const parada of paradas) {
+      const cid = Number(parada.cliente_id) || 0;
+      const lugar = String(parada.lugar || parada.nombre || "").trim();
+      const direccion = String(parada.direccion || "").trim();
+      const localidad = String(parada.localidad || "").trim();
+      const telefono = String(parada.telefono || "").trim();
+      if (!cid && !lugar) continue;
+      const pc = await run(
+        "INSERT INTO reparto_paradas (reparto_id, cliente_id, orden, lugar, direccion, localidad, telefono) VALUES (?,?,?,?,?,?,?)",
+        [rid, cid, Number(parada.orden || i), lugar || null, direccion || null, localidad || null, telefono || null],
+      );
+      const pid = Number(pc.lastInsertRowid);
+      for (const tar of (parada.tareas || []) as Record<string, unknown>[]) {
+        const tipo = TAREAS.includes(String(tar.tipo)) ? String(tar.tipo) : "tarea";
+        await run("INSERT INTO reparto_tareas (parada_id, tipo, detalle) VALUES (?,?,?)", [
+          pid,
+          tipo,
+          String(tar.detalle || "").trim(),
+        ]);
+      }
+      i += 1;
+    }
+    return json({ ok: true, id: rid });
+  }
+
   return err("Ruta no encontrada.", 404);
 }
 
@@ -2945,20 +2997,21 @@ async function paradasDe(rid: number, campos: Record<string, boolean>, rol: stri
     `SELECT rp.id, rp.reparto_id, rp.cliente_id, rp.orden, rp.completada, rp.completada_en,
             rp.completada_por, rp.comentario, rp.lugar, rp.direccion AS lugar_direccion,
             rp.localidad AS lugar_localidad, rp.telefono AS lugar_telefono,
-            c.nombre AS cli_nombre, c.direccion AS cli_direccion, c.telefono AS cli_telefono,
-            c.localidad AS cli_localidad, c.codigo
+            c.nombre AS cli_nombre, c.direccion AS cli_direccion, c.direccion_reparto AS cli_dir_reparto,
+            c.telefono AS cli_telefono, c.localidad AS cli_localidad, c.codigo
      FROM reparto_paradas rp
      LEFT JOIN clientes c ON c.id=rp.cliente_id AND rp.cliente_id>0
      WHERE rp.reparto_id=? ORDER BY rp.orden, rp.id`,
     [rid],
   )) {
     const conCliente = Number(p.cliente_id) > 0;
+    const dirCliente = String(p.lugar_direccion || p.cli_dir_reparto || p.cli_direccion || "").trim();
     const item: Record<string, unknown> = {
       ...p,
       nombre: conCliente ? (p.cli_nombre || p.lugar || "Cliente") : (p.lugar || "Parada"),
-      direccion: conCliente ? (p.cli_direccion || "") : (p.lugar_direccion || ""),
-      telefono: conCliente ? (p.cli_telefono || "") : (p.lugar_telefono || ""),
-      localidad: conCliente ? (p.cli_localidad || "") : (p.lugar_localidad || ""),
+      direccion: conCliente ? dirCliente : (p.lugar_direccion || ""),
+      telefono: conCliente ? (p.cli_telefono || p.lugar_telefono || "") : (p.lugar_telefono || ""),
+      localidad: conCliente ? "" : (p.lugar_localidad || ""),
     };
     if (rol === "reparto") {
       if (!campos.direccion) item.direccion = "";

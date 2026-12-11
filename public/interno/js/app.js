@@ -5388,7 +5388,7 @@ async function vistaReparto(params) {
   setNav("reparto");
   const id = params.get("ver");
   if (id) return vistaRepartoDetalle(id);
-  if (params.get("editar")) return vistaRepartoNuevo(params);
+  if (params.get("editar")) return vistaRepartoNuevo(params.get("editar"));
   const [data, track] = await Promise.all([
     api("/api/repartos"),
     puede("admin") ? api("/api/reparto/tracking?fecha=" + hoyInput()).catch(() => null) : Promise.resolve(null),
@@ -5629,82 +5629,170 @@ async function vistaRepartoDetalle(id) {
   pintar();
 }
 
-async function vistaRepartoNuevo() {
-  setNav("reparto");
-  const [usus, campos, track] = await Promise.all([
-    api("/api/usuarios").catch(() => ({ usuarios: [] })),
-    api("/api/reparto/campos"),
-    api("/api/reparto/tracking?fecha=" + hoyInput()).catch(() => null),
-  ]);
-  const choferes = (usus.usuarios || []).filter((u) => u.rol === "reparto" || u.rol === "admin");
-  state._paradas = [];
-  app().innerHTML = `
-    <h1>Armar reparto del día</h1>
-    <p><a href="#/reparto">← Repartos</a> · <a href="#/reparto/mapa">Ver recorrido en el mapa</a></p>
-    <div id="track-box">${track ? htmlTrackingChoferes(track) : ""}</div>
-    <form id="form-rep" class="card grid form">
-      <div class="field"><label>Fecha</label><input name="fecha" type="date" value="${hoyInput()}"></div>
-      <div class="field"><label>Chofer / reparto</label>
-        <select name="usuario_id"><option value="">Sin asignar</option>${choferes.map((u) => `<option value="${u.id}">${esc(u.nombre)}</option>`).join("")}</select>
+function dirEntregaCliente(c) {
+  return String(c?.direccion_reparto || c?.direccion || "").trim();
+}
+
+function abrirF4ClienteReparto(onPick) {
+  const st = { campo: "nombre", q: "", hits: [], idx: 0 };
+  abrirModal(`
+    <h2>Buscar cliente</h2>
+    <p class="lead">Código, nombre, dirección o CUIT. Enter elige · Esc cierra.</p>
+    <div class="fac-f4-filtros">
+      <div class="field">
+        <label>Buscar por</label>
+        <select id="rep-f4-campo">
+          <option value="nombre">Nombre</option>
+          <option value="codigo">Código</option>
+          <option value="direccion">Dirección</option>
+          <option value="cuit">CUIT</option>
+        </select>
       </div>
-      <div class="field full"><label>Notas</label><input name="observaciones"></div>
-    </form>
-    <div class="card">
-      <h3>Paradas</h3>
-      <p class="lead">Podés sumar un cliente o un lugar a mano, sin cliente. En cada parada marcá dejar, retirar, cargar, las tres juntas, o una tarea con texto libre.</p>
-      <form id="add-par" class="toolbar">
-        <div class="field" style="flex:1"><label>Buscar cliente</label><input id="q-cli" placeholder="Nombre"></div>
-        <button class="btn" type="submit">Buscar</button>
-      </form>
-      <div id="res-cli"></div>
-      <form id="add-lugar" class="grid form" style="margin-top:12px">
-        <div class="field"><label>Lugar sin cliente</label><input name="lugar" placeholder="Obra, portería, depósito…"></div>
-        <div class="field"><label>Dirección</label><input name="direccion"></div>
-        <div class="field"><label>Localidad</label><input name="localidad"></div>
-        <div class="field"><label>Teléfono</label><input name="telefono"></div>
-        <div class="field full">
-          <label>Qué hay que hacer</label>
-          <label style="margin-right:12px"><input type="checkbox" name="dejar"> Dejar</label>
-          <label style="margin-right:12px"><input type="checkbox" name="retirar"> Retirar</label>
-          <label style="margin-right:12px"><input type="checkbox" name="cargar"> Cargar</label>
-        </div>
-        <div class="field full"><label>Tarea o nota</label><input name="nota" placeholder="Si no marcás dejar / retirar / cargar, esto queda como tarea"></div>
-        <div class="field"><button class="btn secondary" type="submit">Agregar lugar</button></div>
-      </form>
-      <div id="paradas"></div>
-      <button class="btn copper" type="button" id="guardar-rep">Guardar reparto</button>
-    </div>`;
-  const tareasDeForm = (fd) => {
-    const nota = String(fd.get("nota") || "").trim();
+      <div class="field">
+        <label>Texto</label>
+        <input id="rep-f4-q" type="search" autocomplete="off" placeholder="Escribí para filtrar…">
+      </div>
+    </div>
+    <div id="rep-f4-hits"></div>`);
+  document.querySelector(".modal-back")?.classList.add("fac-f4-back");
+  const pintar = () => {
+    const box = $("#rep-f4-hits");
+    if (!box) return;
+    box.innerHTML = htmlTablaClientesFacturar(st.hits, st.idx);
+    box.querySelectorAll("[data-fac=pick-cli]").forEach((btn) => {
+      btn.onclick = () => {
+        const c = st.hits.find((x) => String(x.id) === String(btn.dataset.id));
+        if (c) {
+          onPick(c);
+          cerrarModal();
+        }
+      };
+    });
+  };
+  const buscar = async () => {
+    const campo = $("#rep-f4-campo")?.value || "nombre";
+    const term = ($("#rep-f4-q")?.value || "").trim();
+    st.campo = campo;
+    st.q = term;
+    if (term.length < 1) {
+      st.hits = [];
+      st.idx = 0;
+      pintar();
+      return;
+    }
+    try {
+      const data = await api("/api/clientes?campo=" + encodeURIComponent(campo) + "&q=" + encodeURIComponent(term));
+      st.hits = (data.clientes || []).slice(0, 40);
+      st.idx = 0;
+      pintar();
+    } catch (e) { toast(e.message, true); }
+  };
+  let t;
+  $("#rep-f4-campo").onchange = () => { $("#rep-f4-q")?.focus(); buscar(); };
+  $("#rep-f4-q").oninput = () => { clearTimeout(t); t = setTimeout(buscar, 140); };
+  $("#rep-f4-q").onkeydown = (ev) => {
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      if (st.hits.length) { st.idx = Math.min(st.hits.length - 1, st.idx + 1); pintar(); }
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      if (st.hits.length) { st.idx = Math.max(0, st.idx - 1); pintar(); }
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      const c = st.hits[st.idx];
+      if (c) { onPick(c); cerrarModal(); }
+    }
+  };
+  pintar();
+  $("#rep-f4-q")?.focus();
+}
+
+async function vistaRepartoNuevo(editId) {
+  setNav("reparto");
+  const editando = !!editId;
+  const [usus, existente] = await Promise.all([
+    api("/api/usuarios").catch(() => ({ usuarios: [] })),
+    editando ? api("/api/repartos/" + editId) : Promise.resolve(null),
+  ]);
+  if (editando && !existente?.reparto) {
+    app().innerHTML = `<div class="card"><h2>No se pudo abrir el reparto</h2><p><a href="#/reparto">← Volver</a></p></div>`;
+    return;
+  }
+  const choferes = (usus.usuarios || []).filter((u) => u.rol === "reparto" || u.rol === "admin");
+  const rep = existente?.reparto || {};
+  state._paradas = (existente?.paradas || []).map((p) => ({
+    cliente_id: Number(p.cliente_id) || 0,
+    nombre: p.nombre || p.lugar || "Parada",
+    lugar: Number(p.cliente_id) > 0 ? "" : (p.lugar || p.nombre || ""),
+    direccion: String(p.direccion || "").trim(),
+    telefono: String(p.telefono || "").trim(),
+    tareas: (p.tareas || []).map((t) => ({ tipo: t.tipo, detalle: t.detalle || "" })),
+  }));
+  const borrador = {
+    cliente_id: 0,
+    codigo: "",
+    nombre: "",
+    direccion: "",
+    registrado: false,
+    dejar: false,
+    retirar: false,
+    cargar: false,
+    nota: "",
+  };
+
+  const tareasBorrador = () => {
+    const nota = String(borrador.nota || "").trim();
     const tareas = [];
     ["dejar", "retirar", "cargar"].forEach((tipo) => {
-      if (fd.get(tipo)) tareas.push({ tipo, detalle: nota });
+      if (borrador[tipo]) tareas.push({ tipo, detalle: "" });
     });
-    if (!tareas.length && nota) tareas.push({ tipo: "tarea", detalle: nota });
+    if (nota) tareas.push({ tipo: "tarea", detalle: nota });
     return tareas;
   };
-  const pintar = () => {
-    $("#paradas").innerHTML = state._paradas.map((p, i) => `
+
+  const resetBorrador = () => {
+    borrador.cliente_id = 0;
+    borrador.codigo = "";
+    borrador.nombre = "";
+    borrador.direccion = "";
+    borrador.registrado = false;
+    borrador.dejar = false;
+    borrador.retirar = false;
+    borrador.cargar = false;
+    borrador.nota = "";
+  };
+
+  const aplicarCliente = (c) => {
+    borrador.cliente_id = Number(c.id) || 0;
+    borrador.codigo = String(c.codigo || "");
+    borrador.nombre = String(c.nombre || "");
+    borrador.direccion = dirEntregaCliente(c);
+    borrador.registrado = true;
+    pintarBorrador();
+    $("#rep-dejar")?.focus();
+  };
+
+  const pintarLista = () => {
+    const box = $("#paradas");
+    if (!box) return;
+    box.innerHTML = state._paradas.map((p, i) => `
       <div class="card" style="margin:8px 0">
         <strong>${i + 1}. ${esc(p.nombre)}</strong>
-        ${p.direccion ? `<div class="lead">${esc(p.direccion)}${p.localidad ? " · " + esc(p.localidad) : ""}</div>` : ""}
+        ${p.cliente_id ? `<small class="lead"> · cliente #${esc(p.cliente_id)}</small>` : `<small class="lead"> · sin ficha</small>`}
+        ${p.direccion ? `<div class="lead">${esc(p.direccion)}</div>` : ""}
         <div class="toolbar" style="margin-top:8px">
           ${["dejar", "retirar", "cargar"].map((tipo) => {
             const on = (p.tareas || []).some((t) => t.tipo === tipo);
             return `<button type="button" class="btn ${on ? "" : "ghost"}" data-tog="${i}" data-tipo="${tipo}">${on ? "✓ " : ""}${labelTareaRep(tipo)}</button>`;
           }).join("")}
-          <button type="button" class="btn ghost" data-quitar="${i}">Quitar parada</button>
+          <button type="button" class="btn ghost" data-quitar="${i}">Quitar</button>
         </div>
-        <form data-i="${i}" class="toolbar add-tar">
-          <input name="detalle" placeholder="Tarea genérica">
-          <button class="btn secondary" type="submit">Agregar tarea</button>
-        </form>
-        ${(p.tareas || []).filter((t) => t.tipo === "tarea" || !["dejar", "retirar", "cargar"].includes(t.tipo)).map((t, j) => `
+        ${(p.tareas || []).filter((t) => t.tipo === "tarea" || !["dejar", "retirar", "cargar"].includes(t.tipo)).map((t) => `
           <div class="lead">${esc(labelTareaRep(t.tipo))}${t.detalle ? " — " + esc(t.detalle) : ""}
-            <button type="button" class="btn ghost" data-del-tar="${i}" data-j="${(p.tareas || []).indexOf(t)}">Quitar</button>
+            <button type="button" class="btn ghost" data-del-tar="${i}" data-j="${(p.tareas || []).indexOf(t)}">Quitar tarea</button>
           </div>`).join("")}
-      </div>`).join("") || `<p class="empty">Todavía no hay paradas.</p>`;
-    app().querySelectorAll("[data-tog]").forEach((b) => {
+      </div>`).join("") || `<p class="empty">Todavía no hay paradas en la lista.</p>`;
+    box.querySelectorAll("[data-tog]").forEach((b) => {
       b.onclick = () => {
         const i = Number(b.dataset.tog);
         const tipo = b.dataset.tipo;
@@ -5713,81 +5801,206 @@ async function vistaRepartoNuevo() {
         if (ya >= 0) lista.splice(ya, 1);
         else lista.push({ tipo, detalle: "" });
         state._paradas[i].tareas = lista;
-        pintar();
+        pintarLista();
       };
     });
-    app().querySelectorAll("[data-quitar]").forEach((b) => {
+    box.querySelectorAll("[data-quitar]").forEach((b) => {
       b.onclick = () => {
         state._paradas.splice(Number(b.dataset.quitar), 1);
-        pintar();
+        pintarLista();
       };
     });
-    app().querySelectorAll(".add-tar").forEach((f) => {
-      f.onsubmit = (e) => {
-        e.preventDefault();
-        const i = Number(f.dataset.i);
-        const detalle = String(new FormData(f).get("detalle") || "").trim();
-        if (!detalle) { toast("Escribí la tarea", true); return; }
-        state._paradas[i].tareas.push({ tipo: "tarea", detalle });
-        pintar();
-      };
-    });
-    app().querySelectorAll("[data-del-tar]").forEach((b) => {
+    box.querySelectorAll("[data-del-tar]").forEach((b) => {
       b.onclick = () => {
-        const i = Number(b.dataset.delTar);
-        const j = Number(b.dataset.j);
-        state._paradas[i].tareas.splice(j, 1);
-        pintar();
+        state._paradas[Number(b.dataset.delTar)].tareas.splice(Number(b.dataset.j), 1);
+        pintarLista();
       };
     });
   };
-  pintar();
-  const fechaRep = $("#form-rep")?.querySelector("[name=fecha]");
-  if (fechaRep) fechaRep.onchange = async () => {
-    const t = await api("/api/reparto/tracking?fecha=" + encodeURIComponent(fechaRep.value || hoyInput())).catch(() => null);
-    const box = $("#track-box");
-    if (box && t) box.innerHTML = htmlTrackingChoferes(t);
-  };
-  $("#add-par").onsubmit = async (e) => {
-    e.preventDefault();
-    const q = $("#q-cli").value.trim();
-    const r = await api("/api/clientes?q=" + encodeURIComponent(q));
-    $("#res-cli").innerHTML = r.clientes.slice(0, 12).map((c) => `<button type="button" class="btn ghost" data-cid="${c.id}" data-nom="${esc(c.nombre)}">${esc(c.nombre)}</button>`).join(" ");
-    $("#res-cli").querySelectorAll("button").forEach((b) => {
-      b.onclick = () => {
-        state._paradas.push({ cliente_id: Number(b.dataset.cid), nombre: b.dataset.nom, tareas: [] });
-        pintar();
-      };
+
+  const pintarBorrador = () => {
+    const cod = $("#rep-cli-cod");
+    const nom = $("#rep-cli-nom");
+    const dir = $("#rep-cli-dir");
+    if (cod) cod.value = borrador.codigo;
+    if (nom) {
+      nom.value = borrador.nombre;
+      nom.readOnly = !!borrador.registrado;
+    }
+    if (dir) {
+      dir.value = borrador.direccion;
+      dir.readOnly = !!borrador.registrado;
+    }
+    const hint = $("#rep-cli-hint");
+    if (hint) {
+      hint.textContent = borrador.registrado
+        ? "Cliente de ficha. La dirección es la de entrega. Marcá las actividades y apretá Agregar a la lista."
+        : "Código + Enter, F4 para buscar, o escribí un nombre genérico sin ficha.";
+    }
+    ["dejar", "retirar", "cargar"].forEach((k) => {
+      const el = $("#rep-" + k);
+      if (el) el.checked = !!borrador[k];
     });
+    const nota = $("#rep-nota");
+    if (nota) nota.value = borrador.nota;
   };
-  $("#add-lugar").onsubmit = (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    const lugar = String(fd.get("lugar") || "").trim();
-    if (!lugar) { toast("Escribí el lugar", true); return; }
+
+  app().innerHTML = `
+    <h1>${editando ? "Editar reparto" : "Armar reparto del día"}</h1>
+    ${htmlRepartoSubnav(editando ? "lista" : "nuevo")}
+    <p><a href="#/reparto">← Reparto de hoy</a></p>
+    <form id="form-rep" class="card grid form">
+      <div class="field"><label>Fecha</label><input name="fecha" type="date" value="${esc(String(rep.fecha || hoyInput()).slice(0, 10))}"></div>
+      <div class="field"><label>Chofer</label>
+        <select name="usuario_id">
+          <option value="">Sin asignar</option>
+          ${choferes.map((u) => `<option value="${u.id}" ${String(rep.usuario_id || "") === String(u.id) ? "selected" : ""}>${esc(u.nombre)}</option>`).join("")}
+        </select>
+      </div>
+    </form>
+    <div class="card">
+      <h3 style="margin-top:0">Cargar parada</h3>
+      <p class="lead" id="rep-cli-hint">Código + Enter, F4 para buscar, o escribí un nombre genérico sin ficha.</p>
+      <div class="toolbar">
+        <div class="field" style="flex:0 0 140px"><label>Código</label><input id="rep-cli-cod" autocomplete="off" placeholder="Código"></div>
+        <button type="button" class="btn secondary" id="rep-f4">F4 Buscar</button>
+        <div class="field" style="flex:1"><label>Nombre</label><input id="rep-cli-nom" autocomplete="off" placeholder="Cliente o lugar"></div>
+      </div>
+      <div class="field" style="margin-top:8px"><label>Dirección de entrega</label><input id="rep-cli-dir" autocomplete="off" placeholder="Se completa desde la ficha"></div>
+      <div class="toolbar" style="margin-top:10px">
+        <label><input type="checkbox" id="rep-dejar"> Dejar</label>
+        <label><input type="checkbox" id="rep-retirar"> Retirar</label>
+        <label><input type="checkbox" id="rep-cargar"> Cargar</label>
+      </div>
+      <div class="field" style="margin-top:8px"><label>Tarea extra (opcional)</label><input id="rep-nota" placeholder="Texto libre"></div>
+      <div class="toolbar" style="margin-top:12px">
+        <button type="button" class="btn copper" id="rep-add">Agregar a la lista</button>
+        <button type="button" class="btn ghost" id="rep-limpiar">Limpiar</button>
+      </div>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <h3 style="margin-top:0">Lista del reparto</h3>
+      <div id="paradas"></div>
+      <button class="btn copper" type="button" id="guardar-rep">${editando ? "Guardar cambios" : "Guardar reparto"}</button>
+    </div>`;
+
+  pintarLista();
+  pintarBorrador();
+
+  const buscarCodigo = async () => {
+    const cod = ($("#rep-cli-cod")?.value || "").trim();
+    if (!cod) {
+      toast("Poné el código o apretá F4", true);
+      return;
+    }
+    try {
+      const data = await api("/api/clientes?codigo_exacto=" + encodeURIComponent(cod));
+      const lista = data.clientes || [];
+      if (!lista.length) {
+        toast("No hay cliente con ese código. F4 para buscar o usá un nombre genérico.", true);
+        borrador.registrado = false;
+        borrador.cliente_id = 0;
+        borrador.codigo = cod;
+        pintarBorrador();
+        $("#rep-cli-nom")?.focus();
+        return;
+      }
+      aplicarCliente(lista[0]);
+    } catch (e) { toast(e.message, true); }
+  };
+
+  $("#rep-cli-cod").onkeydown = (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      buscarCodigo();
+    } else if (ev.key === "F4") {
+      ev.preventDefault();
+      abrirF4ClienteReparto(aplicarCliente);
+    }
+  };
+  $("#rep-cli-nom").onkeydown = (ev) => {
+    if (ev.key === "F4") {
+      ev.preventDefault();
+      abrirF4ClienteReparto(aplicarCliente);
+    }
+  };
+  $("#rep-f4").onclick = () => abrirF4ClienteReparto(aplicarCliente);
+  $("#rep-cli-nom").oninput = () => {
+    if (borrador.registrado) return;
+    borrador.nombre = $("#rep-cli-nom").value;
+  };
+  $("#rep-cli-dir").oninput = () => {
+    if (borrador.registrado) return;
+    borrador.direccion = $("#rep-cli-dir").value;
+  };
+  ["dejar", "retirar", "cargar"].forEach((k) => {
+    $("#rep-" + k).onchange = () => { borrador[k] = !!$("#rep-" + k).checked; };
+  });
+  $("#rep-nota").oninput = () => { borrador.nota = $("#rep-nota").value; };
+  $("#rep-limpiar").onclick = () => {
+    resetBorrador();
+    pintarBorrador();
+    $("#rep-cli-cod")?.focus();
+  };
+  $("#rep-add").onclick = () => {
+    const nombre = String($("#rep-cli-nom")?.value || borrador.nombre || "").trim();
+    const direccion = String($("#rep-cli-dir")?.value || borrador.direccion || "").trim();
+    if (!nombre) {
+      toast("Elegí un cliente o escribí un nombre", true);
+      return;
+    }
+    const tareas = tareasBorrador();
+    if (!tareas.length) {
+      toast("Marcá al menos una actividad o escribí una tarea", true);
+      return;
+    }
+    const cid = Number(borrador.cliente_id) || 0;
     state._paradas.push({
-      cliente_id: 0,
-      nombre: lugar,
-      lugar,
-      direccion: String(fd.get("direccion") || "").trim(),
-      localidad: String(fd.get("localidad") || "").trim(),
-      telefono: String(fd.get("telefono") || "").trim(),
-      tareas: tareasDeForm(fd),
+      cliente_id: cid,
+      nombre,
+      lugar: cid ? "" : nombre,
+      direccion,
+      telefono: "",
+      tareas,
     });
-    e.target.reset();
-    pintar();
+    resetBorrador();
+    pintarBorrador();
+    pintarLista();
+    $("#rep-cli-cod")?.focus();
   };
   $("#guardar-rep").onclick = async () => {
     const fd = new FormData($("#form-rep"));
+    if (!state._paradas.length) {
+      toast("Agregá al menos una parada a la lista", true);
+      return;
+    }
     try {
-      await api("/api/repartos", { method: "POST", body: {
-        fecha: fd.get("fecha"), usuario_id: fd.get("usuario_id"), observaciones: fd.get("observaciones"),
+      const body = {
+        fecha: fd.get("fecha"),
+        usuario_id: fd.get("usuario_id"),
+        observaciones: "",
         paradas: state._paradas,
-      }});
-      toast("Reparto guardado");
+      };
+      if (editando) {
+        await api("/api/repartos/" + editId, { method: "PUT", body });
+        toast("Reparto actualizado");
+      } else {
+        await api("/api/repartos", { method: "POST", body });
+        toast("Reparto guardado");
+      }
       location.hash = "#/reparto";
     } catch (err) { toast(err.message, true); }
   };
+
+  const onF4Global = (ev) => {
+    if (ev.key !== "F4") return;
+    if (!(location.hash || "").includes("/reparto/")) return;
+    if (document.querySelector(".modal-back")) return;
+    ev.preventDefault();
+    abrirF4ClienteReparto(aplicarCliente);
+  };
+  document.addEventListener("keydown", onF4Global);
+  state._repF4Handler = onF4Global;
 }
 
 async function vistaRepartoPermisos() {
@@ -12369,19 +12582,32 @@ async function vistaTrabajoCandidato(id) {
   });
 }
 
+let routeGen = 0;
+
 async function route() {
+  const my = ++routeGen;
   const { path: pathHash } = parseHash();
   const seccionHash = (pathHash.split("/").filter(Boolean)[0] || "inicio");
   cargaUi.lock = true;
-  mostrarCarga(etiquetaCargaRuta(seccionHash), "Preparando la pantalla…", 8);
+  clearTimeout(cargaUi.timer);
+  cargaUi.timer = setTimeout(() => {
+    if (cargaUi.lock && my === routeGen) {
+      mostrarCarga(etiquetaCargaRuta(seccionHash), "Preparando la pantalla…", 8);
+    }
+  }, 140);
   try {
-    if (window.GasonorScan) {
+    if (state._repF4Handler) {
+      document.removeEventListener("keydown", state._repF4Handler);
+      state._repF4Handler = null;
+    }
+    if (window.GasonorScan && typeof GasonorScan.isRunning === "function" && GasonorScan.isRunning()) {
       const corte = GasonorScan.stop();
       await Promise.race([
         Promise.resolve(corte).catch(() => {}),
         new Promise((r) => setTimeout(r, 450)),
       ]);
     }
+    if (my !== routeGen) return;
     if (!state.usuario) {
       mostrarLogin(true);
       cargaUi.lock = false;
@@ -12396,6 +12622,7 @@ async function route() {
     const { path, params } = parseHash();
     const parts = path.split("/").filter(Boolean);
     const seccion = parts[0] || "inicio";
+    if (my !== routeGen) return;
     if (rolActual() === "cobrador" && !["cobrar", "facturacion", "ventas", "facturar", "deudas", "cheques", "comprobante", "recibo-cliente", "venta", "caja"].includes(seccion)) {
       location.hash = "#/cobrar";
       return;
@@ -12571,9 +12798,10 @@ async function route() {
     }
     if (seccion === "reparto") {
       if (!puede("admin", "reparto")) return vistaInicio();
-      if (parts[1] === "nuevo" || parts[1] === "permisos" || parts[1] === "historial" || parts[1] === "mapa") {
+      if (parts[1] === "nuevo" || parts[1] === "permisos" || parts[1] === "historial" || parts[1] === "mapa" || parts[1] === "editar") {
         if (!puede("admin")) return vistaReparto(params);
       }
+      if (parts[1] === "editar" && parts[2]) return vistaRepartoNuevo(parts[2]);
       if (parts[1] === "nuevo") return vistaRepartoNuevo();
       if (parts[1] === "permisos") return vistaRepartoPermisos();
       if (parts[1] === "historial") return vistaRepartoHistorial(params);
@@ -12582,10 +12810,14 @@ async function route() {
     }
     return vistaInicio();
   } catch (err) {
-    app().innerHTML = `<div class="card"><h2>No se pudo cargar</h2><p>${esc(err.message)}</p></div>`;
+    if (my === routeGen) {
+      app().innerHTML = `<div class="card"><h2>No se pudo cargar</h2><p>${esc(err.message)}</p></div>`;
+    }
   } finally {
-    cargaUi.lock = false;
-    if (!cargaUi.inflight) ocultarCarga();
+    if (my === routeGen) {
+      cargaUi.lock = false;
+      if (!cargaUi.inflight) ocultarCarga();
+    }
   }
 }
 

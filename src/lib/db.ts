@@ -6,10 +6,11 @@ export function getClient(): Client {
   if (client) return client;
   const url = import.meta.env.TURSO_DATABASE_URL || process.env.TURSO_DATABASE_URL;
   const authToken = import.meta.env.TURSO_AUTH_TOKEN || process.env.TURSO_AUTH_TOKEN;
-  if (!url || !authToken) {
+  const local = typeof url === "string" && url.startsWith("file:");
+  if (!url || (!local && !authToken)) {
     throw new Error("Faltan TURSO_DATABASE_URL o TURSO_AUTH_TOKEN.");
   }
-  client = createClient({ url, authToken });
+  client = createClient(local ? { url } : { url, authToken });
   return client;
 }
 

@@ -646,5 +646,13 @@
     }
   }
 
-  global.GasonorScan = { start, stop, beep, unlockAudio, showLast, refocus };
+  global.GasonorScan = {
+    start,
+    stop,
+    beep,
+    unlockAudio,
+    showLast,
+    refocus,
+    isRunning: () => running,
+  };
 })(window);
