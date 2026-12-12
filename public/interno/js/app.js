@@ -274,7 +274,7 @@ function permisosPorPerfilCliente(rol) {
     "ventas.ver", "ventas.facturar", "ventas.crear", "ventas.editar", "ventas.anular", "ventas.cae", "ventas.cuentas",
     "cajas.ver", "cajas.cobrar", "cajas.ordenes_servicio", "cajas.cheques", "cajas.config",
     "compras.ver", "compras.factura", "compras.ordenes", "compras.notas", "compras.pagos", "compras.cuentas", "compras.estadisticas",
-    "administracion.ver", "administracion.empleados", "administracion.usuarios", "administracion.historial", "administracion.empresa",
+    "administracion.ver", "administracion.empleados", "administracion.usuarios", "administracion.historial", "administracion.empresa", "administracion.web",
     "info.ver", "info.expedicion", "info.libro_iva",
   ];
   const out = {};
@@ -3755,6 +3755,136 @@ async function vistaUsuarios() {
       if (u) abrirModalUsuario(data, u);
     };
   });
+}
+
+function labelSeccionWeb(id) {
+  return ({
+    inicio: "Inicio",
+    oxigenoterapia: "Oxigenoterapia",
+    gases: "Gases industriales",
+    helio: "Helio",
+    sanatorios: "Sanatorios",
+    contacto: "Contacto",
+    trabajar: "Trabajar / empleo",
+    otra: "Otras",
+    interno: "Interno",
+  })[id] || id;
+}
+
+function fmtSegundos(s) {
+  const n = Math.max(0, Number(s) || 0);
+  if (n < 60) return n + " s";
+  const m = Math.floor(n / 60);
+  const r = n % 60;
+  return m + " min" + (r ? " " + r + " s" : "");
+}
+
+function barrasWeb(dias) {
+  const max = Math.max(1, ...dias.map((d) => Math.max(d.personas || 0, d.bots || 0, d.total || 0)));
+  return `<div class="web-bars" style="display:flex;align-items:flex-end;gap:4px;min-height:140px;padding:8px 0">
+    ${dias.map((d) => {
+      const hP = Math.round(((d.personas || 0) / max) * 120);
+      const hB = Math.round(((d.bots || 0) / max) * 120);
+      const tip = `${d.fecha}: ${d.personas || 0} personas · ${d.bots || 0} bots · WA ${d.whatsapp || 0}`;
+      return `<div title="${esc(tip)}" style="flex:1;min-width:6px;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:2px">
+        <div style="width:100%;display:flex;align-items:flex-end;gap:1px;height:120px">
+          <div style="flex:1;background:#2f6b4f;height:${hP}px;border-radius:3px 3px 0 0"></div>
+          <div style="flex:1;background:#b0b8c0;height:${hB}px;border-radius:3px 3px 0 0"></div>
+        </div>
+      </div>`;
+    }).join("")}
+  </div>
+  <p class="muted" style="margin:0"><span style="display:inline-block;width:10px;height:10px;background:#2f6b4f;border-radius:2px;margin-right:4px"></span>Personas
+    <span style="display:inline-block;width:10px;height:10px;background:#b0b8c0;border-radius:2px;margin:0 4px 0 12px"></span>Bots</p>`;
+}
+
+async function vistaWebAdmin(params) {
+  setNav("web");
+  if (!puede("admin") && !puedePermiso("administracion.web", "administracion.empresa")) {
+    app().innerHTML = `<p class="empty">Sin permiso.</p>`;
+    return;
+  }
+  const desde = params.get("desde") || (() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 29);
+    return d.toISOString().slice(0, 10);
+  })();
+  const hasta = params.get("hasta") || hoyInput();
+  const data = await api("/api/web/stats?desde=" + encodeURIComponent(desde) + "&hasta=" + encodeURIComponent(hasta));
+  const r = data.resumen || {};
+  const secciones = data.por_seccion || [];
+  const maxSec = Math.max(1, ...secciones.map((s) => s.personas || 0));
+  app().innerHTML = `
+    <h1>Web</h1>
+    <p class="lead">Visitas al sitio público, exploración por secciones y clics a WhatsApp. Separá personas reales de bots.</p>
+    <form id="f-web" class="toolbar">
+      <div class="field"><label>Desde</label><input name="desde" type="date" value="${esc(desde)}" required></div>
+      <div class="field"><label>Hasta</label><input name="hasta" type="date" value="${esc(hasta)}" required></div>
+      <button class="btn copper" type="submit">Actualizar</button>
+    </form>
+    <div class="grid stats" style="margin-top:12px">
+      <div class="card stat"><div class="n">${r.hoy?.personas || 0}</div><small>Personas hoy</small></div>
+      <div class="card stat"><div class="n">${r.semana?.personas || 0}</div><small>Personas esta semana</small></div>
+      <div class="card stat"><div class="n">${r.mes?.personas || 0}</div><small>Personas este mes</small></div>
+      <div class="card stat"><div class="n">${fmtSegundos(r.tiempo_promedio_seg)}</div><small>Tiempo promedio</small></div>
+    </div>
+    <div class="grid stats">
+      <div class="card stat cargado"><div class="n">${r.pageviews_personas || 0}</div><small>Visitas personas (período)</small></div>
+      <div class="card stat vacio"><div class="n">${r.pageviews_bots || 0}</div><small>Visitas bots (período)</small></div>
+      <div class="card stat total"><div class="n">${r.pageviews_total || 0}</div><small>Visitas totales</small></div>
+      <div class="card stat"><div class="n">${r.whatsapp_personas || 0}</div><small>Clics WhatsApp (personas)</small></div>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <h3>Visitas por día</h3>
+      ${barrasWeb(data.por_dia || [])}
+    </div>
+    <div class="card" style="margin-top:12px">
+      <h3>Secciones exploradas (personas)</h3>
+      ${secciones.length ? `<table>
+        <thead><tr><th>Sección</th><th>Personas</th><th>Bots</th><th></th></tr></thead>
+        <tbody>${secciones.map((s) => `
+          <tr>
+            <td>${esc(labelSeccionWeb(s.id))}</td>
+            <td class="mono">${s.personas || 0}</td>
+            <td class="mono">${s.bots || 0}</td>
+            <td style="min-width:120px">
+              <div style="background:#e8eee9;border-radius:4px;height:10px;overflow:hidden">
+                <div style="height:100%;width:${Math.round(((s.personas || 0) / maxSec) * 100)}%;background:#2f6b4f"></div>
+              </div>
+            </td>
+          </tr>`).join("")}
+        </tbody>
+      </table>` : `<p class="empty">Todavía no hay visitas registradas en este período.</p>`}
+      <p class="muted" style="margin-top:8px">Sesiones distintas: ${r.sesiones_personas || 0} personas · ${r.sesiones_bots || 0} bots</p>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <h3>Mensaje de WhatsApp (lead)</h3>
+      <p class="lead">Se agrega al final de los mensajes que envían los clientes desde el sitio (p. ej. «Hola Gasonor…»).</p>
+      <form id="f-wa-msg" class="grid form">
+        <div class="field full">
+          <label>Texto del lead</label>
+          <textarea name="wa_mensaje" rows="3" required maxlength="280">${esc(data.wa_mensaje || "")}</textarea>
+        </div>
+        <div class="field full toolbar">
+          <button class="btn copper" type="submit">Guardar mensaje</button>
+        </div>
+      </form>
+      <p class="muted">Ejemplo actual: Hola Gasonor, quisiera consultar sobre oxigenoterapia o gases. ${esc(data.wa_mensaje || "")}</p>
+    </div>`;
+
+  $("#f-web").onsubmit = (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    location.hash = `#/web?desde=${fd.get("desde")}&hasta=${fd.get("hasta")}`;
+  };
+  $("#f-wa-msg").onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = Object.fromEntries(new FormData(e.target).entries());
+    try {
+      await api("/api/web/config", { method: "PUT", body: fd });
+      toast("Mensaje de WhatsApp actualizado");
+    } catch (err) { toast(err.message, true); }
+  };
 }
 
 async function elegirProveedor(modo) {
@@ -13180,6 +13310,10 @@ async function route() {
     if (seccion === "usuarios") {
       if (!puede("admin")) return vistaInicio();
       return vistaUsuarios();
+    }
+    if (seccion === "web") {
+      if (!puede("admin") && !puedePermiso("administracion.web", "administracion.empresa")) return vistaInicio();
+      return vistaWebAdmin(params);
     }
     if (seccion === "planta") {
       const modo = parts[1];

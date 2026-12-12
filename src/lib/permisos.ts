@@ -95,6 +95,7 @@ export const MODULOS_PERMISOS: ModuloPermisos[] = [
       { id: "administracion.usuarios", label: "Usuarios y permisos" },
       { id: "administracion.historial", label: "Historial" },
       { id: "administracion.empresa", label: "Empresa" },
+      { id: "administracion.web", label: "Web (visitas y WhatsApp)" },
     ],
   },
   {

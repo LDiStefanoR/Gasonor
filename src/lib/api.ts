@@ -19,6 +19,7 @@ import { ensureCaja, handleCaja } from "./caja";
 import { ensureProspeccion, handleProspeccion } from "./prospeccion";
 import { ensureEmpleo, handleEmpleo } from "./empleo";
 import { ensureEmpleados, handleEmpleados } from "./empleados";
+import { ensureWebAnalytics, handleWebAnalytics } from "./webAnalytics";
 
 const ESTADOS = ["vacio", "en_planta", "cargado", "en_cliente"] as const;
 const CAMPOS_REPARTO = ["direccion", "telefono", "localidad", "tubos"] as const;
@@ -310,10 +311,23 @@ async function handleApiInner(ctx: APIContext) {
   }
   const u = await usuarioSesion(ctx);
 
-  const publicos = new Set(["POST /api/login", "GET /api/sesion", "GET /api/empleo", "POST /api/empleo/postular"]);
+  const publicos = new Set([
+    "POST /api/login",
+    "GET /api/sesion",
+    "GET /api/empleo",
+    "POST /api/empleo/postular",
+    "GET /api/web/config",
+    "POST /api/web/track",
+  ]);
   const key = `${method} ${path}`;
   if (!publicos.has(key) && path.startsWith("/api/") && method !== "OPTIONS") {
     if (!u) return err("Debe iniciar sesión.", 401);
+  }
+
+  if (path === "/api/web/config" || path === "/api/web/track" || path === "/api/web/stats" || path.startsWith("/api/web/")) {
+    await ensureWebAnalytics();
+    const rWeb = await handleWebAnalytics(ctx, u, method, path);
+    if (rWeb) return rWeb;
   }
 
   if (u && u.rol === "reparto" && path.startsWith("/api/") && path !== "/api/logout") {
