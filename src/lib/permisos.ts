@@ -35,8 +35,18 @@ export const MODULOS_PERMISOS: ModuloPermisos[] = [
       { id: "ciclo.completar", label: "Completar documentos" },
       { id: "ciclo.escanear_planta", label: "Escanear planta" },
       { id: "ciclo.escanear_cliente", label: "Escanear cliente" },
-      { id: "ciclo.reparto", label: "Reparto" },
-      { id: "ciclo.prospeccion", label: "Prospección / calendario" },
+    ],
+  },
+  {
+    id: "logistica",
+    label: "Logística",
+    permisos: [
+      { id: "logistica.ver", label: "Ver" },
+      { id: "logistica.reparto", label: "Reparto" },
+      { id: "logistica.ubicacion", label: "Ubicación" },
+      { id: "logistica.prospeccion", label: "Prospección" },
+      { id: "logistica.postulaciones", label: "Postulaciones" },
+      { id: "logistica.calendario", label: "Calendario" },
     ],
   },
   {
@@ -128,7 +138,9 @@ export function permisosPorPerfil(rol: string): PermisosMap {
     return set(
       "ciclo.ver",
       "ciclo.escanear_cliente",
-      "ciclo.reparto",
+      "logistica.ver",
+      "logistica.reparto",
+      "logistica.ubicacion",
       "cajas.ver",
       "cajas.ordenes_servicio",
     );
@@ -164,6 +176,19 @@ export function parsePermisos(raw: unknown, rolFallback?: string): PermisosMap {
   }
   if (!obj || !Object.keys(obj).length) {
     return permisosPorPerfil(rolFallback || "");
+  }
+  // Compat: antes reparto/prospección vivían bajo ciclo.*
+  if (obj["ciclo.reparto"] && obj["logistica.reparto"] == null) obj["logistica.reparto"] = obj["ciclo.reparto"];
+  if (obj["ciclo.reparto"] && obj["logistica.ubicacion"] == null) obj["logistica.ubicacion"] = obj["ciclo.reparto"];
+  if (obj["ciclo.prospeccion"] && obj["logistica.prospeccion"] == null) obj["logistica.prospeccion"] = obj["ciclo.prospeccion"];
+  if (obj["ciclo.prospeccion"] && obj["logistica.postulaciones"] == null) obj["logistica.postulaciones"] = obj["ciclo.prospeccion"];
+  if (obj["ciclo.prospeccion"] && obj["logistica.calendario"] == null) obj["logistica.calendario"] = obj["ciclo.prospeccion"];
+  if (
+    (obj["logistica.reparto"] || obj["logistica.ubicacion"] || obj["logistica.prospeccion"] ||
+      obj["logistica.postulaciones"] || obj["logistica.calendario"]) &&
+    obj["logistica.ver"] == null
+  ) {
+    obj["logistica.ver"] = true;
   }
   const out: PermisosMap = {};
   for (const id of TODOS_LOS_PERMISOS) {

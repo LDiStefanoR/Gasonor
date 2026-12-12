@@ -248,7 +248,8 @@ function permisosPorPerfilCliente(rol) {
   const all = [
     "catalogo.ver", "catalogo.crear", "catalogo.editar", "catalogo.eliminar", "catalogo.clientes", "catalogo.proveedores",
     "ciclo.ver", "ciclo.recibir_lleno", "ciclo.enviar_cliente", "ciclo.recibir_vacio", "ciclo.enviar_planta", "ciclo.completar",
-    "ciclo.escanear_planta", "ciclo.escanear_cliente", "ciclo.reparto", "ciclo.prospeccion",
+    "ciclo.escanear_planta", "ciclo.escanear_cliente",
+    "logistica.ver", "logistica.reparto", "logistica.ubicacion", "logistica.prospeccion", "logistica.postulaciones", "logistica.calendario",
     "ventas.ver", "ventas.facturar", "ventas.crear", "ventas.editar", "ventas.anular", "ventas.cae", "ventas.cuentas",
     "cajas.ver", "cajas.cobrar", "cajas.ordenes_servicio", "cajas.cheques", "cajas.config",
     "compras.ver", "compras.factura", "compras.ordenes", "compras.notas", "compras.pagos", "compras.cuentas", "compras.estadisticas",
@@ -260,7 +261,11 @@ function permisosPorPerfilCliente(rol) {
   const on = (...ids) => { for (const id of ids) out[id] = true; return out; };
   if (r === "admin") { for (const id of all) out[id] = true; return out; }
   if (r === "despacho") return on("catalogo.ver", "ciclo.ver", "ciclo.escanear_planta", "ciclo.completar", "cajas.ver", "cajas.ordenes_servicio");
-  if (r === "reparto") return on("ciclo.ver", "ciclo.escanear_cliente", "ciclo.reparto", "cajas.ver", "cajas.ordenes_servicio");
+  if (r === "reparto") return on(
+    "ciclo.ver", "ciclo.escanear_cliente",
+    "logistica.ver", "logistica.reparto", "logistica.ubicacion",
+    "cajas.ver", "cajas.ordenes_servicio",
+  );
   if (r === "cobrador") return on(
     "ventas.ver", "ventas.facturar", "ventas.crear", "ventas.editar", "ventas.anular", "ventas.cae", "ventas.cuentas",
     "cajas.ver", "cajas.cobrar", "cajas.ordenes_servicio", "cajas.cheques",
@@ -3594,87 +3599,62 @@ async function vistaProveedorFicha(id, params) {
   };
 }
 
-async function vistaUsuarios() {
-  setNav("usuarios");
-  const data = await api("/api/usuarios");
+function abrirModalUsuario(data, editando) {
   const info = data.roles_info || [];
   const modulos = data.modulos_permisos || [];
-  const sel = state._usuEdit;
-  const editando = sel ? data.usuarios.find((u) => u.id === sel) : null;
   const curRol = editando
     ? (["despacho_total", "despacho_general"].includes(editando.rol) ? "despacho" : editando.rol)
     : "cobrador";
   const permisosActuales = editando?.permisos || permisosPorPerfilCliente(curRol);
-  const resumenPerm = (u) => {
-    const p = u.permisos || {};
-    const n = Object.values(p).filter(Boolean).length;
-    return n ? n + " permisos" : "sin permisos";
-  };
-  app().innerHTML = `
-    <h1>Usuarios y permisos</h1>
-    <p class="lead">Creá cuentas y marcá qué puede ver o hacer cada persona. Los permisos son por usuario, con checkboxes por módulo.</p>
-    <div class="card">
-      <h3>${editando ? "Modificar usuario" : "Nuevo usuario"}</h3>
-      <form id="form-usu" class="grid form">
-        <div class="field"><label>Usuario</label><input name="usuario" required value="${esc(editando?.usuario || "")}" ${editando ? "readonly" : ""}></div>
-        <div class="field"><label>Nombre</label><input name="nombre" required value="${esc(editando?.nombre || "")}"></div>
-        <div class="field"><label>Perfil base</label>
-          <select name="rol" id="usu-rol">
-            ${(data.roles || ["admin","despacho","reparto","cobrador"]).map((id) => {
-              const n = (info.find((x) => x.id === id) || {}).nombre || id;
-              return `<option value="${esc(id)}" ${id === curRol ? "selected" : ""}>${esc(n)}</option>`;
-            }).join("")}
-          </select>
+  abrirModal(`
+    <h2 style="margin:0 0 12px">${editando ? "Modificar usuario" : "Nuevo usuario"}</h2>
+    <form id="form-usu" class="grid form">
+      <div class="field"><label>Usuario</label><input name="usuario" required value="${esc(editando?.usuario || "")}" ${editando ? "readonly" : ""}></div>
+      <div class="field"><label>Nombre</label><input name="nombre" required value="${esc(editando?.nombre || "")}"></div>
+      <div class="field"><label>Perfil base</label>
+        <select name="rol" id="usu-rol">
+          ${(data.roles || ["admin","despacho","reparto","cobrador"]).map((id) => {
+            const n = (info.find((x) => x.id === id) || {}).nombre || id;
+            return `<option value="${esc(id)}" ${id === curRol ? "selected" : ""}>${esc(n)}</option>`;
+          }).join("")}
+        </select>
+      </div>
+      <div class="field"><label>${editando ? "Nueva clave (vacío = no cambia)" : "Clave"}</label>
+        <input name="clave" type="password" ${editando ? "" : "required"} minlength="4" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true">
+      </div>
+      ${editando ? `<div class="field"><label>Estado</label>
+        <select name="activo"><option value="1" ${editando.activo ? "selected" : ""}>Activo</option>
+        <option value="0" ${!editando.activo ? "selected" : ""}>Suspendido</option></select></div>` : ""}
+      <div class="field full">
+        <div class="toolbar" style="margin-bottom:8px;gap:8px;flex-wrap:wrap">
+          <strong>Permisos</strong>
+          <button type="button" class="btn ghost" id="btn-perm-todos">Marcar todos</button>
+          <button type="button" class="btn ghost" id="btn-perm-ninguno">Quitar todos</button>
+          <button type="button" class="btn ghost" id="btn-perm-perfil">Según perfil base</button>
         </div>
-        <div class="field"><label>${editando ? "Nueva clave (vacío = no cambia)" : "Clave"}</label>
-          <input name="clave" type="password" ${editando ? "" : "required"} minlength="4" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true">
+        <div class="grid" id="usu-permisos" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
+          ${modulos.map((m) => `
+            <div class="card" style="margin:0;padding:10px 12px">
+              <strong style="display:block;margin-bottom:6px">${esc(m.label)}</strong>
+              <div style="display:flex;flex-direction:column;gap:5px">
+                ${(m.permisos || []).map((p) => `
+                  <label class="check-inline">
+                    <input type="checkbox" data-perm="${esc(p.id)}" ${permisosActuales[p.id] ? "checked" : ""}>
+                    ${esc(p.label)}
+                  </label>`).join("")}
+              </div>
+            </div>`).join("")}
         </div>
-        ${editando ? `<div class="field"><label>Estado</label>
-          <select name="activo"><option value="1" ${editando.activo ? "selected" : ""}>Activo</option>
-          <option value="0" ${!editando.activo ? "selected" : ""}>Suspendido</option></select></div>` : ""}
-        <div class="field full">
-          <div class="toolbar" style="margin-bottom:8px;gap:8px;flex-wrap:wrap">
-            <strong>Permisos</strong>
-            <button type="button" class="btn ghost" id="btn-perm-todos">Marcar todos</button>
-            <button type="button" class="btn ghost" id="btn-perm-ninguno">Quitar todos</button>
-            <button type="button" class="btn ghost" id="btn-perm-perfil">Según perfil base</button>
-          </div>
-          <div class="grid" id="usu-permisos" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px">
-            ${modulos.map((m) => `
-              <div class="card" style="margin:0;padding:12px 14px">
-                <strong style="display:block;margin-bottom:8px">${esc(m.label)}</strong>
-                <div style="display:flex;flex-direction:column;gap:6px">
-                  ${(m.permisos || []).map((p) => `
-                    <label class="check-inline">
-                      <input type="checkbox" data-perm="${esc(p.id)}" ${permisosActuales[p.id] ? "checked" : ""}>
-                      ${esc(p.label)}
-                    </label>`).join("")}
-                </div>
-              </div>`).join("")}
-          </div>
-          <p class="muted" style="margin-top:8px">El perfil base sigue usándose para algunas acciones internas. Los checkboxes definen qué aparece en el menú.</p>
-        </div>
-        <div class="field full toolbar">
-          <button class="btn copper" type="submit">${editando ? "Guardar cambios" : "Crear usuario"}</button>
-          ${editando ? `<button class="btn ghost" type="button" id="btn-usu-cancel">Cancelar</button>
-            <button class="btn danger" type="button" id="btn-usu-del">Eliminar</button>` : ""}
-        </div>
-      </form>
-    </div>
-    <div class="card">
-      <table>
-        <thead><tr><th>Usuario</th><th>Nombre</th><th>Perfil</th><th>Permisos</th><th>Estado</th><th></th></tr></thead>
-        <tbody>${data.usuarios.map((u) => `
-          <tr>
-            <td class="mono">${esc(u.usuario)}</td>
-            <td>${esc(u.nombre)}</td>
-            <td>${esc(etiquetaRol(u.rol))}</td>
-            <td class="muted">${esc(resumenPerm(u))}</td>
-            <td>${u.activo ? "Activo" : "Suspendido"}</td>
-            <td><button class="btn ghost" type="button" data-edit="${u.id}">Editar</button></td>
-          </tr>`).join("")}</tbody>
-      </table>
-    </div>`;
+        <p class="muted" style="margin-top:8px">Los checkboxes definen qué aparece en el menú.</p>
+      </div>
+      <div class="field full toolbar">
+        <button class="btn copper" type="submit">${editando ? "Guardar cambios" : "Guardar usuario"}</button>
+        <button class="btn ghost" type="button" id="btn-usu-cancel">Cancelar</button>
+        ${editando ? `<button class="btn danger" type="button" id="btn-usu-del">Eliminar</button>` : ""}
+      </div>
+    </form>`);
+  const modalEl = document.querySelector(".modal-back .modal");
+  if (modalEl) modalEl.style.width = "min(960px, 100%)";
 
   const leerPermisosForm = () => {
     const out = {};
@@ -3688,21 +3668,21 @@ async function vistaUsuarios() {
       el.checked = !!(mapa && mapa[el.dataset.perm]);
     });
   };
-  $("#btn-perm-todos") && ($("#btn-perm-todos").onclick = () => {
+  $("#btn-perm-todos").onclick = () => {
     document.querySelectorAll("#usu-permisos [data-perm]").forEach((el) => { el.checked = true; });
-  });
-  $("#btn-perm-ninguno") && ($("#btn-perm-ninguno").onclick = () => {
+  };
+  $("#btn-perm-ninguno").onclick = () => {
     document.querySelectorAll("#usu-permisos [data-perm]").forEach((el) => { el.checked = false; });
-  });
-  $("#btn-perm-perfil") && ($("#btn-perm-perfil").onclick = () => {
+  };
+  $("#btn-perm-perfil").onclick = () => {
     pintarPermisos(permisosPorPerfilCliente($("#usu-rol")?.value || "cobrador"));
-  });
-  $("#usu-rol") && ($("#usu-rol").onchange = () => {
+  };
+  $("#usu-rol").onchange = () => {
     if (!editando || confirm("¿Recargar los checkboxes según el perfil base?")) {
       pintarPermisos(permisosPorPerfilCliente($("#usu-rol").value));
     }
-  });
-
+  };
+  $("#btn-usu-cancel").onclick = () => cerrarModal();
   $("#form-usu").onsubmit = async (e) => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(e.target).entries());
@@ -3728,22 +3708,60 @@ async function vistaUsuarios() {
         await api("/api/usuarios", { method: "POST", body });
         toast("Usuario creado");
       }
-      state._usuEdit = null;
+      cerrarModal();
       route();
     } catch (err) { toast(err.message, true); }
   };
+  if (editando) {
+    $("#btn-usu-del").onclick = async () => {
+      if (!confirm("¿Eliminar este usuario?")) return;
+      try {
+        await api("/api/usuarios/" + editando.id, { method: "DELETE" });
+        toast("Usuario eliminado");
+        cerrarModal();
+        route();
+      } catch (err) { toast(err.message, true); }
+    };
+  }
+}
+
+async function vistaUsuarios() {
+  setNav("usuarios");
+  state._usuEdit = null;
+  state._usuNuevo = false;
+  const data = await api("/api/usuarios");
+  const resumenPerm = (u) => {
+    const p = u.permisos || {};
+    const n = Object.values(p).filter(Boolean).length;
+    return n ? n + " permisos" : "sin permisos";
+  };
+  app().innerHTML = `
+    <h1>Usuarios y permisos</h1>
+    <p class="lead">Listado de cuentas. Usá el botón para cargar una nueva o Editar para cambiar permisos.</p>
+    <div class="toolbar" style="margin-bottom:12px">
+      <button type="button" class="btn copper" id="btn-usu-nuevo">＋ Crear usuario</button>
+    </div>
+    <div class="card">
+      <table>
+        <thead><tr><th>Usuario</th><th>Nombre</th><th>Perfil</th><th>Permisos</th><th>Estado</th><th></th></tr></thead>
+        <tbody>${data.usuarios.map((u) => `
+          <tr>
+            <td class="mono">${esc(u.usuario)}</td>
+            <td>${esc(u.nombre)}</td>
+            <td>${esc(etiquetaRol(u.rol))}</td>
+            <td class="muted">${esc(resumenPerm(u))}</td>
+            <td>${u.activo ? "Activo" : "Suspendido"}</td>
+            <td><button class="btn ghost" type="button" data-edit="${u.id}">Editar</button></td>
+          </tr>`).join("")}</tbody>
+      </table>
+    </div>`;
+
+  $("#btn-usu-nuevo").onclick = () => abrirModalUsuario(data, null);
   document.querySelectorAll("[data-edit]").forEach((b) => {
-    b.onclick = () => { state._usuEdit = Number(b.dataset.edit); route(); };
-  });
-  $("#btn-usu-cancel") && ($("#btn-usu-cancel").onclick = () => { state._usuEdit = null; route(); });
-  $("#btn-usu-del") && ($("#btn-usu-del").onclick = async () => {
-    if (!confirm("¿Eliminar este usuario?")) return;
-    try {
-      await api("/api/usuarios/" + editando.id, { method: "DELETE" });
-      toast("Usuario eliminado");
-      state._usuEdit = null;
-      route();
-    } catch (err) { toast(err.message, true); }
+    b.onclick = () => {
+      const u = data.usuarios.find((x) => Number(x.id) === Number(b.dataset.edit));
+      if (u) abrirModalUsuario(data, u);
+    };
   });
 }
 
