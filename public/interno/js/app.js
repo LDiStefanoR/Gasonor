@@ -225,22 +225,43 @@ function rolActual() {
   return r;
 }
 
+function permisosUsuario() {
+  return (state.usuario && state.usuario.permisos) || {};
+}
+
+function tieneAlgunPermiso(...claves) {
+  const p = permisosUsuario();
+  return claves.some((c) => !!p[c]);
+}
+
+function esAdminPorPermisos() {
+  return tieneAlgunPermiso("administracion.usuarios") && tieneAlgunPermiso("administracion.empresa");
+}
+
 function puede(...roles) {
   if (!state.usuario) return false;
   const r = rolActual();
-  if (r === "admin") return true;
+  if (r === "admin" || esAdminPorPermisos()) return true;
   return roles.some((need) => {
-    if (need === "despacho") return r === "despacho";
+    if (need === "admin") return esAdminPorPermisos();
+    if (need === "despacho") {
+      return r === "despacho" || tieneAlgunPermiso("ciclo.escanear_planta", "ciclo.completar", "ciclo.ver");
+    }
+    if (need === "reparto") {
+      return r === "reparto" || tieneAlgunPermiso("logistica.reparto", "logistica.ubicacion", "ciclo.escanear_cliente");
+    }
+    if (need === "cobrador") {
+      return r === "cobrador" || tieneAlgunPermiso("cajas.cobrar", "ventas.facturar", "ventas.ver", "cajas.cheques");
+    }
     return r === need;
   });
 }
 
-/** Permiso granular (checkboxes del usuario). Admin legacy sigue pasando todo. */
+/** Permiso granular (checkboxes del usuario). */
 function puedePermiso(...claves) {
   if (!state.usuario) return false;
-  if (rolActual() === "admin") return true;
-  const p = state.usuario.permisos || {};
-  return claves.some((c) => !!p[c]);
+  if (rolActual() === "admin" || esAdminPorPermisos()) return true;
+  return tieneAlgunPermiso(...claves);
 }
 
 function permisosPorPerfilCliente(rol) {
@@ -3600,25 +3621,13 @@ async function vistaProveedorFicha(id, params) {
 }
 
 function abrirModalUsuario(data, editando) {
-  const info = data.roles_info || [];
   const modulos = data.modulos_permisos || [];
-  const curRol = editando
-    ? (["despacho_total", "despacho_general"].includes(editando.rol) ? "despacho" : editando.rol)
-    : "cobrador";
-  const permisosActuales = editando?.permisos || permisosPorPerfilCliente(curRol);
+  const permisosActuales = editando?.permisos || {};
   abrirModal(`
     <h2 style="margin:0 0 12px">${editando ? "Modificar usuario" : "Nuevo usuario"}</h2>
     <form id="form-usu" class="grid form">
       <div class="field"><label>Usuario</label><input name="usuario" required value="${esc(editando?.usuario || "")}" ${editando ? "readonly" : ""}></div>
       <div class="field"><label>Nombre</label><input name="nombre" required value="${esc(editando?.nombre || "")}"></div>
-      <div class="field"><label>Perfil base</label>
-        <select name="rol" id="usu-rol">
-          ${(data.roles || ["admin","despacho","reparto","cobrador"]).map((id) => {
-            const n = (info.find((x) => x.id === id) || {}).nombre || id;
-            return `<option value="${esc(id)}" ${id === curRol ? "selected" : ""}>${esc(n)}</option>`;
-          }).join("")}
-        </select>
-      </div>
       <div class="field"><label>${editando ? "Nueva clave (vacío = no cambia)" : "Clave"}</label>
         <input name="clave" type="password" ${editando ? "" : "required"} minlength="4" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true">
       </div>
@@ -3627,10 +3636,9 @@ function abrirModalUsuario(data, editando) {
         <option value="0" ${!editando.activo ? "selected" : ""}>Suspendido</option></select></div>` : ""}
       <div class="field full">
         <div class="toolbar" style="margin-bottom:8px;gap:8px;flex-wrap:wrap">
-          <strong>Permisos</strong>
+          <strong>Permisos del menú</strong>
           <button type="button" class="btn ghost" id="btn-perm-todos">Marcar todos</button>
           <button type="button" class="btn ghost" id="btn-perm-ninguno">Quitar todos</button>
-          <button type="button" class="btn ghost" id="btn-perm-perfil">Según perfil base</button>
         </div>
         <div class="grid" id="usu-permisos" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
           ${modulos.map((m) => `
@@ -3645,7 +3653,7 @@ function abrirModalUsuario(data, editando) {
               </div>
             </div>`).join("")}
         </div>
-        <p class="muted" style="margin-top:8px">Los checkboxes definen qué aparece en el menú.</p>
+        <p class="muted" style="margin-top:8px">Marcá qué ve cada persona en el menú. Ya no hace falta elegir un perfil o rol.</p>
       </div>
       <div class="field full toolbar">
         <button class="btn copper" type="submit">${editando ? "Guardar cambios" : "Guardar usuario"}</button>
@@ -3663,24 +3671,11 @@ function abrirModalUsuario(data, editando) {
     });
     return out;
   };
-  const pintarPermisos = (mapa) => {
-    document.querySelectorAll("#usu-permisos [data-perm]").forEach((el) => {
-      el.checked = !!(mapa && mapa[el.dataset.perm]);
-    });
-  };
   $("#btn-perm-todos").onclick = () => {
     document.querySelectorAll("#usu-permisos [data-perm]").forEach((el) => { el.checked = true; });
   };
   $("#btn-perm-ninguno").onclick = () => {
     document.querySelectorAll("#usu-permisos [data-perm]").forEach((el) => { el.checked = false; });
-  };
-  $("#btn-perm-perfil").onclick = () => {
-    pintarPermisos(permisosPorPerfilCliente($("#usu-rol")?.value || "cobrador"));
-  };
-  $("#usu-rol").onchange = () => {
-    if (!editando || confirm("¿Recargar los checkboxes según el perfil base?")) {
-      pintarPermisos(permisosPorPerfilCliente($("#usu-rol").value));
-    }
   };
   $("#btn-usu-cancel").onclick = () => cerrarModal();
   $("#form-usu").onsubmit = async (e) => {
@@ -3688,7 +3683,6 @@ function abrirModalUsuario(data, editando) {
     const fd = Object.fromEntries(new FormData(e.target).entries());
     const body = {
       nombre: fd.nombre,
-      rol: fd.rol,
       permisos: leerPermisosForm(),
     };
     try {
@@ -3699,7 +3693,6 @@ function abrirModalUsuario(data, editando) {
         toast("Usuario actualizado");
         if (state.usuario && Number(state.usuario.id) === Number(editando.id)) {
           state.usuario.permisos = body.permisos;
-          state.usuario.rol = body.rol;
           aplicarPermisos();
         }
       } else {
@@ -3737,18 +3730,17 @@ async function vistaUsuarios() {
   };
   app().innerHTML = `
     <h1>Usuarios y permisos</h1>
-    <p class="lead">Listado de cuentas. Usá el botón para cargar una nueva o Editar para cambiar permisos.</p>
+    <p class="lead">Listado de cuentas. Creá o editá y marcá qué puede ver cada persona en el menú.</p>
     <div class="toolbar" style="margin-bottom:12px">
       <button type="button" class="btn copper" id="btn-usu-nuevo">＋ Crear usuario</button>
     </div>
     <div class="card">
       <table>
-        <thead><tr><th>Usuario</th><th>Nombre</th><th>Perfil</th><th>Permisos</th><th>Estado</th><th></th></tr></thead>
+        <thead><tr><th>Usuario</th><th>Nombre</th><th>Permisos</th><th>Estado</th><th></th></tr></thead>
         <tbody>${data.usuarios.map((u) => `
           <tr>
             <td class="mono">${esc(u.usuario)}</td>
             <td>${esc(u.nombre)}</td>
-            <td>${esc(etiquetaRol(u.rol))}</td>
             <td class="muted">${esc(resumenPerm(u))}</td>
             <td>${u.activo ? "Activo" : "Suspendido"}</td>
             <td><button class="btn ghost" type="button" data-edit="${u.id}">Editar</button></td>

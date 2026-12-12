@@ -2,7 +2,7 @@ import { createHmac, pbkdf2Sync, scryptSync, timingSafeEqual } from "node:crypto
 import { hashSync, compareSync } from "bcryptjs";
 import type { APIContext } from "astro";
 import { one } from "./db";
-import { parsePermisos, tienePermiso, type PermisosMap } from "./permisos";
+import { parsePermisos, permisosQueCubrenRol, tienePermiso, type PermisosMap } from "./permisos";
 
 export const COOKIE = "gasonor_sesion";
 export const ROLES = ["admin", "despacho", "reparto", "cobrador"] as const;
@@ -147,16 +147,24 @@ export function puede(u: Usuario | null | undefined, ...roles: string[]) {
   if (!u) return false;
   const r = normalizarRol(String(u.rol));
   if (r === "admin") return true;
+  // Acceso total si tiene usuarios + empresa (equivalente a admin por permisos).
+  if (tienePermiso(u.permisos, "administracion.usuarios") && tienePermiso(u.permisos, "administracion.empresa")) {
+    return true;
+  }
   return roles.some((need) => {
-    if (need === "despacho") return r === "despacho";
-    return r === need;
+    const n = need === "despacho" ? "despacho" : need;
+    if (r === n) return true;
+    return tienePermiso(u.permisos, ...permisosQueCubrenRol(n));
   });
 }
 
-/** Permiso granular de menú / UI. Admin legacy sigue pasando todo. */
+/** Permiso granular de menú / UI. */
 export function puedePermiso(u: Usuario | null | undefined, ...claves: string[]) {
   if (!u) return false;
   if (normalizarRol(String(u.rol)) === "admin") return true;
+  if (tienePermiso(u.permisos, "administracion.usuarios") && tienePermiso(u.permisos, "administracion.empresa")) {
+    return true;
+  }
   return tienePermiso(u.permisos, ...claves);
 }
 

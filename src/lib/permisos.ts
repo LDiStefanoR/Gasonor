@@ -207,3 +207,45 @@ export function tienePermiso(permisos: PermisosMap | null | undefined, ...claves
   if (!permisos) return false;
   return claves.some((c) => !!permisos[c]);
 }
+
+/**
+ * Deriva el perfil legacy (columna usuarios.rol) a partir de los checkboxes.
+ * Se guarda solo para APIs internas que todavía miran el rol; la UI ya no lo muestra.
+ */
+export function rolDesdePermisos(p: PermisosMap | null | undefined): string {
+  const perms = p || {};
+  const on = (id: string) => !!perms[id];
+  const n = Object.values(perms).filter(Boolean).length;
+  if (n >= TODOS_LOS_PERMISOS.length - 1) return "admin";
+  if (on("administracion.usuarios") && (on("administracion.empresa") || on("catalogo.ver") || on("info.libro_iva"))) {
+    return "admin";
+  }
+  if (on("administracion.usuarios") && on("administracion.empleados")) return "admin";
+  const ventas = on("ventas.facturar") || on("ventas.ver") || on("cajas.cobrar");
+  const logistica = on("logistica.reparto") || on("logistica.ubicacion");
+  const despacho = on("ciclo.escanear_planta") || on("ciclo.completar");
+  if (logistica && !ventas && !on("catalogo.ver") && !on("administracion.usuarios")) return "reparto";
+  if (despacho && !ventas && !on("administracion.usuarios")) return "despacho";
+  if (ventas) return "cobrador";
+  if (logistica) return "reparto";
+  if (despacho) return "despacho";
+  return "cobrador";
+}
+
+/** Traduce un rol legacy pedido por la API a claves de permiso equivalentes. */
+export function permisosQueCubrenRol(rol: string): string[] {
+  const r = String(rol || "").toLowerCase();
+  if (r === "admin") {
+    return ["administracion.usuarios", "administracion.empresa"];
+  }
+  if (r === "despacho") {
+    return ["ciclo.escanear_planta", "ciclo.completar", "ciclo.ver"];
+  }
+  if (r === "reparto") {
+    return ["logistica.reparto", "logistica.ubicacion", "ciclo.escanear_cliente"];
+  }
+  if (r === "cobrador") {
+    return ["cajas.cobrar", "ventas.facturar", "ventas.ver", "cajas.cheques"];
+  }
+  return [];
+}

@@ -13,7 +13,7 @@ import {
   verifyPassword,
   type Usuario,
 } from "./auth";
-import { MODULOS_PERMISOS, parsePermisos, serializarPermisos } from "./permisos";
+import { MODULOS_PERMISOS, parsePermisos, rolDesdePermisos, serializarPermisos, tienePermiso } from "./permisos";
 import { ensureSchema } from "./schema";
 import { ensureCaja, handleCaja } from "./caja";
 import { ensureProspeccion, handleProspeccion } from "./prospeccion";
@@ -1593,16 +1593,16 @@ async function handleApiInner(ctx: APIContext) {
     const data = await body(ctx);
     const usuario = String(data.usuario || "").trim().toLowerCase();
     const nombre = String(data.nombre || "").trim();
-    const rol = String(data.rol || "cobrador").trim();
     const clave = String(data.clave || "");
-    if (!usuario || !nombre || !ROLES.includes(rol as never) || clave.length < 4) {
-      return err("Usuario, nombre, perfil y clave (mín. 4) son obligatorios.");
+    if (!usuario || !nombre || clave.length < 4) {
+      return err("Usuario, nombre y clave (mín. 4) son obligatorios.");
     }
-    const permisosJson = serializarPermisos(
-      data.permisos && typeof data.permisos === "object"
-        ? (data.permisos as Record<string, unknown>)
-        : parsePermisos(null, rol),
+    const permisosMap = parsePermisos(
+      data.permisos && typeof data.permisos === "object" ? data.permisos : {},
+      "",
     );
+    const permisosJson = serializarPermisos(permisosMap);
+    const rol = rolDesdePermisos(permisosMap);
     try {
       const r = await run(
         "INSERT INTO usuarios (usuario, clave, nombre, rol, activo, permisos, creado_en) VALUES (?,?,?,?,1,?,?)",
@@ -1632,13 +1632,13 @@ async function handleApiInner(ctx: APIContext) {
     if (!row) return err("Usuario no encontrado.", 404);
     const data = await body(ctx);
     const nombre = String(data.nombre ?? row.nombre).trim();
-    const rol = String(data.rol ?? row.rol);
-    if (!ROLES.includes(rol as never)) return err("Perfil inválido.");
     const activo = data.activo === undefined ? Number(row.activo) : data.activo ? 1 : 0;
-    const permisosJson =
+    const permisosMap =
       data.permisos && typeof data.permisos === "object"
-        ? serializarPermisos(data.permisos as Record<string, unknown>)
-        : String(row.permisos || serializarPermisos(parsePermisos(null, rol)));
+        ? parsePermisos(data.permisos, "")
+        : parsePermisos(row.permisos, String(row.rol || ""));
+    const permisosJson = serializarPermisos(permisosMap);
+    const rol = rolDesdePermisos(permisosMap);
     await run("UPDATE usuarios SET nombre=?, rol=?, activo=?, permisos=? WHERE id=?", [
       nombre,
       rol,
@@ -1662,9 +1662,17 @@ async function handleApiInner(ctx: APIContext) {
     if (uid === u.id) return err("No puede eliminarse a sí mismo.");
     const row = await one("SELECT * FROM usuarios WHERE id=?", [uid]);
     if (!row) return err("Usuario no encontrado.", 404);
-    if (String(row.rol) === "admin") {
-      const nAdmin = await count("SELECT COUNT(*) AS n FROM usuarios WHERE activo=1 AND rol='admin'");
-      if (nAdmin <= 1) return err("No se puede eliminar el último administrador.");
+    const esAdmin =
+      String(row.rol) === "admin" ||
+      tienePermiso(parsePermisos(row.permisos, String(row.rol || "")), "administracion.usuarios");
+    if (esAdmin) {
+      const admins = await all("SELECT id, rol, permisos FROM usuarios WHERE activo=1");
+      const nAdmin = admins.filter((a) => {
+        if (Number(a.id) === uid) return false;
+        if (String(a.rol) === "admin") return true;
+        return tienePermiso(parsePermisos(a.permisos, String(a.rol || "")), "administracion.usuarios");
+      }).length;
+      if (nAdmin < 1) return err("No se puede eliminar el último administrador.");
     }
     await run("DELETE FROM usuarios WHERE id=?", [uid]);
     return json({ ok: true });
