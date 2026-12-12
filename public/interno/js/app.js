@@ -12032,7 +12032,9 @@ async function vistaCompraHistorial(params) {
         <tbody>
           ${movs.length ? movs.map((m) => {
             const compra = m.mov === "compra" ? porId[String(m.ref_id)] : null;
-            const tipo = compra ? labelTipoCompra(compra.tipo_comprobante) : (m.mov === "pago" ? medioPagoLabel(m.medio) : (m.detalle || "Compra"));
+            const tipo = compra
+              ? labelTipoCompra(compra.tipo_comprobante)
+              : (m.mov === "pago" ? medioPagoLabel(m.medio) : labelTipoCompra(m.detalle));
             return `<tr>
             <td class="mono">${fmtFecha(m.fecha)}</td>
             <td><a href="#/compras/cuenta/${m.proveedor_id}">${esc(m.proveedor_nombre || "—")}</a></td>
