@@ -26,6 +26,16 @@ function err(mensaje: string, codigo = 400) {
   return json({ ok: false, error: mensaje }, codigo);
 }
 
+function headerGeo(ctx: APIContext, name: string) {
+  const raw = ctx.request.headers.get(name) || "";
+  if (!raw) return "";
+  try {
+    return decodeURIComponent(raw).trim();
+  } catch {
+    return raw.trim();
+  }
+}
+
 export function detectarBot(ua: string) {
   const s = String(ua || "").toLowerCase();
   if (!s || s.length < 10) return true;
@@ -64,20 +74,22 @@ export async function ensureWebAnalytics() {
     segundos INTEGER,
     meta TEXT
   )`);
-  try {
-    await run("CREATE INDEX IF NOT EXISTS idx_web_ev_fecha ON web_eventos(creado_en)");
-  } catch {
-    /* ok */
-  }
-  try {
-    await run("CREATE INDEX IF NOT EXISTS idx_web_ev_tipo ON web_eventos(tipo)");
-  } catch {
-    /* ok */
-  }
-  try {
-    await run("CREATE INDEX IF NOT EXISTS idx_web_ev_seccion ON web_eventos(seccion)");
-  } catch {
-    /* ok */
+  for (const sql of [
+    "ALTER TABLE web_eventos ADD COLUMN pais TEXT",
+    "ALTER TABLE web_eventos ADD COLUMN region TEXT",
+    "ALTER TABLE web_eventos ADD COLUMN ciudad TEXT",
+    "ALTER TABLE web_eventos ADD COLUMN lat REAL",
+    "ALTER TABLE web_eventos ADD COLUMN lng REAL",
+    "CREATE INDEX IF NOT EXISTS idx_web_ev_fecha ON web_eventos(creado_en)",
+    "CREATE INDEX IF NOT EXISTS idx_web_ev_tipo ON web_eventos(tipo)",
+    "CREATE INDEX IF NOT EXISTS idx_web_ev_seccion ON web_eventos(seccion)",
+    "CREATE INDEX IF NOT EXISTS idx_web_ev_pais ON web_eventos(pais)",
+  ]) {
+    try {
+      await run(sql);
+    } catch {
+      /* ok */
+    }
   }
   await run(
     "INSERT INTO config (clave, valor) VALUES (?, ?) ON CONFLICT(clave) DO NOTHING",
@@ -91,6 +103,28 @@ export async function mensajeWhatsAppLead() {
   const row = await one("SELECT valor FROM config WHERE clave=?", [WA_CLAVE]);
   const v = String(row?.valor || "").trim();
   return v || mensajeLead;
+}
+
+function bumpCount(
+  map: Record<string, { personas: number; bots: number; total: number }>,
+  key: string,
+  bot: boolean,
+) {
+  const k = key || "—";
+  if (!map[k]) map[k] = { personas: 0, bots: 0, total: 0 };
+  map[k].total += 1;
+  if (bot) map[k].bots += 1;
+  else map[k].personas += 1;
+}
+
+function topEntries(
+  map: Record<string, { personas: number; bots: number; total: number }>,
+  limit = 40,
+) {
+  return Object.entries(map)
+    .map(([id, v]) => ({ id, ...v }))
+    .sort((a, b) => b.personas - a.personas || b.total - a.total)
+    .slice(0, limit);
 }
 
 export async function handleWebAnalytics(
@@ -121,9 +155,18 @@ export async function handleWebAnalytics(
     const referrer = String(data.referrer || "").slice(0, 300);
     const segundos = Math.max(0, Math.min(86400, Number(data.segundos) || 0));
     const esBot = data.es_bot === true || data.es_bot === 1 || detectarBot(ua) ? 1 : 0;
+    const pais = headerGeo(ctx, "x-vercel-ip-country").slice(0, 8).toUpperCase();
+    const region = headerGeo(ctx, "x-vercel-ip-country-region").slice(0, 40);
+    const ciudad = headerGeo(ctx, "x-vercel-ip-city").slice(0, 80);
+    const latRaw = headerGeo(ctx, "x-vercel-ip-latitude");
+    const lngRaw = headerGeo(ctx, "x-vercel-ip-longitude");
+    const lat = latRaw && Number.isFinite(Number(latRaw)) ? Number(latRaw) : null;
+    const lng = lngRaw && Number.isFinite(Number(lngRaw)) ? Number(lngRaw) : null;
     await run(
-      `INSERT INTO web_eventos (creado_en, tipo, path, seccion, session_id, es_bot, ua, referrer, segundos, meta)
-       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO web_eventos (
+        creado_en, tipo, path, seccion, session_id, es_bot, ua, referrer, segundos, meta,
+        pais, region, ciudad, lat, lng
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         ahoraIso(),
         tipo === "heartbeat" ? "heartbeat" : tipo,
@@ -135,6 +178,11 @@ export async function handleWebAnalytics(
         referrer,
         segundos || null,
         String(data.meta || "").slice(0, 200),
+        pais || null,
+        region || null,
+        ciudad || null,
+        lat,
+        lng,
       ],
     );
     return json({ ok: true });
@@ -144,18 +192,37 @@ export async function handleWebAnalytics(
     if (!puede(u, "admin") && !puedePermiso(u, "administracion.web", "administracion.empresa")) {
       return err("No tiene permiso para esta acción.", 403);
     }
+
+    const extremos = await one(
+      `SELECT MIN(substr(creado_en,1,10)) AS primer, MAX(substr(creado_en,1,10)) AS ultimo,
+              COUNT(*) AS n
+       FROM web_eventos WHERE tipo='pageview'`,
+    );
+    const primerRegistro = String(extremos?.primer || "") || null;
+    const ultimoRegistro = String(extremos?.ultimo || "") || null;
+
     let desde = String(q.get("desde") || "").slice(0, 10);
     let hasta = String(q.get("hasta") || "").slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(desde)) {
-      const d = new Date();
-      d.setDate(d.getDate() - 29);
-      desde = d.toISOString().slice(0, 10);
+    const todo = q.get("todo") === "1" || q.get("historico") === "1";
+    if (todo && primerRegistro) {
+      desde = primerRegistro;
+      hasta = hoyFecha();
+    } else {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(desde)) {
+        if (primerRegistro) desde = primerRegistro;
+        else {
+          const d = new Date();
+          d.setDate(d.getDate() - 29);
+          desde = d.toISOString().slice(0, 10);
+        }
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(hasta)) hasta = hoyFecha();
     }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(hasta)) hasta = hoyFecha();
     if (hasta < desde) [desde, hasta] = [hasta, desde];
 
     const rows = await all(
-      `SELECT creado_en, tipo, path, seccion, session_id, es_bot, segundos
+      `SELECT creado_en, tipo, path, seccion, session_id, es_bot, segundos,
+              pais, region, ciudad, lat, lng
        FROM web_eventos
        WHERE substr(creado_en,1,10)>=? AND substr(creado_en,1,10)<=?
        ORDER BY creado_en`,
@@ -164,13 +231,15 @@ export async function handleWebAnalytics(
 
     const porDia: Record<string, { personas: number; bots: number; total: number; whatsapp: number }> = {};
     const porSeccion: Record<string, { personas: number; bots: number }> = {};
+    const porPais: Record<string, { personas: number; bots: number; total: number }> = {};
+    const porRegion: Record<string, { personas: number; bots: number; total: number }> = {};
+    const porCiudad: Record<string, { personas: number; bots: number; total: number; lat?: number; lng?: number; pais?: string }> = {};
     const sesionesPersona = new Set<string>();
     const sesionesBot = new Set<string>();
     let pageviewsPersona = 0;
     let pageviewsBot = 0;
     let whatsappPersona = 0;
     let whatsappBot = 0;
-    const duraciones: number[] = [];
 
     for (const r of rows) {
       const dia = String(r.creado_en || "").slice(0, 10);
@@ -179,6 +248,9 @@ export async function handleWebAnalytics(
       const tipo = String(r.tipo || "");
       const sid = String(r.session_id || "") || `anon-${r.creado_en}`;
       const seccion = String(r.seccion || "otra");
+      const pais = String(r.pais || "").toUpperCase();
+      const region = String(r.region || "");
+      const ciudad = String(r.ciudad || "");
 
       if (tipo === "pageview") {
         porDia[dia].total += 1;
@@ -194,6 +266,20 @@ export async function handleWebAnalytics(
         if (!porSeccion[seccion]) porSeccion[seccion] = { personas: 0, bots: 0 };
         if (bot) porSeccion[seccion].bots += 1;
         else porSeccion[seccion].personas += 1;
+
+        if (pais) bumpCount(porPais, pais, bot);
+        if (pais && region) bumpCount(porRegion, `${pais}-${region}`, bot);
+        if (ciudad) {
+          const ck = `${ciudad}|${pais || "XX"}`;
+          bumpCount(porCiudad, ck, bot);
+          const lat = Number(r.lat);
+          const lng = Number(r.lng);
+          if (Number.isFinite(lat) && Number.isFinite(lng)) {
+            porCiudad[ck].lat = lat;
+            porCiudad[ck].lng = lng;
+          }
+          porCiudad[ck].pais = pais || "";
+        }
       }
       if (tipo === "whatsapp") {
         if (bot) whatsappBot += 1;
@@ -202,13 +288,8 @@ export async function handleWebAnalytics(
           porDia[dia].whatsapp += 1;
         }
       }
-      if ((tipo === "leave" || tipo === "heartbeat") && !bot) {
-        const seg = Number(r.segundos || 0);
-        if (seg > 0 && seg < 3600) duraciones.push(seg);
-      }
     }
 
-    // Tiempo promedio: tomar el máximo por sesión (último leave/heartbeat)
     const maxPorSesion = new Map<string, number>();
     for (const r of rows) {
       if (Number(r.es_bot) === 1) continue;
@@ -236,7 +317,6 @@ export async function handleWebAnalytics(
       cursor.setDate(cursor.getDate() + 1);
     }
 
-    // Semana / mes actuales
     const hoy = hoyFecha();
     const inicioSemana = (() => {
       const d = new Date(hoy + "T12:00:00");
@@ -262,9 +342,33 @@ export async function handleWebAnalytics(
       return { personas, bots, total, whatsapp: wa };
     };
 
+    // Totales históricos globales (desde el primer pageview), fuera del filtro de fechas.
+    const hist = await one(
+      `SELECT
+         SUM(CASE WHEN es_bot=0 THEN 1 ELSE 0 END) AS personas,
+         SUM(CASE WHEN es_bot=1 THEN 1 ELSE 0 END) AS bots,
+         COUNT(*) AS total
+       FROM web_eventos WHERE tipo='pageview'`,
+    );
+    const histWa = await one(
+      `SELECT SUM(CASE WHEN es_bot=0 THEN 1 ELSE 0 END) AS n
+       FROM web_eventos WHERE tipo='whatsapp'`,
+    );
+
     const secciones = Object.entries(porSeccion)
       .map(([id, v]) => ({ id, ...v }))
       .sort((a, b) => b.personas - a.personas);
+
+    const ciudades = topEntries(porCiudad, 50).map((c) => {
+      const [ciudadNom] = String(c.id).split("|");
+      return {
+        ...c,
+        ciudad: ciudadNom,
+        pais: (c as { pais?: string }).pais || String(c.id).split("|")[1] || "",
+        lat: (c as { lat?: number }).lat ?? null,
+        lng: (c as { lng?: number }).lng ?? null,
+      };
+    });
 
     const mensaje = await mensajeWhatsAppLead();
 
@@ -272,6 +376,18 @@ export async function handleWebAnalytics(
       ok: true,
       desde,
       hasta,
+      historico: {
+        primer_registro: primerRegistro,
+        ultimo_registro: ultimoRegistro,
+        pageviews_personas: Number(hist?.personas || 0),
+        pageviews_bots: Number(hist?.bots || 0),
+        pageviews_total: Number(hist?.total || 0),
+        whatsapp_personas: Number(histWa?.n || 0),
+        disponible_desde: primerRegistro,
+        nota: primerRegistro
+          ? "El conteo propio del sitio arranca desde esta fecha. No hay registros anteriores en la base."
+          : "Todavía no hay visitas registradas. El histórico se irá construyendo desde ahora.",
+      },
       resumen: {
         pageviews_personas: pageviewsPersona,
         pageviews_bots: pageviewsBot,
@@ -287,6 +403,9 @@ export async function handleWebAnalytics(
       },
       por_dia: dias,
       por_seccion: secciones,
+      por_pais: topEntries(porPais, 80),
+      por_region: topEntries(porRegion, 80),
+      por_ciudad: ciudades,
       wa_mensaje: mensaje,
     });
   }

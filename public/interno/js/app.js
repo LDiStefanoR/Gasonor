@@ -3771,6 +3771,21 @@ function labelSeccionWeb(id) {
   })[id] || id;
 }
 
+function nombrePaisWeb(code) {
+  const c = String(code || "").toUpperCase();
+  return ({
+    AR: "Argentina", BR: "Brasil", UY: "Uruguay", CL: "Chile", PY: "Paraguay", BO: "Bolivia",
+    PE: "Perú", CO: "Colombia", VE: "Venezuela", MX: "México", US: "Estados Unidos", CA: "Canadá",
+    ES: "España", IT: "Italia", FR: "Francia", DE: "Alemania", PT: "Portugal", GB: "Reino Unido",
+    CN: "China", JP: "Japón", IN: "India", AU: "Australia", NZ: "Nueva Zelanda", ZA: "Sudáfrica",
+    RU: "Rusia", NL: "Países Bajos", BE: "Bélgica", CH: "Suiza", AT: "Austria", SE: "Suecia",
+    NO: "Noruega", DK: "Dinamarca", FI: "Finlandia", PL: "Polonia", IE: "Irlanda", IL: "Israel",
+    AE: "Emiratos Árabes", SA: "Arabia Saudita", EG: "Egipto", MA: "Marruecos", CR: "Costa Rica",
+    PA: "Panamá", EC: "Ecuador", GT: "Guatemala", HN: "Honduras", SV: "El Salvador", NI: "Nicaragua",
+    DO: "Rep. Dominicana", CU: "Cuba", PR: "Puerto Rico", XX: "Desconocido",
+  })[c] || c || "—";
+}
+
 function fmtSegundos(s) {
   const n = Math.max(0, Number(s) || 0);
   if (n < 60) return n + " s";
@@ -3798,30 +3813,129 @@ function barrasWeb(dias) {
     <span style="display:inline-block;width:10px;height:10px;background:#b0b8c0;border-radius:2px;margin:0 4px 0 12px"></span>Bots</p>`;
 }
 
+function cargarJsVectorMap() {
+  if (window.jsVectorMap) return Promise.resolve();
+  if (!document.querySelector("link[data-jsvectormap]")) {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = "https://cdn.jsdelivr.net/npm/jsvectormap@1.5.3/dist/css/jsvectormap.min.css";
+    link.dataset.jsvectormap = "1";
+    document.head.appendChild(link);
+  }
+  const load = (src) => new Promise((resolve, reject) => {
+    if ([...document.scripts].some((s) => s.src === src)) return resolve();
+    const s = document.createElement("script");
+    s.src = src;
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error("No se pudo cargar el mapa mundial"));
+    document.head.appendChild(s);
+  });
+  return load("https://cdn.jsdelivr.net/npm/jsvectormap@1.5.3/dist/js/jsvectormap.min.js")
+    .then(() => load("https://cdn.jsdelivr.net/npm/jsvectormap@1.5.3/dist/maps/world.js"));
+}
+
+function pintarMapaWebMundial(paises, ciudades) {
+  const el = $("#web-world-map");
+  if (!el || !window.jsVectorMap) return;
+  el.innerHTML = "";
+  const values = {};
+  (paises || []).forEach((p) => {
+    if (p.id && p.id !== "—") values[String(p.id).toUpperCase()] = Number(p.personas || p.total || 0);
+  });
+  const markers = (ciudades || [])
+    .filter((c) => Number.isFinite(Number(c.lat)) && Number.isFinite(Number(c.lng)))
+    .slice(0, 40)
+    .map((c) => ({
+      name: `${c.ciudad || "Ciudad"} (${nombrePaisWeb(c.pais)}) · ${c.personas || 0}`,
+      coords: [Number(c.lat), Number(c.lng)],
+      personas: Number(c.personas || 0),
+    }));
+  try {
+    new window.jsVectorMap({
+      selector: "#web-world-map",
+      map: "world",
+      backgroundColor: "transparent",
+      draggable: true,
+      zoomButtons: true,
+      zoomOnScroll: false,
+      regionStyle: {
+        initial: { fill: "#1a3d32", stroke: "#0d1f1a", strokeWidth: 0.4, fillOpacity: 1 },
+        hover: { fill: "#3d9b6e", fillOpacity: 0.95 },
+        selected: { fill: "#c4a35a" },
+      },
+      markerStyle: {
+        initial: { fill: "#e8c56a", stroke: "#1a2e26", strokeWidth: 1, r: 4 },
+        hover: { fill: "#fff3c4", stroke: "#1a2e26" },
+      },
+      series: {
+        regions: [{
+          attribute: "fill",
+          scale: ["#234f42", "#2f6b4f", "#3f9a6a", "#7bc49a", "#c4e6d2"],
+          values,
+          min: 0,
+          max: Math.max(1, ...Object.values(values), 1),
+        }],
+      },
+      markers,
+      onRegionTooltipShow(event, tip, code) {
+        const n = values[String(code).toUpperCase()] || 0;
+        tip.text(`${nombrePaisWeb(code)} · ${n} visita${n === 1 ? "" : "s"} (personas)`);
+      },
+      onMarkerTooltipShow(event, tip, index) {
+        const m = markers[index];
+        if (m) tip.text(m.name);
+      },
+    });
+  } catch (err) {
+    el.innerHTML = `<p class="empty">No se pudo dibujar el mapa: ${esc(err.message || err)}</p>`;
+  }
+}
+
 async function vistaWebAdmin(params) {
   setNav("web");
   if (!puede("admin") && !puedePermiso("administracion.web", "administracion.empresa")) {
     app().innerHTML = `<p class="empty">Sin permiso.</p>`;
     return;
   }
-  const desde = params.get("desde") || (() => {
-    const d = new Date();
-    d.setDate(d.getDate() - 29);
-    return d.toISOString().slice(0, 10);
-  })();
+  const todo = params.get("todo") === "1";
   const hasta = params.get("hasta") || hoyInput();
-  const data = await api("/api/web/stats?desde=" + encodeURIComponent(desde) + "&hasta=" + encodeURIComponent(hasta));
+  let desde = params.get("desde") || "";
+  const qs = new URLSearchParams();
+  if (todo) qs.set("todo", "1");
+  if (desde) qs.set("desde", desde);
+  if (hasta) qs.set("hasta", hasta);
+  const data = await api("/api/web/stats?" + qs.toString());
+  desde = data.desde || desde;
+  const hastaOk = data.hasta || hasta;
   const r = data.resumen || {};
+  const hist = data.historico || {};
   const secciones = data.por_seccion || [];
+  const paises = data.por_pais || [];
+  const regiones = data.por_region || [];
+  const ciudades = data.por_ciudad || [];
   const maxSec = Math.max(1, ...secciones.map((s) => s.personas || 0));
+  const maxPais = Math.max(1, ...paises.map((p) => p.personas || 0));
   app().innerHTML = `
     <h1>Web</h1>
-    <p class="lead">Visitas al sitio público, exploración por secciones y clics a WhatsApp. Separá personas reales de bots.</p>
+    <p class="lead">Visitas al sitio público, mapa de procedencia, secciones y WhatsApp. Personas vs bots.</p>
     <form id="f-web" class="toolbar">
       <div class="field"><label>Desde</label><input name="desde" type="date" value="${esc(desde)}" required></div>
-      <div class="field"><label>Hasta</label><input name="hasta" type="date" value="${esc(hasta)}" required></div>
+      <div class="field"><label>Hasta</label><input name="hasta" type="date" value="${esc(hastaOk)}" required></div>
       <button class="btn copper" type="submit">Actualizar</button>
+      <a class="btn ghost" href="#/web?todo=1">Todo el histórico</a>
     </form>
+    <div class="card web-hist-banner" style="margin-top:12px">
+      <h3 style="margin-top:0">Histórico desde el inicio del registro</h3>
+      <p class="lead" style="margin:0 0 8px">${esc(hist.nota || "")}</p>
+      <div class="grid stats">
+        <div class="card stat"><div class="n">${hist.pageviews_personas || 0}</div><small>Personas (histórico)</small></div>
+        <div class="card stat vacio"><div class="n">${hist.pageviews_bots || 0}</div><small>Bots (histórico)</small></div>
+        <div class="card stat total"><div class="n">${hist.pageviews_total || 0}</div><small>Visitas totales</small></div>
+        <div class="card stat"><div class="n">${hist.whatsapp_personas || 0}</div><small>WhatsApp (histórico)</small></div>
+      </div>
+      <p class="muted" style="margin:8px 0 0">Primer registro: ${hist.primer_registro ? fmtFecha(hist.primer_registro) : "—"}
+        · Último: ${hist.ultimo_registro ? fmtFecha(hist.ultimo_registro) : "—"}</p>
+    </div>
     <div class="grid stats" style="margin-top:12px">
       <div class="card stat"><div class="n">${r.hoy?.personas || 0}</div><small>Personas hoy</small></div>
       <div class="card stat"><div class="n">${r.semana?.personas || 0}</div><small>Personas esta semana</small></div>
@@ -3833,6 +3947,56 @@ async function vistaWebAdmin(params) {
       <div class="card stat vacio"><div class="n">${r.pageviews_bots || 0}</div><small>Visitas bots (período)</small></div>
       <div class="card stat total"><div class="n">${r.pageviews_total || 0}</div><small>Visitas totales</small></div>
       <div class="card stat"><div class="n">${r.whatsapp_personas || 0}</div><small>Clics WhatsApp (personas)</small></div>
+    </div>
+    <div class="card web-world-card" style="margin-top:12px">
+      <h3 style="margin-top:0">Mapa de entradas</h3>
+      <p class="lead">Intensidad por país y puntos por ciudad (geolocalización de la visita en Vercel).</p>
+      <div id="web-world-map" class="web-world-map" aria-label="Mapa mundial de visitas"></div>
+      <div class="grid form" style="margin-top:14px;gap:12px">
+        <div class="table-wrap">
+          <h4 style="margin:0 0 8px">Países</h4>
+          <table>
+            <thead><tr><th>País</th><th>Personas</th><th>Bots</th><th></th></tr></thead>
+            <tbody>
+              ${paises.length ? paises.slice(0, 12).map((p) => `<tr>
+                <td>${esc(nombrePaisWeb(p.id))} <span class="muted mono">${esc(p.id)}</span></td>
+                <td class="mono">${p.personas || 0}</td>
+                <td class="mono">${p.bots || 0}</td>
+                <td style="min-width:90px"><div class="web-meter"><div style="width:${Math.round(((p.personas || 0) / maxPais) * 100)}%"></div></div></td>
+              </tr>`).join("") : `<tr><td colspan="4" class="empty">Sin datos de país todavía.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+        <div class="table-wrap">
+          <h4 style="margin:0 0 8px">Regiones</h4>
+          <table>
+            <thead><tr><th>Región</th><th>Personas</th><th>Bots</th></tr></thead>
+            <tbody>
+              ${regiones.length ? regiones.slice(0, 12).map((p) => {
+                const [cc, reg] = String(p.id).split("-");
+                return `<tr>
+                  <td>${esc(nombrePaisWeb(cc))} · ${esc(reg || "—")}</td>
+                  <td class="mono">${p.personas || 0}</td>
+                  <td class="mono">${p.bots || 0}</td>
+                </tr>`;
+              }).join("") : `<tr><td colspan="3" class="empty">Sin regiones todavía.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+        <div class="table-wrap">
+          <h4 style="margin:0 0 8px">Ciudades</h4>
+          <table>
+            <thead><tr><th>Ciudad</th><th>País</th><th>Personas</th></tr></thead>
+            <tbody>
+              ${ciudades.length ? ciudades.slice(0, 12).map((c) => `<tr>
+                <td>${esc(c.ciudad || "—")}</td>
+                <td>${esc(nombrePaisWeb(c.pais))}</td>
+                <td class="mono">${c.personas || 0}</td>
+              </tr>`).join("") : `<tr><td colspan="3" class="empty">Sin ciudades todavía.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
     <div class="card" style="margin-top:12px">
       <h3>Visitas por día</h3>
@@ -3885,6 +4049,13 @@ async function vistaWebAdmin(params) {
       toast("Mensaje de WhatsApp actualizado");
     } catch (err) { toast(err.message, true); }
   };
+  try {
+    await cargarJsVectorMap();
+    pintarMapaWebMundial(paises, ciudades);
+  } catch (err) {
+    const box = $("#web-world-map");
+    if (box) box.innerHTML = `<p class="empty">${esc(err.message || "No se pudo cargar el mapa")}</p>`;
+  }
 }
 
 async function elegirProveedor(modo) {
