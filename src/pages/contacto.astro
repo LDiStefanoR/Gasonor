@@ -122,7 +122,6 @@ import { site, whatsappLink } from "../data/site";
             <button type="submit" class="btn-primary w-full sm:w-auto">
               Enviar consulta
             </button>
-            <p id="form-estado" class="mt-4 text-sm text-gasonor-primary hidden" role="status"></p>
             <p class="mt-4 text-xs text-slate-400">
               También podés escribirnos directo por
               <a href={whatsappLink()} target="_blank" rel="noopener noreferrer" class="text-[#25D366] font-semibold hover:underline">WhatsApp</a>.
@@ -145,43 +144,5 @@ import { site, whatsappLink } from "../data/site";
       </div>
     </div>
   </section>
-
-  <script>
-    const form = document.querySelector("#form-consulta");
-    const estado = document.querySelector("#form-estado");
-    const local = location.hostname === "localhost" || location.hostname === "127.0.0.1";
-    if (form instanceof HTMLFormElement && estado instanceof HTMLElement && local) {
-      form.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        const raw = new FormData(form);
-        const payload = {
-          nombre: String(raw.get("nombre") || ""),
-          apellido: String(raw.get("apellido") || ""),
-          telefono: String(raw.get("telefono") || ""),
-          localidad: String(raw.get("localidad") || ""),
-          tipo: String(raw.get("tipo") || ""),
-          consulta: String(raw.get("body") || ""),
-          origen: "formulario",
-          mensaje: "Este lead viene del proyecto de publicidad de Gasonor.",
-        };
-        estado.classList.remove("hidden");
-        estado.textContent = "Registrando la consulta…";
-        try {
-          const res = await fetch("/api/lead", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-          });
-          const data = await res.json();
-          if (!res.ok || data.ok === false) throw new Error("rechazado");
-          form.reset();
-          estado.textContent = "Consulta registrada. En el listado de leads queda tu nombre y teléfono.";
-        } catch {
-          estado.textContent = "No se pudo registrar en el listado. Se abre el correo.";
-          form.submit();
-        }
-      });
-    }
-  </script>
 
 </Layout>
