@@ -279,17 +279,35 @@ function textoErrorGps(err) {
   return (err && err.message) || "No se pudo tomar la ubicación.";
 }
 
-function ponerEstadoGps(texto, malo) {
+const TRACK_UBI_KEY = "gasonor-reparto-track-ubicacion";
+
+function trackingUbicacionActivo() {
+  try { return localStorage.getItem(TRACK_UBI_KEY) === "1"; } catch (_) { return false; }
+}
+
+function setTrackingUbicacionActivo(on) {
+  try { localStorage.setItem(TRACK_UBI_KEY, on ? "1" : "0"); } catch (_) { /* ignore */ }
+}
+
+function ponerEstadoGps(texto, malo, manual) {
   const el = $("#estado-ubicacion");
   if (el) el.textContent = texto;
-  if (malo) toast(texto, true);
-  else if (texto.indexOf("guardada") >= 0) toast(texto);
+  // Silencioso en envíos automáticos: solo avisar si el chofer lo activó a mano y falló.
+  if (malo && manual) toast(texto, true);
+}
+
+function detenerTrackingUbicacion() {
+  if (state._trackTimer) {
+    clearInterval(state._trackTimer);
+    state._trackTimer = null;
+  }
 }
 
 function pedirUbicacion(manual) {
   if (rolActual() !== "reparto") return;
+  if (!manual && !trackingUbicacionActivo()) return;
   if (!window.isSecureContext || !navigator.geolocation) {
-    ponerEstadoGps(textoErrorGps(), !!manual);
+    ponerEstadoGps(textoErrorGps(), true, !!manual);
     return;
   }
   navigator.geolocation.getCurrentPosition(async (pos) => {
@@ -305,19 +323,25 @@ function pedirUbicacion(manual) {
         });
       const d = new Date();
       const p = (n) => String(n).padStart(2, "0");
-      ponerEstadoGps("Ubicación guardada a las " + p(d.getHours()) + ":" + p(d.getMinutes()), false);
-      if (!state._trackTimer) state._trackTimer = setInterval(() => pedirUbicacion(false), 60000);
+      ponerEstadoGps("Último envío " + p(d.getHours()) + ":" + p(d.getMinutes()) + " (sin aviso)", false, !!manual);
+      if (trackingUbicacionActivo() && !state._trackTimer) {
+        state._trackTimer = setInterval(() => pedirUbicacion(false), 60000);
+      }
     } catch (err) {
-      ponerEstadoGps(err.message || "No se pudo guardar", true);
+      ponerEstadoGps(err.message || "No se pudo guardar", true, !!manual);
     }
-  }, (err) => ponerEstadoGps(textoErrorGps(err), !!manual), { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 });
+  }, (err) => ponerEstadoGps(textoErrorGps(err), true, !!manual), { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 });
 }
 
 function seguirRepartidor() {
-  if (rolActual() !== "reparto" || state._usoEnviado) return;
-  state._usoEnviado = true;
-  api("/api/reparto/tracking", { method: "POST", body: { uso: 1 }, silent: true }).catch(() => {});
-  pedirUbicacion(false);
+  if (rolActual() !== "reparto") return;
+  if (!state._usoEnviado) {
+    state._usoEnviado = true;
+    api("/api/reparto/tracking", { method: "POST", body: { uso: 1 }, silent: true }).catch(() => {});
+  }
+  // La ubicación solo corre si el chofer la activó en Configuración.
+  if (trackingUbicacionActivo()) pedirUbicacion(false);
+  else detenerTrackingUbicacion();
 }
 
 function limpiarMapaReparto() {
@@ -836,9 +860,7 @@ async function vistaInicio() {
     })();
     app().innerHTML = `
       <h1>${saludo}, ${esc(state.usuario.nombre)}</h1>
-      <p class="lead">Acá tenés tu ruta y las entregas / retiros de cliente. Tocá el botón para que en la oficina vean dónde estás.</p>
-      <button class="btn copper" type="button" id="btn-ubicacion" style="width:100%;margin-bottom:8px">Activar mi ubicación</button>
-      <p class="lead" id="estado-ubicacion">Todavía no se guardó la posición.</p>
+      <p class="lead">Acá tenés tu ruta y las entregas / retiros de cliente.</p>
       <div class="grid stats reparto-inicio-stats">
         <div class="card stat vacio"><div class="n">${pendientes}</div><small>Lugares pendientes</small></div>
         <div class="card stat cargado"><div class="n">${hechas}</div><small>Hechos</small></div>
@@ -858,10 +880,8 @@ async function vistaInicio() {
           return `<p><a href="#/reparto?ver=${r.id}">${fmtFecha(r.fecha)} · ${Number(r.paradas_hechas || 0)}/${Number(r.paradas_total || 0)} paradas</a>
             <span class="badge ${av.clase}">${esc(av.texto)}</span></p>`;
         }).join("") : "<p class='empty'>Hoy no tenés tareas asignadas.</p>"}
-      </div>`;
-    const btnUbi = $("#btn-ubicacion");
-    if (btnUbi) btnUbi.onclick = () => pedirUbicacion(true);
-    if (!window.isSecureContext) ponerEstadoGps(textoErrorGps(), false);
+      </div>
+      <p class="lead" style="margin-top:14px"><a href="#/reparto/ubicacion">Configuración de ubicación</a></p>`;
     return;
   }
   if (rolActual() === "despacho") {
@@ -6023,6 +6043,39 @@ async function vistaRepartoPermisos() {
   };
 }
 
+async function vistaRepartoUbicacion() {
+  setNav("reparto-ubicacion");
+  const activo = trackingUbicacionActivo();
+  const httpsOk = !!window.isSecureContext;
+  app().innerHTML = `
+    <h1>Ubicación del camión</h1>
+    <p class="lead">El envío es silencioso: no aparece cartel cada vez que se manda la posición. Activá o desactivá desde acá.</p>
+    <div class="card" style="max-width:520px">
+      <p><b>Estado:</b> ${activo ? "Envío activo (discreto)" : "Envío apagado"}</p>
+      <p class="lead" id="estado-ubicacion">${httpsOk
+        ? (activo ? "La oficina recibe la posición sin avisos en el celular." : "Todavía no se está enviando ubicación.")
+        : textoErrorGps()}</p>
+      <div class="toolbar" style="margin-top:12px">
+        <button type="button" class="btn copper" id="btn-track-on" ${activo ? "disabled" : ""}>Activar envío de ubicación</button>
+        <button type="button" class="btn secondary" id="btn-track-off" ${activo ? "" : "disabled"}>Desactivar</button>
+      </div>
+    </div>
+    <p style="margin-top:12px"><a href="#/inicio">← Volver al inicio</a></p>`;
+  $("#btn-track-on").onclick = () => {
+    setTrackingUbicacionActivo(true);
+    pedirUbicacion(true);
+    toast("Ubicación activada · el envío queda silencioso");
+    vistaRepartoUbicacion();
+  };
+  $("#btn-track-off").onclick = () => {
+    setTrackingUbicacionActivo(false);
+    detenerTrackingUbicacion();
+    ponerEstadoGps("Envío apagado.", false, false);
+    toast("Ubicación desactivada");
+    vistaRepartoUbicacion();
+  };
+}
+
 function money(n) {
   const v = Number(n) || 0;
   return v.toLocaleString("es-AR", { style: "currency", currency: "ARS" });
@@ -7459,7 +7512,8 @@ function etiquetaMov(v) {
   const ct = String(v.comprobante_tipo || "");
   const letra = { factura_a: "A", factura_b: "B", factura_c: "C" }[ct];
   if (cae || letra) return `<span class="badge badge-okfact">Factura ${letra || ""}${nro ? " " + esc(nro) : ""}</span>`;
-  if (ct === "factura_x" || ct === "remito_interno") return `<span class="badge">Remito X</span>`;
+  if (ct === "remito_interno") return `<span class="badge">Remito R</span>`;
+  if (ct === "factura_x") return `<span class="badge">Factura X</span>`;
   if (v.estado_factura === "facturado" && !cae) return `<span class="badge">Remito X</span>`;
   return `<span class="badge">Contado</span>`;
 }
@@ -7863,7 +7917,7 @@ async function grabarCaja() {
     const nro = r.comprobante?.numero_txt || "";
     const docNom = ({
       factura_a: "Factura A", factura_b: "Factura B", factura_c: "Factura C",
-      factura_x: "Factura X", remito_interno: "Remito X",
+      factura_x: "Factura X", remito_interno: "Remito R",
     })[r.comprobante?.tipo] || "Comprobante";
     if (r.afip_error) toast("Cobro grabado. AFIP no emitió: " + r.afip_error, true);
     else if (r.comprobante && r.comprobante.cae) toast(docNom + " " + nro + " · CAE " + r.comprobante.cae);
@@ -9835,7 +9889,7 @@ function nroCbteMini(v) {
   else if (t === "factura_a") lab = "FA";
   else if (t === "factura_b") lab = "FB";
   else if (t === "factura_c") lab = "FC";
-  else if (t === "remito_interno") lab = "RX";
+  else if (t === "remito_interno") lab = "R";
   else if (t === "factura_x") lab = "FX";
   return `<small class="cbte-mini">${esc(lab ? lab + " " + nro : nro)}</small>`;
 }
@@ -10354,6 +10408,7 @@ async function vistaImprimirLote(params) {
           provincia: c.cliente_provincia,
           telefono: c.cliente_telefono,
           factura_tipo: c.cliente_factura_tipo,
+          rubro: c.cliente_rubro,
         },
         items: c.items || [],
         total: c.total,
@@ -10552,6 +10607,32 @@ function membreteLineas(cfg) {
   ].filter(Boolean);
 }
 
+/** Código corto para mostrar en factura y armar el nombre de archivo. */
+function codigoClienteArchivo(cliente) {
+  const nom = String(cliente?.nombre || "").trim();
+  if (/consumidor\s*final/i.test(nom)) return "CF";
+  const raw = String(cliente?.codigo || "").trim();
+  if (!raw || /^(cf|c\.f\.|9000)$/i.test(raw)) return "CF";
+  return raw;
+}
+
+/** Nombre: CODIGO_PUNTOVENTA_NUMERO (sin espacios raros). */
+function nombreArchivoComprobante({ codigo, puntoVenta, numero, fallback }) {
+  const cod = String(codigo || "CF").trim() || "CF";
+  const nroTxt = String(numero || fallback || "").trim();
+  let pto = String(puntoVenta || "").replace(/\D/g, "");
+  let nro = nroTxt;
+  if (nroTxt.includes("-")) {
+    const parts = nroTxt.split("-");
+    if (!pto) pto = String(parts[0] || "").replace(/\D/g, "");
+    nro = String(parts[parts.length - 1] || "").replace(/\D/g, "") || nroTxt;
+  }
+  if (!pto) pto = "0000";
+  pto = pto.padStart(Math.max(4, pto.length), "0");
+  const safe = (s) => String(s).replace(/[^\w.\-]+/g, "_");
+  return `${safe(cod)}_${safe(pto)}_${safe(nro)}`;
+}
+
 function codAfipTipo(tipo) {
   return ({
     factura_a: "01", factura_b: "06", factura_c: "11", factura_x: "99",
@@ -10566,7 +10647,7 @@ function letraDocTipo(tipo) {
     factura_a: "A", factura_b: "B", factura_c: "C", factura_x: "X",
     nota_debito_a: "A", nota_debito_b: "B", nota_debito_c: "C",
     nota_credito_a: "A", nota_credito_b: "B", nota_credito_c: "C",
-    recibo: "I", remito_interno: "X", orden_pago: "OP",
+    recibo: "I", remito_interno: "R", orden_pago: "OP",
   })[tipo] || "X";
 }
 
@@ -10731,9 +10812,12 @@ function htmlDocGn(opts) {
   const web = "www.gasonorsrl.com.ar";
   const nro = fmtNroCbte(opts.numero);
   const locCli = [cliente.cp, cliente.localidad, cliente.provincia].filter(Boolean).join(" - ");
-  const nomCli = cliente.codigo && !/^(cf|c\.f\.|9000)$/i.test(String(cliente.codigo).trim())
-    ? `${cliente.nombre} (${cliente.codigo})`
-    : (cliente.nombre || "Consumidor final");
+  const codigoCliArchivo = codigoClienteArchivo(cliente);
+  const nomCli = (() => {
+    const nom = cliente.nombre || (codigoCliArchivo === "CF" ? "CONSUMIDOR FINAL" : "");
+    if (!nom) return "Consumidor final";
+    return `${nom} (${codigoCliArchivo})`;
+  })();
   const ivaCli = ivaClienteLabel(cliente.factura_tipo);
   const medio = opts.medio || "";
   const total = Number(opts.total || 0);
@@ -10789,8 +10873,12 @@ function htmlDocGn(opts) {
     <div class="gn-imp-line"><span>${esc(opts.obs || "Orden de pago")}</span><span>${docImporte(total)}</span></div>
     <div class="gn-sec">Medio <span></span></div>
     <div class="gn-imp-line"><span>PESO ${esc(etiquetaMedio(medio) || "Efectivo")} COTIZ.: 1.000</span><span>${docImporte(total)}</span></div>`;
+  const ptoNum = Number(String(opts.puntoVenta || "").replace(/\D/g, "") || 0);
+  const ptoMedCfg = Number(String(cfg.afip_pto_vta_medicinal || state.config?.afip_pto_vta_medicinal || "4").replace(/\D/g, "") || 4);
+  const esMedicinal = cliente.rubro === "medicinal" || (ptoNum > 0 && ptoNum === ptoMedCfg) || ptoNum === 4;
+  const claseDoc = esMedicinal ? "gn-doc gn-doc--medicinal" : "gn-doc";
   return `
-    <article class="gn-doc" id="${esc(opts.artId || "art-comp-print")}">
+    <article class="${claseDoc}" id="${esc(opts.artId || "art-comp-print")}">
       <div class="gn-marca"><img src="/interno/img/membrete-marca.png" alt=""></div>
       <div class="gn-front">
         <div class="gn-top">
@@ -11620,7 +11708,12 @@ async function vistaVentaImprimir(id, params) {
     direccion: "",
     factura_tipo: esSalida ? "" : "x",
   };
-  const nomArchivo = `${labelDocTipo(tipo).replace(/\s+/g, "_")}_${nro}`;
+  const nomArchivo = nombreArchivoComprobante({
+    codigo: codigoClienteArchivo(cliente),
+    puntoVenta: String(nro).split("-")[0] || "",
+    numero: nro,
+    fallback: String(v.id || ""),
+  });
   app().innerHTML = `
     <div class="toolbar no-print">
       <button type="button" class="btn copper" id="btn-print-v">🖨 Imprimir / Guardar PDF</button>
@@ -11659,7 +11752,13 @@ async function vistaComprobanteImprimir(id) {
   const c = data.comprobante || {};
   const cfg = data.empresa || {};
   const items = c.items || [];
-  const nomArchivo = `${c.tipo_label || "Comprobante"}_${c.numero_txt || id}`;
+  const nomArchivo = nombreArchivoComprobante({
+    codigo: codigoClienteArchivo({ codigo: c.cliente_codigo, nombre: c.cliente_nombre }),
+    puntoVenta: c.punto_venta_afip || String(c.numero_txt || "").split("-")[0] || "",
+    numero: c.numero_txt,
+    fallback: String(id),
+  });
+  document.title = nomArchivo;
   const condNom = c.condicion?.nombre
     || (Number(c.saldo) > 0.009 ? "CUENTA CORRIENTE" : "CONTADO");
   app().innerHTML = `
@@ -11691,6 +11790,7 @@ async function vistaComprobanteImprimir(id) {
         provincia: c.cliente_provincia,
         telefono: c.cliente_telefono,
         factura_tipo: c.cliente_factura_tipo || (c.tipo === "factura_a" ? "ri" : c.tipo === "factura_c" ? "c" : "b"),
+        rubro: c.cliente_rubro,
       },
       items,
       total: c.total,
@@ -12804,6 +12904,7 @@ async function route() {
       if (parts[1] === "editar" && parts[2]) return vistaRepartoNuevo(parts[2]);
       if (parts[1] === "nuevo") return vistaRepartoNuevo();
       if (parts[1] === "permisos") return vistaRepartoPermisos();
+      if (parts[1] === "ubicacion") return vistaRepartoUbicacion();
       if (parts[1] === "historial") return vistaRepartoHistorial(params);
       if (parts[1] === "mapa") return vistaRepartoMapa(params);
       return vistaReparto(params);

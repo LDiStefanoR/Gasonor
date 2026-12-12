@@ -2447,6 +2447,7 @@ export async function handleCaja(
         cliente_telefono: cli?.telefono || "",
         cliente_codigo: cli?.codigo || "",
         cliente_factura_tipo: cli?.factura_tipo || "",
+        cliente_rubro: cli?.rubro || "",
         condicion: cond,
         usuario_nombre: usr?.nombre || "",
       },

@@ -19,9 +19,13 @@ export const site = {
   coverage: "Rosario y alrededores",
 } as const;
 
+export const mensajeLead =
+  "Este lead viene del proyecto de publicidad de Gasonor.";
+
 export function whatsappLink(message?: string) {
-  const text = message
-    ? `?text=${encodeURIComponent(message)}`
-    : "";
-  return `https://wa.me/${site.whatsapp}${text}`;
+  const consulta = message?.trim() || "Hola Gasonor, quisiera consultar.";
+  const text = consulta.includes(mensajeLead)
+    ? consulta
+    : `${consulta} ${mensajeLead}`;
+  return `https://wa.me/${site.whatsapp}?text=${encodeURIComponent(text)}`;
 }
