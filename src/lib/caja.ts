@@ -1,7 +1,7 @@
 import type { APIContext } from "astro";
 import { all, one, run } from "./db";
 import { puede, type Usuario } from "./auth";
-import { armarLibroIva, nombreLibroIva } from "./libroIva";
+import { armarLibroIva, armarLibroIvaDigitalArca, nombreLibroIva } from "./libroIva";
 
 const GASES: [string, string, number][] = [
   ["oxigeno", "Oxígeno", 1],
@@ -1305,6 +1305,23 @@ export async function handleCaja(
         "Content-Type": "text/plain; charset=utf-8",
         "Content-Disposition": `attachment; filename="${nombre}"`,
       },
+    });
+  }
+
+  if (key === "GET /api/caja/libro-iva-arca") {
+    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    let desde = parseFecha(q.get("desde") || `${hoy().slice(0, 8)}01`);
+    let hasta = parseFecha(q.get("hasta") || hoy());
+    if (hasta < desde) [desde, hasta] = [hasta, desde];
+    const pack = await armarLibroIvaDigitalArca(desde, hasta);
+    if (!pack.resumen.ventas && !pack.resumen.compras) {
+      return err("No hay comprobantes de ventas con CAE ni compras en ese período.");
+    }
+    return json({
+      ok: true,
+      desde,
+      hasta,
+      ...pack,
     });
   }
 

@@ -1,9 +1,7 @@
 /**
- * Listado de alícuotas que el estudio jurídico presenta (libro de IVA).
- * Mismo ancho fijo que COMP_LID_ALI_MES_*.TXT del programa anterior:
- * 3 tipo AFIP + 5 punto de venta + 21 número + 10 ceros + 11 CUIT
- * + 15 neto (centavos) + 4 código de alícuota + 15 IVA (centavos) = 84.
- * Los importes van sin coma, con dos decimales implícitos.
+ * Libro de IVA:
+ * 1) COMP_LID_ALI (84) — layout legacy del estudio / programa anterior.
+ * 2) LIBRO_IVA_DIGITAL_* — layouts oficiales ARCA (RG 4597).
  */
 import { all } from "./db";
 
@@ -30,6 +28,25 @@ function centavos(n: number) {
   return Math.round(Math.abs(Number(n) || 0) * 100);
 }
 
+function importe15(n: number) {
+  return digitos(centavos(n), 15);
+}
+
+function alfa(s: string, ancho: number) {
+  const t = String(s || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .replace(/[^\w\s./-]/g, " ");
+  return (t + " ".repeat(ancho)).slice(0, ancho);
+}
+
+function fechaAfip(f: string) {
+  const d = String(f || "").replace(/\D/g, "");
+  if (d.length >= 8) return d.slice(0, 8);
+  return "00000000";
+}
+
 /** Código de alícuota AFIP: 0003 = 0%, 0004 = 10,5%, 0005 = 21%, 0006 = 27%. */
 export function codigoAlicuota(pct: number, iva: number) {
   const p = Math.round((Number(pct) || 0) * 100) / 100;
@@ -51,7 +68,7 @@ export function lineaLibroIva(row: {
   iva: number;
 }) {
   const cuit = String(row.cuit || "").replace(/\D/g, "").padStart(11, "0").slice(-11);
-  const linea =
+  return (
     digitos(row.tipo, 3) +
     digitos(row.punto, 5) +
     digitos(row.numero, 21) +
@@ -59,8 +76,8 @@ export function lineaLibroIva(row: {
     cuit +
     digitos(centavos(row.neto), 15) +
     String(row.alicuota || "0005").padStart(4, "0").slice(-4) +
-    digitos(centavos(row.iva), 15);
-  return linea;
+    digitos(centavos(row.iva), 15)
+  );
 }
 
 export function nombreLibroIva(desde: string, hasta: string) {
@@ -72,11 +89,52 @@ export function nombreLibroIva(desde: string, hasta: string) {
   return `COMP_LID_ALI_${compacto(desde)}_${compacto(hasta)}.TXT`;
 }
 
-export async function armarLibroIva(desde: string, hasta: string) {
+function parsePuntoNumero(numeroTxt: string, puntoAfip: string | null | undefined, numero: number) {
+  let punto = Number(String(puntoAfip || "").replace(/\D/g, "") || 0);
+  let nro = Number(numero || 0);
+  const txt = String(numeroTxt || "").trim();
+  if (txt.includes("-")) {
+    const parts = txt.split("-");
+    if (!punto) punto = Number(String(parts[0] || "").replace(/\D/g, "") || 0);
+    if (!nro) nro = Number(String(parts[parts.length - 1] || "").replace(/\D/g, "") || 0);
+  } else if (!nro && txt) {
+    nro = Number(txt.replace(/\D/g, "") || 0);
+  }
+  return { punto, nro };
+}
+
+function desagregarIva(total: number, alic: number, tipoN: number, netoIn?: number, ivaIn?: number) {
+  let neto = Number(netoIn);
+  let iva = Number(ivaIn);
+  if (Number.isFinite(neto) && Number.isFinite(iva)) return { neto, iva, alic };
+  if (alic > 0 && tipoN !== 11 && tipoN !== 12 && tipoN !== 13) {
+    neto = Math.round((Math.abs(total) / (1 + alic / 100)) * 100) / 100;
+    iva = Math.round((Math.abs(total) - neto) * 100) / 100;
+  } else {
+    neto = Math.abs(total);
+    iva = 0;
+  }
+  return { neto, iva, alic };
+}
+
+function docComprador(cuit: string) {
+  const d = String(cuit || "").replace(/\D/g, "");
+  if (d.length >= 11) return { codigo: "80", id: d.padStart(20, "0").slice(-20) };
+  if (d.length >= 7) return { codigo: "96", id: d.padStart(20, "0").slice(-20) };
+  return { codigo: "99", id: "0".repeat(20) };
+}
+
+function cantAlicuotas(tipoN: number) {
+  // B/C y sus NC/ND: 0 según especificación AFIP cabecera.
+  if ([6, 7, 8, 11, 12, 13].includes(tipoN)) return 0;
+  return 1;
+}
+
+async function ventasFiscales(desde: string, hasta: string) {
   const marcas = FISCALES.map(() => "?").join(",");
-  const rows = await all(
-    `SELECT tipo, numero, fecha, cliente_cuit, punto_venta_afip, tipo_afip,
-            neto, iva, iva_alicuota, total, numero_txt
+  return all(
+    `SELECT tipo, numero, fecha, cliente_cuit, cliente_nombre, punto_venta_afip, tipo_afip,
+            neto, iva, iva_alicuota, total, numero_txt, cae_vto
      FROM comprobantes
      WHERE fecha>=? AND fecha<=?
        AND IFNULL(TRIM(cae),'')!=''
@@ -84,36 +142,24 @@ export async function armarLibroIva(desde: string, hasta: string) {
      ORDER BY fecha, CAST(IFNULL(punto_venta_afip,'0') AS INTEGER), numero, id`,
     [desde, hasta, ...FISCALES],
   );
+}
+
+export async function armarLibroIva(desde: string, hasta: string) {
+  const rows = await ventasFiscales(desde, hasta);
   const lineas: string[] = [];
   for (const r of rows) {
     const tipoTxt = String(r.tipo || "").toLowerCase();
     const tipoN = Number(r.tipo_afip || 0) || TIPOS[tipoTxt] || 0;
     if (!tipoN) continue;
-    let punto = Number(String(r.punto_venta_afip || "").replace(/\D/g, "") || 0);
-    if (!punto) {
-      const cabeza = String(r.numero_txt || "").split("-")[0] || "";
-      punto = Number(cabeza.replace(/\D/g, "") || 0);
-    }
-    const numero = Number(r.numero || 0);
-    if (!punto || !numero) continue;
+    const { punto, nro } = parsePuntoNumero(String(r.numero_txt || ""), r.punto_venta_afip as string, Number(r.numero || 0));
+    if (!punto || !nro) continue;
     const alic = Number(r.iva_alicuota ?? 21);
-    let neto = Number(r.neto);
-    let iva = Number(r.iva);
-    const total = Number(r.total || 0);
-    if (!Number.isFinite(neto) || !Number.isFinite(iva)) {
-      if (alic > 0 && tipoN !== 11 && tipoN !== 12 && tipoN !== 13) {
-        neto = Math.round((total / (1 + alic / 100)) * 100) / 100;
-        iva = Math.round((total - neto) * 100) / 100;
-      } else {
-        neto = total;
-        iva = 0;
-      }
-    }
+    const { neto, iva } = desagregarIva(Number(r.total || 0), alic, tipoN, Number(r.neto), Number(r.iva));
     lineas.push(
       lineaLibroIva({
         tipo: tipoN,
         punto,
-        numero,
+        numero: nro,
         cuit: String(r.cliente_cuit || ""),
         neto,
         alicuota: codigoAlicuota(alic, iva),
@@ -122,4 +168,278 @@ export async function armarLibroIva(desde: string, hasta: string) {
     );
   }
   return lineas.join("\r\n");
+}
+
+/** Ventas cabecera oficial — 266 caracteres. */
+export function lineaVentasCbteArca(row: {
+  fecha: string;
+  tipo: number;
+  punto: number;
+  numero: number;
+  cuit: string;
+  nombre: string;
+  total: number;
+  neto: number;
+  iva: number;
+  cantAlic: number;
+  fechaVto?: string;
+}) {
+  const doc = docComprador(row.cuit);
+  const noGravado = 0;
+  const exento = row.cantAlic === 0 && Math.abs(row.iva) < 0.005 ? 0 : 0;
+  return (
+    fechaAfip(row.fecha) +
+    digitos(row.tipo, 3) +
+    digitos(row.punto, 5) +
+    digitos(row.numero, 20) +
+    digitos(row.numero, 20) +
+    doc.codigo +
+    doc.id +
+    alfa(row.nombre || "CONSUMIDOR FINAL", 30) +
+    importe15(row.total) +
+    importe15(noGravado) +
+    importe15(0) +
+    importe15(exento) +
+    importe15(0) +
+    importe15(0) +
+    importe15(0) +
+    importe15(0) +
+    "PES" +
+    "0001000000" +
+    String(row.cantAlic).slice(0, 1) +
+    " " +
+    importe15(0) +
+    fechaAfip(row.fechaVto || row.fecha)
+  );
+}
+
+/** Ventas alícuotas oficial — 62 caracteres. */
+export function lineaVentasAlicArca(row: {
+  tipo: number;
+  punto: number;
+  numero: number;
+  neto: number;
+  alicuota: string;
+  iva: number;
+}) {
+  return (
+    digitos(row.tipo, 3) +
+    digitos(row.punto, 5) +
+    digitos(row.numero, 20) +
+    importe15(row.neto) +
+    String(row.alicuota || "0005").padStart(4, "0").slice(-4) +
+    importe15(row.iva)
+  );
+}
+
+/** Compras cabecera oficial — 325 caracteres. */
+export function lineaComprasCbteArca(row: {
+  fecha: string;
+  tipo: number;
+  punto: number;
+  numero: number;
+  cuit: string;
+  nombre: string;
+  total: number;
+  neto: number;
+  iva: number;
+  cantAlic: number;
+}) {
+  const cuit = String(row.cuit || "").replace(/\D/g, "").padStart(11, "0").slice(-11);
+  const idVend = cuit.padStart(20, "0").slice(-20);
+  return (
+    fechaAfip(row.fecha) +
+    digitos(row.tipo, 3) +
+    digitos(row.punto, 5) +
+    digitos(row.numero, 20) +
+    " ".repeat(16) +
+    "80" +
+    idVend +
+    alfa(row.nombre || "PROVEEDOR", 30) +
+    importe15(row.total) +
+    importe15(0) +
+    importe15(0) +
+    importe15(0) +
+    importe15(0) +
+    importe15(0) +
+    importe15(0) +
+    importe15(0) +
+    "PES" +
+    "0001000000" +
+    String(row.cantAlic).slice(0, 1) +
+    " " +
+    importe15(row.iva) +
+    importe15(0) +
+    "0".repeat(11) +
+    " ".repeat(30) +
+    importe15(0)
+  );
+}
+
+/** Compras alícuotas oficial — 84 caracteres. */
+export function lineaComprasAlicArca(row: {
+  tipo: number;
+  punto: number;
+  numero: number;
+  cuit: string;
+  neto: number;
+  alicuota: string;
+  iva: number;
+}) {
+  const cuit = String(row.cuit || "").replace(/\D/g, "").padStart(11, "0").slice(-11);
+  return (
+    digitos(row.tipo, 3) +
+    digitos(row.punto, 5) +
+    digitos(row.numero, 20) +
+    "80" +
+    cuit.padStart(20, "0").slice(-20) +
+    importe15(row.neto) +
+    String(row.alicuota || "0005").padStart(4, "0").slice(-4) +
+    importe15(row.iva)
+  );
+}
+
+function tipoCompraAfip(tipoTxt: string) {
+  const t = String(tipoTxt || "").toLowerCase();
+  if (t === "nota_credito" || t.includes("credito")) return 3;
+  if (t === "nota_debito" || t.includes("debito")) return 2;
+  if (t === "factura_b" || t === "b") return 6;
+  if (t === "factura_c" || t === "c") return 11;
+  if (t === "orden_compra" || t === "remito" || t === "comprobante") return 0;
+  return 1; // factura / factura_a
+}
+
+export type ArchivoArca = { nombre: string; contenido: string };
+
+export async function armarLibroIvaDigitalArca(desde: string, hasta: string): Promise<{
+  archivos: ArchivoArca[];
+  avisos: string[];
+  resumen: { ventas: number; compras: number; ventasAlic: number; comprasAlic: number };
+}> {
+  const avisos: string[] = [];
+  const ventasCbte: string[] = [];
+  const ventasAlic: string[] = [];
+  const comprasCbte: string[] = [];
+  const comprasAlic: string[] = [];
+
+  const ventas = await ventasFiscales(desde, hasta);
+  for (const r of ventas) {
+    const tipoTxt = String(r.tipo || "").toLowerCase();
+    const tipoN = Number(r.tipo_afip || 0) || TIPOS[tipoTxt] || 0;
+    if (!tipoN) continue;
+    const { punto, nro } = parsePuntoNumero(String(r.numero_txt || ""), r.punto_venta_afip as string, Number(r.numero || 0));
+    if (!punto || !nro) continue;
+    const alic = Number(r.iva_alicuota ?? 21);
+    const { neto, iva } = desagregarIva(Number(r.total || 0), alic, tipoN, Number(r.neto), Number(r.iva));
+    const cant = cantAlicuotas(tipoN);
+    ventasCbte.push(
+      lineaVentasCbteArca({
+        fecha: String(r.fecha || ""),
+        tipo: tipoN,
+        punto,
+        numero: nro,
+        cuit: String(r.cliente_cuit || ""),
+        nombre: String(r.cliente_nombre || ""),
+        total: Math.abs(Number(r.total || 0)),
+        neto,
+        iva,
+        cantAlic: cant,
+        fechaVto: String(r.cae_vto || r.fecha || ""),
+      }),
+    );
+    if (cant > 0) {
+      ventasAlic.push(
+        lineaVentasAlicArca({
+          tipo: tipoN,
+          punto,
+          numero: nro,
+          neto,
+          alicuota: codigoAlicuota(alic, iva),
+          iva,
+        }),
+      );
+    }
+  }
+
+  const compras = await all(
+    `SELECT c.fecha, c.tipo_comprobante, c.numero, c.importe,
+            p.nombre AS proveedor_nombre, p.cuit AS proveedor_cuit
+     FROM compras c
+     LEFT JOIN proveedores p ON p.id=c.proveedor_id
+     WHERE c.fecha>=? AND c.fecha<=?
+       AND IFNULL(c.tipo_comprobante,'') NOT IN ('orden_compra','remito')
+       AND IFNULL(c.importe,0) != 0
+     ORDER BY c.fecha, c.id`,
+    [desde, hasta],
+  );
+
+  if (compras.length) {
+    avisos.push(
+      "Compras: el módulo guarda importe total y número, sin neto/IVA/punto de venta separados. El TXT estima IVA 21% incluido y parsea el número (ej. 0001-00001234).",
+    );
+  } else {
+    avisos.push("No hay facturas de compra en el período (o solo órdenes/remitos).");
+  }
+
+  for (const r of compras) {
+    const tipoN = tipoCompraAfip(String(r.tipo_comprobante || ""));
+    if (!tipoN) continue;
+    const { punto, nro } = parsePuntoNumero(String(r.numero || ""), null, 0);
+    if (!punto || !nro) {
+      avisos.push(`Compra sin punto/número parseable: «${r.numero}». Se omitió.`);
+      continue;
+    }
+    const cuit = String(r.proveedor_cuit || "").replace(/\D/g, "");
+    if (cuit.length < 11) {
+      avisos.push(`Proveedor sin CUIT válido en compra ${r.numero}. Se omitió.`);
+      continue;
+    }
+    const total = Math.abs(Number(r.importe || 0));
+    const alic = 21;
+    const { neto, iva } = desagregarIva(total, alic, tipoN);
+    const cant = 1;
+    comprasCbte.push(
+      lineaComprasCbteArca({
+        fecha: String(r.fecha || ""),
+        tipo: tipoN,
+        punto,
+        numero: nro,
+        cuit,
+        nombre: String(r.proveedor_nombre || ""),
+        total,
+        neto,
+        iva,
+        cantAlic: cant,
+      }),
+    );
+    comprasAlic.push(
+      lineaComprasAlicArca({
+        tipo: tipoN,
+        punto,
+        numero: nro,
+        cuit,
+        neto,
+        alicuota: codigoAlicuota(alic, iva),
+        iva,
+      }),
+    );
+  }
+
+  const archivos: ArchivoArca[] = [
+    { nombre: "LIBRO_IVA_DIGITAL_VENTAS_CBTE.txt", contenido: ventasCbte.join("\r\n") },
+    { nombre: "LIBRO_IVA_DIGITAL_VENTAS_ALICUOTAS.txt", contenido: ventasAlic.join("\r\n") },
+    { nombre: "LIBRO_IVA_DIGITAL_COMPRAS_CBTE.txt", contenido: comprasCbte.join("\r\n") },
+    { nombre: "LIBRO_IVA_DIGITAL_COMPRAS_ALICUOTAS.txt", contenido: comprasAlic.join("\r\n") },
+  ];
+
+  return {
+    archivos,
+    avisos,
+    resumen: {
+      ventas: ventasCbte.length,
+      compras: comprasCbte.length,
+      ventasAlic: ventasAlic.length,
+      comprasAlic: comprasAlic.length,
+    },
+  };
 }

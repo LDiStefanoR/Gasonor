@@ -5,6 +5,7 @@ import {
   hashPassword,
   puede,
   puedeConceptos,
+  puedePermiso,
   ROLES,
   ROLES_INFO,
   setSession,
@@ -12,6 +13,7 @@ import {
   verifyPassword,
   type Usuario,
 } from "./auth";
+import { MODULOS_PERMISOS, parsePermisos, serializarPermisos } from "./permisos";
 import { ensureSchema } from "./schema";
 import { ensureCaja, handleCaja } from "./caja";
 import { ensureProspeccion, handleProspeccion } from "./prospeccion";
@@ -368,9 +370,16 @@ async function handleApiInner(ctx: APIContext) {
         /* columna nueva */
       }
     }
+    const rol = String(row.rol || "");
     return json({
       ok: true,
-      usuario: { id: row.id, usuario: row.usuario, nombre: row.nombre, rol: row.rol },
+      usuario: {
+        id: row.id,
+        usuario: row.usuario,
+        nombre: row.nombre,
+        rol,
+        permisos: parsePermisos(row.permisos, rol),
+      },
     });
   }
 
@@ -1558,30 +1567,56 @@ async function handleApiInner(ctx: APIContext) {
   }
 
   if (key === "GET /api/usuarios") {
-    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
-    const usuarios = await all("SELECT id, usuario, nombre, rol, activo, creado_en FROM usuarios ORDER BY usuario");
-    return json({ ok: true, usuarios, roles: [...ROLES], roles_info: ROLES_INFO });
+    if (!puede(u, "admin") && !puedePermiso(u, "administracion.usuarios")) {
+      return err("No tiene permiso para esta acción.", 403);
+    }
+    const rows = await all(
+      "SELECT id, usuario, nombre, rol, activo, permisos, creado_en FROM usuarios ORDER BY usuario",
+    );
+    const usuarios = rows.map((row) => ({
+      ...row,
+      permisos: parsePermisos(row.permisos, String(row.rol || "")),
+    }));
+    return json({
+      ok: true,
+      usuarios,
+      roles: [...ROLES],
+      roles_info: ROLES_INFO,
+      modulos_permisos: MODULOS_PERMISOS,
+    });
   }
 
   if (key === "POST /api/usuarios") {
-    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    if (!puede(u, "admin") && !puedePermiso(u, "administracion.usuarios")) {
+      return err("No tiene permiso para esta acción.", 403);
+    }
     const data = await body(ctx);
     const usuario = String(data.usuario || "").trim().toLowerCase();
     const nombre = String(data.nombre || "").trim();
-    const rol = String(data.rol || "").trim();
+    const rol = String(data.rol || "cobrador").trim();
     const clave = String(data.clave || "");
     if (!usuario || !nombre || !ROLES.includes(rol as never) || clave.length < 4) {
-      return err("Usuario, nombre, rol y clave (mín. 4) son obligatorios.");
+      return err("Usuario, nombre, perfil y clave (mín. 4) son obligatorios.");
     }
+    const permisosJson = serializarPermisos(
+      data.permisos && typeof data.permisos === "object"
+        ? (data.permisos as Record<string, unknown>)
+        : parsePermisos(null, rol),
+    );
     try {
       const r = await run(
-        "INSERT INTO usuarios (usuario, clave, nombre, rol, activo, creado_en) VALUES (?,?,?,?,1,?)",
-        [usuario, hashPassword(clave), nombre, rol, ahora()],
+        "INSERT INTO usuarios (usuario, clave, nombre, rol, activo, permisos, creado_en) VALUES (?,?,?,?,1,?,?)",
+        [usuario, hashPassword(clave), nombre, rol, permisosJson, ahora()],
       );
-      const row = await one("SELECT id, usuario, nombre, rol, activo FROM usuarios WHERE id=?", [
+      const row = await one("SELECT id, usuario, nombre, rol, activo, permisos FROM usuarios WHERE id=?", [
         Number(r.lastInsertRowid),
       ]);
-      return json({ ok: true, usuario: row });
+      return json({
+        ok: true,
+        usuario: row
+          ? { ...row, permisos: parsePermisos(row.permisos, String(row.rol || "")) }
+          : null,
+      });
     } catch {
       return err("Ese nombre de usuario ya existe.");
     }
@@ -1589,16 +1624,28 @@ async function handleApiInner(ctx: APIContext) {
 
   const usrPut = path.match(/^\/api\/usuarios\/(\d+)$/);
   if (method === "PUT" && usrPut) {
-    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    if (!puede(u, "admin") && !puedePermiso(u, "administracion.usuarios")) {
+      return err("No tiene permiso para esta acción.", 403);
+    }
     const uid = Number(usrPut[1]);
     const row = await one("SELECT * FROM usuarios WHERE id=?", [uid]);
     if (!row) return err("Usuario no encontrado.", 404);
     const data = await body(ctx);
     const nombre = String(data.nombre ?? row.nombre).trim();
     const rol = String(data.rol ?? row.rol);
-    if (!ROLES.includes(rol as never)) return err("Rol inválido.");
+    if (!ROLES.includes(rol as never)) return err("Perfil inválido.");
     const activo = data.activo === undefined ? Number(row.activo) : data.activo ? 1 : 0;
-    await run("UPDATE usuarios SET nombre=?, rol=?, activo=? WHERE id=?", [nombre, rol, activo, uid]);
+    const permisosJson =
+      data.permisos && typeof data.permisos === "object"
+        ? serializarPermisos(data.permisos as Record<string, unknown>)
+        : String(row.permisos || serializarPermisos(parsePermisos(null, rol)));
+    await run("UPDATE usuarios SET nombre=?, rol=?, activo=?, permisos=? WHERE id=?", [
+      nombre,
+      rol,
+      activo,
+      permisosJson,
+      uid,
+    ]);
     if (data.clave) {
       const clave = String(data.clave);
       if (clave.length < 4) return err("La contraseña debe tener al menos 4 caracteres.");
@@ -1608,7 +1655,9 @@ async function handleApiInner(ctx: APIContext) {
   }
 
   if (method === "DELETE" && usrPut) {
-    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    if (!puede(u, "admin") && !puedePermiso(u, "administracion.usuarios")) {
+      return err("No tiene permiso para esta acción.", 403);
+    }
     const uid = Number(usrPut[1]);
     if (uid === u.id) return err("No puede eliminarse a sí mismo.");
     const row = await one("SELECT * FROM usuarios WHERE id=?", [uid]);

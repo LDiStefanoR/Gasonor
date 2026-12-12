@@ -1,5 +1,6 @@
-import { count, one, run } from "./db";
+import { all, count, one, run } from "./db";
 import { hashPassword } from "./auth";
+import { permisosPorPerfil, serializarPermisos } from "./permisos";
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS config (
@@ -137,7 +138,7 @@ CREATE INDEX IF NOT EXISTS idx_art_codprov ON articulos(codigo_proveedor);
 CREATE INDEX IF NOT EXISTS idx_mov_fecha ON movimientos(fecha);
 `;
 
-const SCHEMA_VER = "16";
+const SCHEMA_VER = "17";
 let ready = false;
 
 function ahora() {
@@ -199,6 +200,7 @@ export async function ensureSchema() {
     "ALTER TABLE usuarios ADD COLUMN ultima_vez TEXT",
     "ALTER TABLE usuarios ADD COLUMN ultima_lat REAL",
     "ALTER TABLE usuarios ADD COLUMN ultima_lng REAL",
+    "ALTER TABLE usuarios ADD COLUMN permisos TEXT",
     "ALTER TABLE clientes ADD COLUMN seguimiento_activo INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE clientes ADD COLUMN factura_tipo TEXT",
     "ALTER TABLE clientes ADD COLUMN condicion_pago_id INTEGER",
@@ -301,29 +303,43 @@ export async function ensureSchema() {
   if (!nUsers) {
     const t = ahora();
     await run(
-      "INSERT INTO usuarios (usuario, clave, nombre, rol, activo, creado_en) VALUES (?,?,?,?,1,?)",
-      ["admin", hashPassword("gasonor"), "Administrador", "admin", t],
+      "INSERT INTO usuarios (usuario, clave, nombre, rol, activo, permisos, creado_en) VALUES (?,?,?,?,1,?,?)",
+      ["admin", hashPassword("gasonor"), "Administrador", "admin", serializarPermisos(permisosPorPerfil("admin")), t],
     );
     await run(
-      "INSERT INTO usuarios (usuario, clave, nombre, rol, activo, creado_en) VALUES (?,?,?,?,1,?)",
-      ["despacho", hashPassword("despacho"), "Despacho", "despacho", t],
+      "INSERT INTO usuarios (usuario, clave, nombre, rol, activo, permisos, creado_en) VALUES (?,?,?,?,1,?,?)",
+      ["despacho", hashPassword("despacho"), "Despacho", "despacho", serializarPermisos(permisosPorPerfil("despacho")), t],
     );
     await run(
-      "INSERT INTO usuarios (usuario, clave, nombre, rol, activo, creado_en) VALUES (?,?,?,?,1,?)",
-      ["reparto", hashPassword("reparto"), "Reparto", "reparto", t],
+      "INSERT INTO usuarios (usuario, clave, nombre, rol, activo, permisos, creado_en) VALUES (?,?,?,?,1,?,?)",
+      ["reparto", hashPassword("reparto"), "Reparto", "reparto", serializarPermisos(permisosPorPerfil("reparto")), t],
     );
     await run(
-      "INSERT INTO usuarios (usuario, clave, nombre, rol, activo, creado_en) VALUES (?,?,?,?,1,?)",
-      ["cobrador", hashPassword("cobrador"), "Cobrador", "cobrador", t],
+      "INSERT INTO usuarios (usuario, clave, nombre, rol, activo, permisos, creado_en) VALUES (?,?,?,?,1,?,?)",
+      ["cobrador", hashPassword("cobrador"), "Cobrador", "cobrador", serializarPermisos(permisosPorPerfil("cobrador")), t],
     );
   } else {
     const cob = await count("SELECT COUNT(*) AS n FROM usuarios WHERE lower(usuario)='cobrador'");
     if (!cob) {
       await run(
-        "INSERT INTO usuarios (usuario, clave, nombre, rol, activo, creado_en) VALUES (?,?,?,?,1,?)",
-        ["cobrador", hashPassword("cobrador"), "Cobrador", "cobrador", ahora()],
+        "INSERT INTO usuarios (usuario, clave, nombre, rol, activo, permisos, creado_en) VALUES (?,?,?,?,1,?,?)",
+        ["cobrador", hashPassword("cobrador"), "Cobrador", "cobrador", serializarPermisos(permisosPorPerfil("cobrador")), ahora()],
       );
     }
+  }
+  // Rellenar permisos JSON a usuarios viejos (según su perfil legacy).
+  try {
+    const sinPerm = await all(
+      "SELECT id, rol FROM usuarios WHERE permisos IS NULL OR TRIM(IFNULL(permisos,''))=''",
+    );
+    for (const u of sinPerm) {
+      await run("UPDATE usuarios SET permisos=? WHERE id=?", [
+        serializarPermisos(permisosPorPerfil(String(u.rol || ""))),
+        Number(u.id),
+      ]);
+    }
+  } catch {
+    /* columna permisos aún no disponible en algún entorno */
   }
   const nProv = await count("SELECT COUNT(*) AS n FROM proveedores");
   if (!nProv) {

@@ -235,6 +235,39 @@ function puede(...roles) {
   });
 }
 
+/** Permiso granular (checkboxes del usuario). Admin legacy sigue pasando todo. */
+function puedePermiso(...claves) {
+  if (!state.usuario) return false;
+  if (rolActual() === "admin") return true;
+  const p = state.usuario.permisos || {};
+  return claves.some((c) => !!p[c]);
+}
+
+function permisosPorPerfilCliente(rol) {
+  const r = String(rol || "").toLowerCase();
+  const all = [
+    "catalogo.ver", "catalogo.crear", "catalogo.editar", "catalogo.eliminar", "catalogo.clientes", "catalogo.proveedores",
+    "ciclo.ver", "ciclo.recibir_lleno", "ciclo.enviar_cliente", "ciclo.recibir_vacio", "ciclo.enviar_planta", "ciclo.completar",
+    "ciclo.escanear_planta", "ciclo.escanear_cliente", "ciclo.reparto", "ciclo.prospeccion",
+    "ventas.ver", "ventas.facturar", "ventas.crear", "ventas.editar", "ventas.anular", "ventas.cae", "ventas.cuentas",
+    "cajas.ver", "cajas.cobrar", "cajas.ordenes_servicio", "cajas.cheques", "cajas.config",
+    "compras.ver", "compras.factura", "compras.ordenes", "compras.notas", "compras.pagos", "compras.cuentas", "compras.estadisticas",
+    "administracion.ver", "administracion.empleados", "administracion.usuarios", "administracion.historial", "administracion.empresa",
+    "info.ver", "info.expedicion", "info.libro_iva",
+  ];
+  const out = {};
+  for (const id of all) out[id] = false;
+  const on = (...ids) => { for (const id of ids) out[id] = true; return out; };
+  if (r === "admin") { for (const id of all) out[id] = true; return out; }
+  if (r === "despacho") return on("catalogo.ver", "ciclo.ver", "ciclo.escanear_planta", "ciclo.completar", "cajas.ver", "cajas.ordenes_servicio");
+  if (r === "reparto") return on("ciclo.ver", "ciclo.escanear_cliente", "ciclo.reparto", "cajas.ver", "cajas.ordenes_servicio");
+  if (r === "cobrador") return on(
+    "ventas.ver", "ventas.facturar", "ventas.crear", "ventas.editar", "ventas.anular", "ventas.cae", "ventas.cuentas",
+    "cajas.ver", "cajas.cobrar", "cajas.ordenes_servicio", "cajas.cheques",
+  );
+  return out;
+}
+
 /** Monitor 4:3 / cuadrado o bajo: menú desplegable (no tapa la pantalla fijo). */
 function ajustarMonitorViejo() {
   const s = window.screen;
@@ -504,13 +537,17 @@ function etiquetaRol(rol) {
 function aplicarPermisos() {
   const rol = rolActual();
   const movil = esCelular();
+  const tieneMapa = !!(state.usuario && state.usuario.permisos && typeof state.usuario.permisos === "object");
   document.body.classList.toggle("modo-cobrador", rol === "cobrador");
   document.body.classList.toggle("modo-despacho", rol === "despacho");
   document.body.classList.toggle("modo-reparto", rol === "reparto");
   document.body.classList.toggle("es-celular", movil);
   document.body.classList.toggle("es-pc", !movil);
   const busq = $("#busqueda-global");
-  if (busq) busq.hidden = rol === "cobrador" || rol === "despacho" || rol === "reparto";
+  if (busq) {
+    busq.hidden = !(puedePermiso("catalogo.ver", "ciclo.ver", "administracion.ver", "info.ver") || rol === "admin");
+    if (!tieneMapa) busq.hidden = rol === "cobrador" || rol === "despacho" || rol === "reparto";
+  }
   document.querySelectorAll(".sidebar nav a").forEach((el) => {
     if (el.dataset.soloCelular === "1" && !movil) {
       el.style.display = "none";
@@ -518,6 +555,10 @@ function aplicarPermisos() {
     }
     if (el.dataset.soloPc === "1" && movil) {
       el.style.display = "none";
+      return;
+    }
+    if (el.dataset.perm && tieneMapa) {
+      el.style.display = puedePermiso(el.dataset.perm) ? "" : "none";
       return;
     }
     if (!el.dataset.roles) {
@@ -600,6 +641,7 @@ async function cargarCatalogos() {
   if (ver && state.config.app_version_label) ver.textContent = state.config.app_version_label;
   aplicarPermisos();
   actualizarBadgeVentas();
+  actualizarBadgeOrdenesServicio();
 }
 
 function optsArticulos(selected) {
@@ -860,18 +902,16 @@ async function vistaInicio() {
     })();
     app().innerHTML = `
       <h1>${saludo}, ${esc(state.usuario.nombre)}</h1>
-      <p class="lead">Acá tenés tu ruta y las entregas / retiros de cliente.</p>
+      <p class="lead">Tu ruta de hoy.</p>
       <div class="grid stats reparto-inicio-stats">
         <div class="card stat vacio"><div class="n">${pendientes}</div><small>Lugares pendientes</small></div>
         <div class="card stat cargado"><div class="n">${hechas}</div><small>Hechos</small></div>
-        <div class="card stat total"><div class="n">${total}</div><small>${deHoy.length ? "Paradas de hoy" : "En la hoja abierta"}</small></div>
+        <div class="card stat total"><div class="n">${total}</div><small>Paradas de hoy</small></div>
       </div>
       <div class="quick-row no-print">
         <a class="quick" style="background:#2b5d8a;grid-column:1/-1" href="${verId ? `#/reparto?ver=${verId}` : "#/reparto"}">
           ${verId ? "Abrir tareas de hoy" : "Ver el reparto de hoy"}
         </a>
-        <a class="quick green" href="#/cliente/despacho">Despacho a cliente</a>
-        <a class="quick red" href="#/cliente/recepcion">Recepción de cliente</a>
       </div>
       <div class="card" style="margin-top:12px">
         <h3>Hoy</h3>
@@ -3000,6 +3040,16 @@ async function vistaInforme(params) {
   };
 }
 
+function bajarTxtBlob(nombre, contenido) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([contenido || ""], { type: "text/plain;charset=utf-8" }));
+  a.download = nombre;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(a.href);
+}
+
 async function descargarLibroIva(desde, hasta, boton) {
   if (boton) boton.disabled = true;
   try {
@@ -3027,22 +3077,52 @@ async function descargarLibroIva(desde, hasta, boton) {
   }
 }
 
+async function descargarLibroIvaArca(desde, hasta, boton) {
+  if (boton) boton.disabled = true;
+  try {
+    const data = await api(
+      "/api/caja/libro-iva-arca?desde=" + encodeURIComponent(desde) + "&hasta=" + encodeURIComponent(hasta),
+    );
+    const archivos = data.archivos || [];
+    for (const f of archivos) {
+      bajarTxtBlob(f.nombre, f.contenido || "");
+      await new Promise((r) => setTimeout(r, 180));
+    }
+    const r = data.resumen || {};
+    const avisos = (data.avisos || []).filter(Boolean);
+    toast(
+      `ARCA: ${r.ventas || 0} ventas, ${r.ventasAlic || 0} alíc. ventas, ${r.compras || 0} compras, ${r.comprasAlic || 0} alíc. compras` +
+        (avisos.length ? " · " + avisos[0] : ""),
+    );
+  } catch (err) {
+    toast(err.message || "No se pudo armar el Libro IVA Digital ARCA", true);
+  } finally {
+    if (boton) boton.disabled = false;
+  }
+}
+
 function vistaLibroIva(params) {
   setNav("informe-iva");
   const desde = params.get("desde") || primerDiaMes();
   const hasta = params.get("hasta") || hoyInput();
   app().innerHTML = `
     <h1>Libro de IVA</h1>
-    <p class="lead">Arma el archivo de alícuotas que se le pasa al estudio, con las facturas que tienen CAE en el período. El nombre sale como COMP_LID_ALI_MES y el número del mes.</p>
+    <p class="lead">Exportá el TXT legacy del estudio (COMP_LID_ALI, 84 caracteres) o los cuatro archivos oficiales de Libro IVA Digital para ARCA (ventas cabecera 266, ventas alícuotas 62, compras cabecera 325, compras alícuotas 84).</p>
     <form id="form-libro-iva" class="toolbar">
       <div class="field"><label>Desde</label><input name="desde" type="date" value="${esc(desde)}" required></div>
       <div class="field"><label>Hasta</label><input name="hasta" type="date" value="${esc(hasta)}" required></div>
-      <button class="btn copper" type="submit" id="btn-libro-iva">Descargar TXT</button>
-    </form>`;
+      <button class="btn copper" type="submit" id="btn-libro-iva">Descargar TXT estudio</button>
+      <button class="btn secondary" type="button" id="btn-libro-iva-arca">Descargar TXT ARCA</button>
+    </form>
+    <p class="muted" style="margin-top:.75rem">ARCA baja cuatro archivos. Las compras usan el módulo de facturas de proveedor; si el número no trae punto de venta (ej. 0001-00001234) o el proveedor no tiene CUIT, esa línea se omite.</p>`;
   $("#form-libro-iva").onsubmit = (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
     descargarLibroIva(fd.get("desde"), fd.get("hasta"), $("#btn-libro-iva"));
+  };
+  $("#btn-libro-iva-arca").onclick = () => {
+    const fd = new FormData($("#form-libro-iva"));
+    descargarLibroIvaArca(fd.get("desde"), fd.get("hasta"), $("#btn-libro-iva-arca"));
   };
 }
 
@@ -3518,27 +3598,31 @@ async function vistaUsuarios() {
   setNav("usuarios");
   const data = await api("/api/usuarios");
   const info = data.roles_info || [];
+  const modulos = data.modulos_permisos || [];
   const sel = state._usuEdit;
   const editando = sel ? data.usuarios.find((u) => u.id === sel) : null;
+  const curRol = editando
+    ? (["despacho_total", "despacho_general"].includes(editando.rol) ? "despacho" : editando.rol)
+    : "cobrador";
+  const permisosActuales = editando?.permisos || permisosPorPerfilCliente(curRol);
+  const resumenPerm = (u) => {
+    const p = u.permisos || {};
+    const n = Object.values(p).filter(Boolean).length;
+    return n ? n + " permisos" : "sin permisos";
+  };
   app().innerHTML = `
     <h1>Usuarios y permisos</h1>
-    <p class="lead">Creá cuentas, cambiá roles y contraseñas. Cada rol define qué puede hacer en planta y en el resto del sistema.</p>
-    <div class="grid two">
-      ${info.map((r) => `<div class="card"><strong>${esc(r.nombre)}</strong><p class="lead">${esc(r.detalle)}</p></div>`).join("")}
-    </div>
+    <p class="lead">Creá cuentas y marcá qué puede ver o hacer cada persona. Los permisos son por usuario, con checkboxes por módulo.</p>
     <div class="card">
       <h3>${editando ? "Modificar usuario" : "Nuevo usuario"}</h3>
       <form id="form-usu" class="grid form">
         <div class="field"><label>Usuario</label><input name="usuario" required value="${esc(editando?.usuario || "")}" ${editando ? "readonly" : ""}></div>
         <div class="field"><label>Nombre</label><input name="nombre" required value="${esc(editando?.nombre || "")}"></div>
-        <div class="field"><label>Rol / permiso</label>
-          <select name="rol">
+        <div class="field"><label>Perfil base</label>
+          <select name="rol" id="usu-rol">
             ${(data.roles || ["admin","despacho","reparto","cobrador"]).map((id) => {
               const n = (info.find((x) => x.id === id) || {}).nombre || id;
-              const cur = editando
-                ? (["despacho_total", "despacho_general"].includes(editando.rol) ? "despacho" : editando.rol)
-                : "despacho";
-              return `<option value="${esc(id)}" ${id === cur ? "selected" : ""}>${esc(n)}</option>`;
+              return `<option value="${esc(id)}" ${id === curRol ? "selected" : ""}>${esc(n)}</option>`;
             }).join("")}
           </select>
         </div>
@@ -3548,6 +3632,28 @@ async function vistaUsuarios() {
         ${editando ? `<div class="field"><label>Estado</label>
           <select name="activo"><option value="1" ${editando.activo ? "selected" : ""}>Activo</option>
           <option value="0" ${!editando.activo ? "selected" : ""}>Suspendido</option></select></div>` : ""}
+        <div class="field full">
+          <div class="toolbar" style="margin-bottom:8px;gap:8px;flex-wrap:wrap">
+            <strong>Permisos</strong>
+            <button type="button" class="btn ghost" id="btn-perm-todos">Marcar todos</button>
+            <button type="button" class="btn ghost" id="btn-perm-ninguno">Quitar todos</button>
+            <button type="button" class="btn ghost" id="btn-perm-perfil">Según perfil base</button>
+          </div>
+          <div class="grid" id="usu-permisos" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px">
+            ${modulos.map((m) => `
+              <div class="card" style="margin:0;padding:12px 14px">
+                <strong style="display:block;margin-bottom:8px">${esc(m.label)}</strong>
+                <div style="display:flex;flex-direction:column;gap:6px">
+                  ${(m.permisos || []).map((p) => `
+                    <label class="check-inline">
+                      <input type="checkbox" data-perm="${esc(p.id)}" ${permisosActuales[p.id] ? "checked" : ""}>
+                      ${esc(p.label)}
+                    </label>`).join("")}
+                </div>
+              </div>`).join("")}
+          </div>
+          <p class="muted" style="margin-top:8px">El perfil base sigue usándose para algunas acciones internas. Los checkboxes definen qué aparece en el menú.</p>
+        </div>
         <div class="field full toolbar">
           <button class="btn copper" type="submit">${editando ? "Guardar cambios" : "Crear usuario"}</button>
           ${editando ? `<button class="btn ghost" type="button" id="btn-usu-cancel">Cancelar</button>
@@ -3557,28 +3663,69 @@ async function vistaUsuarios() {
     </div>
     <div class="card">
       <table>
-        <thead><tr><th>Usuario</th><th>Nombre</th><th>Rol</th><th>Estado</th><th></th></tr></thead>
+        <thead><tr><th>Usuario</th><th>Nombre</th><th>Perfil</th><th>Permisos</th><th>Estado</th><th></th></tr></thead>
         <tbody>${data.usuarios.map((u) => `
           <tr>
             <td class="mono">${esc(u.usuario)}</td>
             <td>${esc(u.nombre)}</td>
             <td>${esc(etiquetaRol(u.rol))}</td>
+            <td class="muted">${esc(resumenPerm(u))}</td>
             <td>${u.activo ? "Activo" : "Suspendido"}</td>
             <td><button class="btn ghost" type="button" data-edit="${u.id}">Editar</button></td>
           </tr>`).join("")}</tbody>
       </table>
     </div>`;
+
+  const leerPermisosForm = () => {
+    const out = {};
+    document.querySelectorAll("#usu-permisos [data-perm]").forEach((el) => {
+      out[el.dataset.perm] = !!el.checked;
+    });
+    return out;
+  };
+  const pintarPermisos = (mapa) => {
+    document.querySelectorAll("#usu-permisos [data-perm]").forEach((el) => {
+      el.checked = !!(mapa && mapa[el.dataset.perm]);
+    });
+  };
+  $("#btn-perm-todos") && ($("#btn-perm-todos").onclick = () => {
+    document.querySelectorAll("#usu-permisos [data-perm]").forEach((el) => { el.checked = true; });
+  });
+  $("#btn-perm-ninguno") && ($("#btn-perm-ninguno").onclick = () => {
+    document.querySelectorAll("#usu-permisos [data-perm]").forEach((el) => { el.checked = false; });
+  });
+  $("#btn-perm-perfil") && ($("#btn-perm-perfil").onclick = () => {
+    pintarPermisos(permisosPorPerfilCliente($("#usu-rol")?.value || "cobrador"));
+  });
+  $("#usu-rol") && ($("#usu-rol").onchange = () => {
+    if (!editando || confirm("¿Recargar los checkboxes según el perfil base?")) {
+      pintarPermisos(permisosPorPerfilCliente($("#usu-rol").value));
+    }
+  });
+
   $("#form-usu").onsubmit = async (e) => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(e.target).entries());
+    const body = {
+      nombre: fd.nombre,
+      rol: fd.rol,
+      permisos: leerPermisosForm(),
+    };
     try {
       if (editando) {
-        const body = { nombre: fd.nombre, rol: fd.rol, activo: fd.activo !== "0" };
+        body.activo = fd.activo !== "0";
         if (fd.clave) body.clave = fd.clave;
         await api("/api/usuarios/" + editando.id, { method: "PUT", body });
         toast("Usuario actualizado");
+        if (state.usuario && Number(state.usuario.id) === Number(editando.id)) {
+          state.usuario.permisos = body.permisos;
+          state.usuario.rol = body.rol;
+          aplicarPermisos();
+        }
       } else {
-        await api("/api/usuarios", { method: "POST", body: fd });
+        body.usuario = fd.usuario;
+        body.clave = fd.clave;
+        await api("/api/usuarios", { method: "POST", body });
         toast("Usuario creado");
       }
       state._usuEdit = null;
@@ -6880,7 +7027,8 @@ function abrirModalOrdenServicio(opts = {}) {
   const leerForm = () => {
     st.cliente_nombre = $("#os-cli-nombre")?.value || st.cliente_nombre;
     st.codigo_q = $("#os-cli-cod")?.value || st.codigo_q;
-    st.descripcion_item = $("#os-desc")?.value || st.descripcion_item;
+    st.deja_otro_txt = $("#os-deja-otro-txt")?.value || "";
+    st.descripcion_item = ($("#os-desc")?.value || "").trim() || st.deja_otro_txt || st.descripcion_item;
     st.capacidad = $("#os-cap")?.value || st.capacidad;
     st.gas = $("#os-gas")?.value || st.gas;
     st.tubo_numero = $("#os-tubo")?.value || st.tubo_numero;
@@ -6888,15 +7036,13 @@ function abrirModalOrdenServicio(opts = {}) {
     st.cambio_gas = !!$("#os-cambio")?.checked;
     st.robinete = !!$("#os-rob")?.checked;
     st.otro = !!$("#os-otro")?.checked;
-    st.deja_otro = !!$("#os-deja-otro")?.checked;
-    st.deja_otro_txt = $("#os-deja-otro-txt")?.value || "";
+    st.deja_otro = !!(st.deja_otro_txt || "").trim();
     st.a_cuenta = $("#os-a-cuenta")?.value || "";
     st.extras = [...document.querySelectorAll("[data-os-extra]:checked")].map((el) => el.dataset.osExtra);
     st.detalle = $("#os-detalle")?.value || "";
     st.otro_monto = $("#os-otro-monto")?.value || "";
     st.telefono = $("#os-tel")?.value || st.telefono;
     st.direccion = $("#os-dir")?.value || st.direccion;
-    st.facturar = !!$("#os-fc")?.checked;
     st.medio_pago = $("#os-medio")?.value || "efectivo";
     const pago = document.querySelector('input[name="os-pago"]:checked');
     st.paga_al_retirar = !pago || pago.value === "retirar";
@@ -6914,51 +7060,56 @@ function abrirModalOrdenServicio(opts = {}) {
     const gasesCaja = ((state.caja && state.caja.precios) || []).filter((p) => p.tipo === "gas");
     mostrar(`
       ${embebido ? `<h1>Nueva orden de servicio</h1>` : `<h2>Nueva orden de servicio</h2>`}
-      <p class="lead">El cliente deja un tubo u otra cosa. Primero el código o el nombre; teléfono obligatorio si es nuevo.</p>
+      <p class="lead">Cuando el cliente deja algo en la empresa (tubo, regulador u otra pieza). Primero el <b>código</b>; <b>F4</b> abre la búsqueda.</p>
       <div class="os-alta card">
         <h3>1. Cliente</h3>
         <div class="grid form os-form">
           <div class="field full">
-            <label>Código o nombre</label>
-            <div class="os-cli-row">
-              <input id="os-cli-cod" value="${esc(st.codigo_q)}" placeholder="Código, nombre o CUIT" autocomplete="off">
-              <button type="button" class="btn" id="os-pick-cli">Buscar cliente</button>
-              <button type="button" class="btn secondary" id="os-nuevo-cli">Cliente nuevo</button>
+            <label>Código de cliente</label>
+            <div class="os-cli-row fac-codigo-row">
+              <input id="os-cli-cod" class="fac-big-input" value="${esc(st.codigo_q)}" placeholder="Código… Enter confirma" autocomplete="off">
+              <button type="button" class="btn secondary" id="os-f4">F4 Buscar</button>
             </div>
-            ${st.cliente ? `<p class="lead" style="margin:8px 0 0">Ficha: <b>${esc(st.cliente.codigo ? st.cliente.codigo + " · " : "")}${esc(st.cliente.nombre)}</b> · ${esc(st.telefono || "")}</p>` : ""}
+            <p class="lead" style="margin:6px 0 0">Enter con el código · F4 busca por código, nombre o CUIT.</p>
+            ${st.cliente ? `<p class="lead" style="margin:8px 0 0">Ficha: <b>${esc(st.cliente.codigo ? st.cliente.codigo + " · " : "")}${esc(st.cliente.nombre)}</b>${st.telefono ? " · " + esc(st.telefono) : ""}</p>` : ""}
           </div>
-          <div class="field"><label>Nombre ${st.alta || !st.cliente ? "*" : ""}</label><input id="os-cli-nombre" value="${esc(st.cliente_nombre)}" placeholder="Nombre" autocomplete="off"></div>
+          ${st.alta || !st.cliente ? `
+          <div class="field"><label>Nombre *</label><input id="os-cli-nombre" value="${esc(st.cliente_nombre)}" placeholder="Si no hay ficha" autocomplete="off"></div>
           <div class="field"><label>Teléfono *</label><input id="os-tel" value="${esc(st.telefono)}" inputmode="tel" placeholder="Para avisar cuando esté listo"></div>
           <div class="field full"><label>Dirección (opcional)</label><input id="os-dir" value="${esc(st.direccion)}" placeholder="Domicilio"></div>
+          <div class="field full"><button type="button" class="btn ghost" id="os-nuevo-cli">Usar como cliente sin ficha</button></div>
+          ` : `
+          <div class="field"><label>Teléfono</label><input id="os-tel" value="${esc(st.telefono)}" inputmode="tel" placeholder="Para avisar cuando esté listo"></div>
+          <input type="hidden" id="os-cli-nombre" value="${esc(st.cliente_nombre)}">
+          <input type="hidden" id="os-dir" value="${esc(st.direccion)}">
+          `}
         </div>
       </div>
       <div class="os-alta card">
-        <h3>2. Qué deja</h3>
+        <h3>2. Qué deja en la empresa</h3>
+        <p class="lead" style="margin-top:0">Mayoría tubos; también reguladores u otras piezas.</p>
         <div class="grid form os-form">
-          <div class="field"><label>Gas</label>
+          <div class="field full">
+            <label>Qué deja *</label>
+            <input id="os-deja-otro-txt" value="${esc(st.deja_otro_txt || st.descripcion_item)}" placeholder="Ej. tubo de oxígeno, 2 reguladores, válvula…" autocomplete="off">
+          </div>
+          <div class="field"><label>Nº de tubo (si aplica)</label>
+            <input id="os-tubo" value="${esc(st.tubo_numero)}" placeholder="Opcional" autocomplete="off">
+          </div>
+          <div class="field"><label>Gas (si aplica)</label>
             <select id="os-gas">
-              <option value="">— Sin especificar —</option>
+              <option value="">—</option>
               ${gasesCaja.map((p) => `<option value="${esc(p.nombre || p.gas)}" ${st.gas === (p.nombre || p.gas) ? "selected" : ""}>${esc(p.nombre)}</option>`).join("")}
             </select>
           </div>
-          <div class="field"><label>Capacidad del tubo</label>
-            <input id="os-cap" value="${esc(st.capacidad)}" placeholder="Ej. 10 m³ / 1 m³ (opcional)">
+          <div class="field"><label>Capacidad (si aplica)</label>
+            <input id="os-cap" value="${esc(st.capacidad)}" placeholder="Ej. 10 m³" autocomplete="off">
           </div>
-          <div class="field"><label>Número de tubo</label>
-            <input id="os-tubo" value="${esc(st.tubo_numero)}" placeholder="Opcional" autocomplete="off">
-          </div>
-          <div class="field full">
-            <label class="check-inline"><input type="checkbox" id="os-deja-otro" ${st.deja_otro ? "checked" : ""}> Deja otra cosa</label>
-          </div>
-          <div class="field full" id="os-deja-otro-wrap" ${st.deja_otro ? "" : "hidden"}>
-            <label>Qué deja (detalle)</label>
-            <input id="os-deja-otro-txt" value="${esc(st.deja_otro_txt)}" placeholder="Ej. regulador, válvula, envase…">
-          </div>
-          <div class="field"><label>Plata a cuenta (opcional)</label>
+          <div class="field"><label>Plata a cuenta</label>
             <input id="os-a-cuenta" inputmode="decimal" value="${esc(st.a_cuenta)}" placeholder="0">
           </div>
           <div class="field full"><label>Nota (opcional)</label>
-            <input id="os-desc" value="${esc(st.descripcion_item)}" placeholder="Observación libre">
+            <input id="os-desc" value="${esc(st.descripcion_item && st.deja_otro_txt ? st.descripcion_item : "")}" placeholder="Observación interna">
           </div>
         </div>
       </div>
@@ -7008,14 +7159,12 @@ function abrirModalOrdenServicio(opts = {}) {
       leerForm();
       const ow = $("#os-otro-wrap");
       if (ow) ow.hidden = !st.otro;
-      const dw = $("#os-deja-otro-wrap");
-      if (dw) dw.hidden = !st.deja_otro;
       pintarTotal();
     };
     document.querySelectorAll("[data-os-extra]").forEach((el) => {
       el.addEventListener("change", bindCalc);
     });
-    ["os-cap", "os-ph", "os-cambio", "os-rob", "os-otro", "os-otro-monto", "os-detalle", "os-fc", "os-medio", "os-deja-otro", "os-a-cuenta"].forEach((id) => {
+    ["os-cap", "os-ph", "os-cambio", "os-rob", "os-otro", "os-otro-monto", "os-detalle", "os-medio", "os-a-cuenta", "os-deja-otro-txt", "os-desc"].forEach((id) => {
       const el = document.getElementById(id);
       if (el) el.addEventListener("change", bindCalc);
       if (el) el.addEventListener("input", bindCalc);
@@ -7033,33 +7182,63 @@ function abrirModalOrdenServicio(opts = {}) {
       if (cli.factura_tipo && cli.factura_tipo !== "x") st.facturar = true;
       render();
     };
-    $("#os-pick-cli").onclick = async () => {
+    const buscarPorCodigo = async () => {
       leerForm();
-      const q = (st.codigo_q || st.cliente_nombre || "").trim();
-      if (q.length >= 1) {
-        try {
-          const res = await api("/api/clientes?q=" + encodeURIComponent(q));
-          const lista = res.clientes || [];
-          if (lista.length === 1) { aplicarCli(lista[0]); toast("Cliente encontrado"); return; }
-        } catch (_) { /* modal */ }
+      const q = String(st.codigo_q || "").trim();
+      if (!q) { toast("Poné el código o apretá F4", true); return; }
+      try {
+        const res = await api("/api/clientes?campo=codigo&q=" + encodeURIComponent(q));
+        const lista = res.clientes || [];
+        const exact = lista.find((c) => String(c.codigo || "").toLowerCase() === q.toLowerCase());
+        if (exact) { aplicarCli(exact); toast("Cliente encontrado"); return; }
+        if (lista.length === 1) { aplicarCli(lista[0]); toast("Cliente encontrado"); return; }
+        toast("No hay cliente con ese código. F4 para buscar.", true);
+      } catch (err) { toast(err.message, true); }
+    };
+    const abrirF4 = () => {
+      leerForm();
+      abrirF4ClienteReparto((cli) => aplicarCli(cli));
+    };
+    $("#os-f4").onclick = abrirF4;
+    $("#os-cli-cod")?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        buscarPorCodigo();
+      } else if (ev.key === "F4") {
+        ev.preventDefault();
+        abrirF4();
       }
-      abrirModalClienteCobrar({
-        titulo: "Buscar cliente",
-        onPick: (cli) => { cerrarModal(); aplicarCli(cli); },
-      });
+    });
+    if (state._osF4Handler) document.removeEventListener("keydown", state._osF4Handler);
+    state._osF4Handler = (ev) => {
+      if (ev.key !== "F4") return;
+      if (!document.getElementById("os-cli-cod")) return;
+      if (document.querySelector(".modal-back.fac-f4-back")) return;
+      ev.preventDefault();
+      abrirF4();
     };
-    $("#os-nuevo-cli").onclick = () => {
-      leerForm();
-      st.alta = true;
-      st.cliente = null;
-      render();
-      $("#os-cli-nombre")?.focus();
-    };
+    document.addEventListener("keydown", state._osF4Handler);
+    const btnNuevo = $("#os-nuevo-cli");
+    if (btnNuevo) {
+      btnNuevo.onclick = () => {
+        leerForm();
+        st.alta = true;
+        st.cliente = null;
+        render();
+        $("#os-cli-nombre")?.focus();
+      };
+    }
     pintarTotal();
+    $("#os-cli-cod")?.focus();
     $("#os-grabar").onclick = async () => {
       leerForm();
+      st.deja_otro = true;
+      st.deja_otro_txt = ($("#os-deja-otro-txt")?.value || "").trim();
+      const deja = st.deja_otro_txt || st.descripcion_item;
+      if (!st.cliente && !st.cliente_nombre.trim()) { toast("Poné el código (Enter) o F4 para buscar el cliente", true); return; }
       if (!st.cliente_nombre.trim()) { toast("Indicá el nombre del cliente", true); return; }
       if (!st.telefono.trim()) { toast("Falta el teléfono", true); return; }
+      if (!deja) { toast("Indicá qué deja el cliente", true); return; }
       const trabajos = [];
       if (st.ph) trabajos.push("ph");
       if (st.cambio_gas) trabajos.push("cambio_gas");
@@ -7080,30 +7259,37 @@ function abrirModalOrdenServicio(opts = {}) {
             cliente_telefono: st.telefono,
             cliente_direccion: st.direccion,
             cliente_cuit: st.cliente?.cuit || "",
-            descripcion_item: st.descripcion_item,
+            descripcion_item: deja,
             gas: st.gas,
             tubo_numero: st.tubo_numero,
             capacidad_txt: st.capacidad,
             capacidad: /grande|>\s*3/i.test(st.capacidad) ? "grande" : "chico",
-            deja_otro: st.deja_otro ? st.deja_otro_txt : "",
+            deja_otro: deja,
             a_cuenta: st.a_cuenta,
             trabajos,
             robinete: st.robinete,
             servicios: st.extras || [],
-            detalle: st.detalle,
+            detalle: st.detalle || ($("#os-desc")?.value || "").trim(),
             otro_monto: st.otro_monto,
             facturar: st.facturar,
             medio_pago: st.medio_pago,
             cobrar: !st.paga_al_retirar,
           },
         });
-        if (!embebido) cerrarModal();
-        if (st.paga_al_retirar) {
-          toast(`Orden #${r.orden?.id} creada · paga cuando retira`);
-        } else {
-          toast(`Orden #${r.orden?.id} creada` + (r.venta_id ? ` · cobro #${r.venta_id}` : ""));
+        if (state._osF4Handler) {
+          document.removeEventListener("keydown", state._osF4Handler);
+          state._osF4Handler = null;
         }
-        if (embebido) location.hash = "#/ordenes-servicio?vista=historial";
+        if (!embebido) cerrarModal();
+        const oid = r.orden?.id;
+        actualizarBadgeOrdenesServicio();
+        if (st.paga_al_retirar) {
+          toast(`Orden #${oid} creada · paga cuando retira`);
+        } else {
+          toast(`Orden #${oid} creada` + (r.venta_id ? ` · cobro #${r.venta_id}` : ""));
+        }
+        if (oid) location.hash = "#/ordenes-servicio/" + oid + "/imprimir";
+        else if (embebido) location.hash = "#/ordenes-servicio?vista=historial";
         else if (state.caja) await vistaCobrar();
       } catch (err) { toast(err.message, true); }
     };
@@ -7134,6 +7320,7 @@ function etiquetaEstadoOs(e) {
 
 async function vistaOrdenesServicio(params) {
   setNav("ordenes-servicio");
+  actualizarBadgeOrdenesServicio();
   if (!puede("admin", "cobrador", "despacho", "reparto")) {
     app().innerHTML = `<p class="empty">Sin permiso.</p>`;
     return;
@@ -7211,6 +7398,7 @@ async function vistaOrdenesServicio(params) {
                 : (o.venta_id ? `<span class="badge">Cobrado</span>` : "—")}</td>
               <td><span class="badge">${esc(etiquetaEstadoOs(o.estado))}</span></td>
               <td class="actions">
+                <a class="btn secondary" href="#/ordenes-servicio/${o.id}/imprimir">📄 PDF</a>
                 ${porCobrar && puede("admin", "cobrador")
                   ? `<button type="button" class="btn copper" data-os-cobrar="${o.id}">Cobrar al retirar</button>`
                   : ""}
@@ -7246,6 +7434,84 @@ async function vistaOrdenesServicio(params) {
   app().querySelectorAll("[data-os-cobrar]").forEach((btn) => {
     btn.onclick = () => abrirModalCobrarOrdenServicio(Number(btn.dataset.osCobrar), ordenes);
   });
+}
+
+function itemsDeOrdenServicio(o) {
+  const items = Array.isArray(o.items) ? o.items : [];
+  if (items.length) {
+    return items.map((it) => ({
+      cantidad: Number(it.cantidad || 1),
+      codigo: it.clave || "",
+      descripcion: it.descripcion || "",
+      precio_unitario: it.precio != null ? it.precio : it.precio_unitario,
+      subtotal: it.total != null ? it.total : it.subtotal,
+    }));
+  }
+  const trabajo = String(o.trabajo || "").replace(/,/g, " · ");
+  const cap = o.capacidad === "grande" ? ">3 m³" : (o.capacidad ? "≤3 m³" : "");
+  const desc = [o.descripcion_item, trabajo, cap, o.detalle].filter(Boolean).join(" · ");
+  return [{
+    cantidad: 1,
+    codigo: "",
+    descripcion: desc || "Orden de servicio",
+    precio_unitario: o.total,
+    subtotal: o.total,
+  }];
+}
+
+async function vistaOrdenServicioImprimir(id) {
+  setNav("ordenes-servicio");
+  const data = await api("/api/caja/ordenes-servicio/" + id);
+  const o = data.orden || {};
+  const cfg = state.config || {};
+  const items = itemsDeOrdenServicio(o);
+  const nro = "OS-" + String(o.id).padStart(8, "0");
+  const nomArchivo = `Orden_de_servicio_${o.id}`;
+  document.title = nomArchivo;
+  const pago = o.venta_id
+    ? "COBRADO"
+    : (Number(o.total) > 0 ? "PAGA AL RETIRAR" : "SIN CARGO");
+  const obsExtra = [
+    o.detalle ? `Detalle: ${o.detalle}` : "",
+    `Estado: ${etiquetaEstadoOs(o.estado)}`,
+    o.observaciones ? `Obs.: ${o.observaciones}` : "",
+  ].filter(Boolean).join(" · ");
+  app().innerHTML = `
+    <div class="toolbar no-print">
+      <button type="button" class="btn copper" id="btn-print-os">🖨 Imprimir / Guardar PDF</button>
+      <button type="button" class="btn secondary" id="btn-dl-os">⬇ Descargar</button>
+      <button type="button" class="btn ghost" id="btn-volver-os">← Volver</button>
+      <a class="btn ghost" href="#/ordenes-servicio?vista=historial">Historial</a>
+    </div>
+    ${htmlDocGn({
+      artId: "art-os-print",
+      cfg,
+      tipo: "orden_servicio",
+      titulo: "ORDEN DE SERVICIO",
+      letra: "OS",
+      numero: nro,
+      fechaTxt: `${fmtFecha(o.fecha)}${o.hora ? " " + o.hora : ""}`,
+      fechaIso: o.fecha,
+      cliente: {
+        nombre: o.cliente_nombre,
+        cuit: o.cliente_cuit,
+        direccion: o.cliente_direccion,
+        telefono: o.cliente_telefono,
+        factura_tipo: "cf",
+      },
+      items,
+      total: o.total,
+      condicion: pago,
+      obs: obsExtra,
+      modo: "factura",
+      medio: o.venta_id ? "efectivo" : "",
+    })}
+    <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF».</p>`;
+  $("#btn-print-os").onclick = () => window.print();
+  $("#btn-dl-os").onclick = () => descargarArticuloPrint("#art-os-print", nomArchivo);
+  $("#btn-volver-os").onclick = () => {
+    location.hash = "#/ordenes-servicio?vista=historial";
+  };
 }
 
 function abrirModalCobrarOrdenServicio(oid, lista) {
@@ -9944,6 +10210,39 @@ async function actualizarBadgeVentas() {
   } catch (_) { /* ignore */ }
 }
 
+/** Badge rojo en el menú de órdenes de servicio: pendientes / abiertas (no entregadas ni canceladas). */
+async function actualizarBadgeOrdenesServicio() {
+  const a = document.querySelector('[data-nav="ordenes-servicio"]');
+  if (!a) return;
+  const puedeVer =
+    puede("admin", "cobrador", "despacho", "reparto") ||
+    puedePermiso("cajas.ordenes_servicio", "cajas.ver");
+  if (!puedeVer || a.style.display === "none") {
+    a.classList.remove("nav-alerta");
+    a.querySelector(".nav-badge")?.remove();
+    return;
+  }
+  try {
+    const r = await api("/api/caja/ordenes-servicio?estado=abiertas", { silent: true });
+    const n = (r.ordenes || []).filter((o) =>
+      ["pendiente", "en_proceso", "listo"].includes(String(o.estado || "").toLowerCase()),
+    ).length;
+    let b = a.querySelector(".nav-badge");
+    if (n > 0) {
+      if (!b) {
+        b = document.createElement("span");
+        b.className = "nav-badge";
+        a.appendChild(b);
+      }
+      b.textContent = n > 99 ? "99+" : String(n);
+      a.classList.add("nav-alerta");
+    } else {
+      b?.remove();
+      a.classList.remove("nav-alerta");
+    }
+  } catch (_) { /* ignore */ }
+}
+
 function mesAnteriorRango() {
   const d = new Date();
   const y = d.getFullYear();
@@ -10647,7 +10946,7 @@ function letraDocTipo(tipo) {
     factura_a: "A", factura_b: "B", factura_c: "C", factura_x: "X",
     nota_debito_a: "A", nota_debito_b: "B", nota_debito_c: "C",
     nota_credito_a: "A", nota_credito_b: "B", nota_credito_c: "C",
-    recibo: "I", remito_interno: "R", orden_pago: "OP",
+    recibo: "I", remito_interno: "R", orden_pago: "OP", orden_servicio: "OS",
   })[tipo] || "X";
 }
 
@@ -10787,6 +11086,7 @@ function labelDocTipo(tipo) {
     recibo: "RECIBO",
     remito_interno: "REMITO",
     orden_pago: "ORDEN DE PAGO",
+    orden_servicio: "ORDEN DE SERVICIO",
   })[tipo] || "COMPROBANTE";
 }
 
@@ -10877,6 +11177,9 @@ function htmlDocGn(opts) {
   const ptoMedCfg = Number(String(cfg.afip_pto_vta_medicinal || state.config?.afip_pto_vta_medicinal || "4").replace(/\D/g, "") || 4);
   const esMedicinal = cliente.rubro === "medicinal" || (ptoNum > 0 && ptoNum === ptoMedCfg) || ptoNum === 4;
   const claseDoc = esMedicinal ? "gn-doc gn-doc--medicinal" : "gn-doc";
+  const notaPie = tipo === "orden_servicio"
+    ? (opts.obs || "Orden de servicio · Prueba hidráulica, cambio de gas y robinete.")
+    : "Los cilindros en comodato se entregan por 30 días corridos. Pasado dicho término se factura un nuevo cargo por cada 30 días.";
   return `
     <article class="${claseDoc}" id="${esc(opts.artId || "art-comp-print")}">
       <div class="gn-marca"><img src="/interno/img/membrete-marca.png" alt=""></div>
@@ -10930,7 +11233,7 @@ function htmlDocGn(opts) {
               </tr></thead>
               <tbody>${filasFactura}</tbody>
             </table>`}
-          <div class="gn-nota-com">Los cilindros en comodato se entregan por 30 días corridos. Pasado dicho término se factura un nuevo cargo por cada 30 días.</div>
+          <div class="gn-nota-com">${esc(notaPie)}</div>
           ${htmlCajasPieGn(medio)}
         </div>
         ${modo === "recibo" ? `
@@ -12834,6 +13137,7 @@ async function route() {
     }
     if (seccion === "ordenes-servicio" || (seccion === "envios" && parts[1] === "servicio")) {
       if (!puede("admin", "cobrador", "despacho", "reparto")) return vistaInicio();
+      if (parts[1] && parts[2] === "imprimir") return vistaOrdenServicioImprimir(parts[1]);
       return vistaOrdenesServicio(params);
     }
     if (seccion === "envios") {

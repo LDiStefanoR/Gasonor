@@ -42,82 +42,82 @@ export const prerender = true;
         <div class="nav-group acordeon" data-nav-group data-acordeon="catalogo">
           <button type="button" class="nav-label">Cat&#225;logo</button>
           <div class="nav-sub">
-            <a href="#/catalogo" data-nav="catalogo" data-roles="admin">Tubos y art&#237;culos</a>
-            <a href="#/clientes" data-nav="clientes" data-roles="admin">Clientes</a>
-            <a href="#/proveedores" data-nav="proveedores" data-roles="admin">Proveedores</a>
+            <a href="#/catalogo" data-nav="catalogo" data-roles="admin" data-perm="catalogo.ver">Tubos y art&#237;culos</a>
+            <a href="#/clientes" data-nav="clientes" data-roles="admin" data-perm="catalogo.clientes">Clientes</a>
+            <a href="#/proveedores" data-nav="proveedores" data-roles="admin" data-perm="catalogo.proveedores">Proveedores</a>
           </div>
         </div>
 
         <div class="nav-group acordeon" data-nav-group data-acordeon="ciclo">
           <button type="button" class="nav-label">Ciclo</button>
           <div class="nav-sub">
-            <a href="#/operaciones?tab=retorno" data-nav="ciclo-retorno" data-roles="admin" data-solo-pc="1">1. Recibir lleno</a>
-            <a href="#/operaciones?tab=cliente" data-nav="ciclo-cliente" data-roles="admin" data-solo-pc="1">2. Enviar a cliente</a>
-            <a href="#/operaciones?tab=vacio" data-nav="ciclo-vacio" data-roles="admin" data-solo-pc="1">3. Recibir vac&#237;o</a>
-            <a href="#/operaciones?tab=planta" data-nav="ciclo-planta" data-roles="admin" data-solo-pc="1">4. Enviar a planta</a>
-            <a href="#/planta/completar" data-nav="planta" data-roles="admin" data-solo-pc="1">Completar documentos</a>
-            <a href="#/envios/planta" data-nav="envios-planta" data-roles="admin,despacho" data-solo-celular="1">Escanear planta</a>
-            <a href="#/envios/cliente" data-nav="envios-cliente" data-roles="admin,reparto" data-solo-celular="1">Escanear cliente</a>
+            <a href="#/operaciones?tab=retorno" data-nav="ciclo-retorno" data-roles="admin" data-perm="ciclo.recibir_lleno" data-solo-pc="1">1. Recibir lleno</a>
+            <a href="#/operaciones?tab=cliente" data-nav="ciclo-cliente" data-roles="admin" data-perm="ciclo.enviar_cliente" data-solo-pc="1">2. Enviar a cliente</a>
+            <a href="#/operaciones?tab=vacio" data-nav="ciclo-vacio" data-roles="admin" data-perm="ciclo.recibir_vacio" data-solo-pc="1">3. Recibir vac&#237;o</a>
+            <a href="#/operaciones?tab=planta" data-nav="ciclo-planta" data-roles="admin" data-perm="ciclo.enviar_planta" data-solo-pc="1">4. Enviar a planta</a>
+            <a href="#/planta/completar" data-nav="planta" data-roles="admin" data-perm="ciclo.completar" data-solo-pc="1">Completar documentos</a>
+            <a href="#/envios/planta" data-nav="envios-planta" data-roles="admin,despacho" data-perm="ciclo.escanear_planta" data-solo-celular="1">Escanear planta</a>
+            <a href="#/envios/cliente" data-nav="envios-cliente" data-roles="admin,reparto" data-perm="ciclo.escanear_cliente" data-solo-celular="1">Escanear cliente</a>
           </div>
         </div>
 
         <div class="nav-group acordeon" data-nav-group data-acordeon="ventas">
           <button type="button" class="nav-label">Ventas</button>
           <div class="nav-sub">
-            <a href="#/facturar" data-nav="facturar" data-roles="admin,cobrador">Factura</a>
-            <a href="#/ventas" data-nav="ventas" data-roles="admin,cobrador">Ventas</a>
-            <a href="#/ventas/cae" data-nav="cae" data-roles="admin,cobrador">CAE</a>
-            <a href="#/deudas" data-nav="deudas" data-roles="admin,cobrador">Cuentas corrientes</a>
+            <a href="#/facturar" data-nav="facturar" data-roles="admin,cobrador" data-perm="ventas.facturar">Factura</a>
+            <a href="#/ventas" data-nav="ventas" data-roles="admin,cobrador" data-perm="ventas.ver">Ventas</a>
+            <a href="#/ventas/cae" data-nav="cae" data-roles="admin,cobrador" data-perm="ventas.cae">CAE</a>
+            <a href="#/deudas" data-nav="deudas" data-roles="admin,cobrador" data-perm="ventas.cuentas">Cuentas corrientes</a>
           </div>
         </div>
 
         <div class="nav-group acordeon" data-nav-group data-acordeon="caja">
           <button type="button" class="nav-label">Caja</button>
           <div class="nav-sub">
-            <a href="#/cobrar" data-nav="cobrar" data-roles="cobrador,admin">Cobrar</a>
-            <a href="#/ordenes-servicio" data-nav="ordenes-servicio" data-roles="admin,cobrador,despacho,reparto">&#211;rdenes de servicio</a>
-            <a href="#/cheques" data-nav="cheques" data-roles="admin,cobrador">Cheques</a>
-            <a href="#/caja/config" data-nav="caja-config" data-roles="admin">Configuraci&#243;n</a>
+            <a href="#/cobrar" data-nav="cobrar" data-roles="cobrador,admin" data-perm="cajas.cobrar">Cobrar</a>
+            <a href="#/ordenes-servicio" data-nav="ordenes-servicio" data-roles="admin,cobrador,despacho,reparto" data-perm="cajas.ordenes_servicio">&#211;rdenes de servicio</a>
+            <a href="#/cheques" data-nav="cheques" data-roles="admin,cobrador" data-perm="cajas.cheques">Cheques</a>
+            <a href="#/caja/config" data-nav="caja-config" data-roles="admin" data-perm="cajas.config">Configuraci&#243;n</a>
           </div>
         </div>
 
         <div class="nav-group acordeon" data-nav-group data-acordeon="compras">
           <button type="button" class="nav-label">Compras</button>
           <div class="nav-sub">
-            <a href="#/compras" data-nav="compras-factura" data-roles="admin" data-solo-pc="1">Factura proveedor</a>
-            <a href="#/compras/ordenes" data-nav="compras-ordenes" data-roles="admin" data-solo-pc="1">&#211;rdenes de compra</a>
-            <a href="#/compras/notas" data-nav="compras-notas" data-roles="admin" data-solo-pc="1">Notas de cr&#233;dito y d&#233;bito</a>
-            <a href="#/compras/pagos" data-nav="compras-pagos" data-roles="admin" data-solo-pc="1">&#211;rdenes de pago</a>
-            <a href="#/compras/cuenta" data-nav="compras-cuenta" data-roles="admin" data-solo-pc="1">Cuentas corrientes</a>
-            <a href="#/compras/estadisticas" data-nav="compras-stats" data-roles="admin" data-solo-pc="1">Estad&#237;stica y b&#250;squeda</a>
+            <a href="#/compras" data-nav="compras-factura" data-roles="admin" data-perm="compras.factura" data-solo-pc="1">Factura proveedor</a>
+            <a href="#/compras/ordenes" data-nav="compras-ordenes" data-roles="admin" data-perm="compras.ordenes" data-solo-pc="1">&#211;rdenes de compra</a>
+            <a href="#/compras/notas" data-nav="compras-notas" data-roles="admin" data-perm="compras.notas" data-solo-pc="1">Notas de cr&#233;dito y d&#233;bito</a>
+            <a href="#/compras/pagos" data-nav="compras-pagos" data-roles="admin" data-perm="compras.pagos" data-solo-pc="1">&#211;rdenes de pago</a>
+            <a href="#/compras/cuenta" data-nav="compras-cuenta" data-roles="admin" data-perm="compras.cuentas" data-solo-pc="1">Cuentas corrientes</a>
+            <a href="#/compras/estadisticas" data-nav="compras-stats" data-roles="admin" data-perm="compras.estadisticas" data-solo-pc="1">Estad&#237;stica y b&#250;squeda</a>
           </div>
         </div>
 
         <div class="nav-group acordeon" data-nav-group data-acordeon="logistica">
           <button type="button" class="nav-label">Log&#237;stica</button>
           <div class="nav-sub">
-            <a href="#/reparto" data-nav="reparto" data-roles="admin,reparto">Reparto</a>
-            <a href="#/reparto/ubicacion" data-nav="reparto-ubicacion" data-roles="reparto">Ubicaci&#243;n</a>
-            <a href="#/prospeccion" data-nav="prospeccion" data-roles="admin">Prospecci&#243;n</a>
-            <a href="#/prospeccion?tab=postulaciones" data-nav="postulaciones" data-roles="admin">Postulaciones</a>
-            <a href="#/calendario" data-nav="calendario" data-roles="admin">Calendario</a>
+            <a href="#/reparto" data-nav="reparto" data-roles="admin,reparto" data-perm="ciclo.reparto">Reparto</a>
+            <a href="#/reparto/ubicacion" data-nav="reparto-ubicacion" data-roles="reparto" data-perm="ciclo.reparto">Ubicaci&#243;n</a>
+            <a href="#/prospeccion" data-nav="prospeccion" data-roles="admin" data-perm="ciclo.prospeccion">Prospecci&#243;n</a>
+            <a href="#/prospeccion?tab=postulaciones" data-nav="postulaciones" data-roles="admin" data-perm="ciclo.prospeccion">Postulaciones</a>
+            <a href="#/calendario" data-nav="calendario" data-roles="admin" data-perm="ciclo.prospeccion">Calendario</a>
           </div>
         </div>
 
         <div class="nav-group acordeon" data-nav-group data-acordeon="admin">
           <button type="button" class="nav-label">Administraci&#243;n</button>
           <div class="nav-sub">
-            <a href="#/empleados" data-nav="empleados" data-roles="admin">Empleados</a>
-            <a href="#/usuarios" data-nav="usuarios" data-roles="admin">Usuarios</a>
+            <a href="#/empleados" data-nav="empleados" data-roles="admin" data-perm="administracion.empleados">Empleados</a>
+            <a href="#/usuarios" data-nav="usuarios" data-roles="admin" data-perm="administracion.usuarios">Usuarios</a>
             <div class="nav-group acordeon" data-nav-group data-acordeon="informes">
               <button type="button" class="nav-label">Informes</button>
               <div class="nav-sub">
-                <a href="#/informe" data-nav="informe" data-roles="admin">Expedici&#243;n de cilindros</a>
-                <a href="#/informes/iva" data-nav="informe-iva" data-roles="admin">Libro de IVA</a>
+                <a href="#/informe" data-nav="informe" data-roles="admin" data-perm="info.expedicion">Expedici&#243;n de cilindros</a>
+                <a href="#/informes/iva" data-nav="informe-iva" data-roles="admin" data-perm="info.libro_iva">Libro de IVA</a>
               </div>
             </div>
-            <a href="#/movimientos" data-nav="movimientos" data-roles="admin">Historial</a>
-            <a href="#/config" data-nav="config" data-roles="admin">Empresa</a>
+            <a href="#/movimientos" data-nav="movimientos" data-roles="admin" data-perm="administracion.historial">Historial</a>
+            <a href="#/config" data-nav="config" data-roles="admin" data-perm="administracion.empresa">Empresa</a>
           </div>
         </div>
       </nav>

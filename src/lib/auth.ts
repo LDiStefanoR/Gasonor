@@ -2,6 +2,7 @@ import { createHmac, pbkdf2Sync, scryptSync, timingSafeEqual } from "node:crypto
 import { hashSync, compareSync } from "bcryptjs";
 import type { APIContext } from "astro";
 import { one } from "./db";
+import { parsePermisos, tienePermiso, type PermisosMap } from "./permisos";
 
 export const COOKIE = "gasonor_sesion";
 export const ROLES = ["admin", "despacho", "reparto", "cobrador"] as const;
@@ -20,6 +21,7 @@ export type Usuario = {
   nombre: string;
   rol: Rol;
   activo: number;
+  permisos: PermisosMap;
 };
 
 function secret() {
@@ -122,14 +124,22 @@ export async function usuarioSesion(ctx: APIContext): Promise<Usuario | null> {
   if (!token) return null;
   const data = unsign(token);
   if (!data) return null;
-  const row = await one("SELECT id, usuario, nombre, rol, activo FROM usuarios WHERE id=? AND activo=1", [data.uid]);
+  let row = await one(
+    "SELECT id, usuario, nombre, rol, activo, permisos FROM usuarios WHERE id=? AND activo=1",
+    [data.uid],
+  ).catch(() => null);
+  if (!row) {
+    row = await one("SELECT id, usuario, nombre, rol, activo FROM usuarios WHERE id=? AND activo=1", [data.uid]);
+  }
   if (!row) return null;
+  const rol = normalizarRol(String(row.rol));
   return {
     id: Number(row.id),
     usuario: String(row.usuario),
     nombre: String(row.nombre),
-    rol: normalizarRol(String(row.rol)),
+    rol,
     activo: Number(row.activo),
+    permisos: parsePermisos((row as { permisos?: unknown }).permisos, rol),
   };
 }
 
@@ -141,6 +151,13 @@ export function puede(u: Usuario | null | undefined, ...roles: string[]) {
     if (need === "despacho") return r === "despacho";
     return r === need;
   });
+}
+
+/** Permiso granular de menú / UI. Admin legacy sigue pasando todo. */
+export function puedePermiso(u: Usuario | null | undefined, ...claves: string[]) {
+  if (!u) return false;
+  if (normalizarRol(String(u.rol)) === "admin") return true;
+  return tienePermiso(u.permisos, ...claves);
 }
 
 export function puedeConceptos(u: Usuario | null | undefined) {
