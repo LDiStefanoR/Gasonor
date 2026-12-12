@@ -600,7 +600,7 @@ function aplicarPermisos() {
   });
   wireNavAcordeon();
   const quien = $("#quien");
-  if (quien && state.usuario) quien.textContent = `${state.usuario.nombre} (${etiquetaRol(rol)})`;
+  if (quien && state.usuario) quien.textContent = state.usuario.nombre;
 }
 
 function mostrarLogin(ver) {
