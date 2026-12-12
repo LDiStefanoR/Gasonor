@@ -91,12 +91,27 @@ function parseImporte(valor: unknown) {
   return Number.isFinite(n) ? n : null;
 }
 
+async function ensureComprasCols() {
+  for (const sql of [
+    "ALTER TABLE compras ADD COLUMN condicion_pago TEXT",
+    "ALTER TABLE compras ADD COLUMN fecha_vencimiento TEXT",
+    "ALTER TABLE compras ADD COLUMN compra_origen_id INTEGER",
+  ]) {
+    try {
+      await run(sql);
+    } catch {
+      /* ya existe */
+    }
+  }
+}
+
 async function guardarCompra(
   u: Usuario,
   data: Record<string, unknown>,
   documentoId: number | null,
   proveedorId: number | null,
 ) {
+  await ensureComprasCols();
   const numero = String(data.numero || "").trim();
   const archivo = String(data.archivo_b64 || "");
   if (!numero && !archivo) return null;
@@ -108,11 +123,24 @@ async function guardarCompra(
   let importe = parseImporte(data.importe);
   if (tipo === "nota_credito" && importe != null && importe > 0) importe = -importe;
   if (tipo === "nota_debito" && importe != null && importe < 0) importe = Math.abs(importe);
-  await run(
+  let condicion = String(data.condicion_pago || "cuenta").trim().toLowerCase();
+  if (!["contado", "transferencia", "cuenta"].includes(condicion)) condicion = "cuenta";
+  if (tipo === "orden_compra") condicion = "cuenta";
+  let vto = String(data.fecha_vencimiento || "").trim() || null;
+  if (condicion !== "cuenta") vto = null;
+  else if (vto) vto = parseFecha(vto);
+  const origenId = Number(data.compra_origen_id) || null;
+  if ((tipo === "nota_credito" || tipo === "nota_debito") && origenId) {
+    const origen = await one("SELECT id, proveedor_id FROM compras WHERE id=?", [origenId]);
+    if (!origen) return "El comprobante de origen no existe.";
+    if (Number(origen.proveedor_id) !== Number(pid)) return "La nota debe ser del mismo proveedor que el comprobante.";
+  }
+  const r = await run(
     `INSERT INTO compras (
       proveedor_id, documento_planta_id, tipo_comprobante, numero, fecha, importe, observaciones,
-      archivo_nombre, archivo_mime, archivo_b64, creado_en, usuario_id
-    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      archivo_nombre, archivo_mime, archivo_b64, creado_en, usuario_id,
+      condicion_pago, fecha_vencimiento, compra_origen_id
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [
       pid,
       documentoId,
@@ -126,9 +154,40 @@ async function guardarCompra(
       archivo,
       ahora(),
       u.id,
+      condicion,
+      vto,
+      origenId,
     ],
   );
-  return null;
+  // Contado / transferencia: registra el pago al momento para no dejar deuda.
+  if (
+    tipo !== "orden_compra" &&
+    tipo !== "nota_credito" &&
+    (condicion === "contado" || condicion === "transferencia") &&
+    importe != null &&
+    Math.abs(Number(importe)) > 0
+  ) {
+    const medio = condicion === "transferencia" ? "transferencia" : "efectivo";
+    await run(
+      `INSERT INTO pagos_proveedor (
+        proveedor_id, fecha, importe, medio, numero, cheque_id, observaciones, usuario_id, creado_en, tipo, concepto
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      [
+        pid,
+        parseFecha(String(data.fecha || "")),
+        Math.abs(Number(importe)),
+        medio,
+        `AUTO-${numero}`,
+        null,
+        `Pago automático ${condicion} · ${tipo} ${numero}`,
+        u.id,
+        ahora(),
+        "pago",
+        `Pago ${condicion} factura ${numero}`,
+      ],
+    );
+  }
+  return { id: Number(r.lastInsertRowid) };
 }
 
 async function movimientosProveedor(proveedorId: number | null) {
@@ -2189,7 +2248,7 @@ async function handleApiInner(ctx: APIContext) {
         importe: "",
         observaciones: `Comprobante de despacho a ${planta}`,
       }, docId, proveedorId);
-      if (falloDesp) return err(falloDesp);
+      if (typeof falloDesp === "string") return err(falloDesp);
     } else {
       const lotesRaw = (data.lotes && typeof data.lotes === "object" ? data.lotes : {}) as Record<string, unknown>;
       const numerosRaw = (data.numeros && typeof data.numeros === "object" ? data.numeros : {}) as Record<string, unknown>;
@@ -2226,7 +2285,7 @@ async function handleApiInner(ctx: APIContext) {
     ]);
     if (String(doc.tipo) !== "despacho" && compraIn) {
       const fallo = await guardarCompra(u, compraIn, docId, proveedorId);
-      if (fallo) return err(fallo);
+      if (typeof fallo === "string") return err(fallo);
       if (data.pago_contado) {
         const medio = String(data.medio_pago || "efectivo") === "transferencia" ? "transferencia" : "efectivo";
         const importe = Number(parseImporte(compraIn.importe) || 0);
@@ -2308,12 +2367,17 @@ async function handleApiInner(ctx: APIContext) {
 
   if (key === "GET /api/compras") {
     if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    await ensureComprasCols();
     const compras = await all(
       `SELECT c.id, c.proveedor_id, c.documento_planta_id, c.tipo_comprobante, c.numero, c.fecha, c.importe,
-              c.observaciones, c.archivo_nombre, c.creado_en, p.nombre AS proveedor_nombre,
-              CASE WHEN IFNULL(c.archivo_b64,'')!='' THEN 1 ELSE 0 END AS tiene_archivo
-       FROM compras c LEFT JOIN proveedores p ON p.id=c.proveedor_id
-       ORDER BY c.fecha DESC, c.id DESC LIMIT 200`,
+              c.observaciones, c.archivo_nombre, c.creado_en, c.condicion_pago, c.fecha_vencimiento, c.compra_origen_id,
+              p.nombre AS proveedor_nombre,
+              CASE WHEN IFNULL(c.archivo_b64,'')!='' THEN 1 ELSE 0 END AS tiene_archivo,
+              o.numero AS origen_numero, o.tipo_comprobante AS origen_tipo
+       FROM compras c
+       LEFT JOIN proveedores p ON p.id=c.proveedor_id
+       LEFT JOIN compras o ON o.id=c.compra_origen_id
+       ORDER BY c.fecha DESC, c.id DESC LIMIT 300`,
     );
     return json({ ok: true, compras });
   }
@@ -2323,9 +2387,9 @@ async function handleApiInner(ctx: APIContext) {
     const data = await body(ctx);
     const pid = Number(data.proveedor_id);
     if (!pid) return err("Elegí el proveedor.");
-    const fallo = await guardarCompra(u, data, data.documento_planta_id ? Number(data.documento_planta_id) : null, pid);
-    if (fallo) return err(fallo);
-    return json({ ok: true });
+    const res = await guardarCompra(u, data, data.documento_planta_id ? Number(data.documento_planta_id) : null, pid);
+    if (typeof res === "string") return err(res);
+    return json({ ok: true, compra_id: res?.id || null });
   }
 
   const compraArch = path.match(/^\/api\/compras\/(\d+)\/archivo$/);

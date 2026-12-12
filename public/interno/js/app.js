@@ -11017,17 +11017,60 @@ function abrirEdicionVenta(v, desdeCobrar) {
 
 function tabsCompras(activo) {
   const items = [
-    ["compras", "🧾 Factura proveedor", "#/compras"],
-    ["ordenes", "📋 Órdenes de compra", "#/compras/ordenes"],
-    ["notas", "📄 NC / ND", "#/compras/notas"],
-    ["pagos", "💸 Órdenes de pago", "#/compras/pagos"],
-    ["cuenta", "📉 Cuentas corrientes", "#/compras/cuenta"],
-    ["stats", "📊 Estadística y búsqueda", "#/compras/estadisticas"],
-    ["proveedores", "🏭 Proveedores", "#/proveedores"],
+    ["hub", "Menú", "#/compras"],
+    ["factura", "Factura", "#/compras/factura"],
+    ["ordenes", "Órdenes", "#/compras/ordenes"],
+    ["historial", "Historial", "#/compras/historial"],
+    ["cuenta", "Cuentas", "#/compras/cuenta"],
+    ["stats", "Estadística", "#/compras/estadisticas"],
   ];
   return `<div class="toolbar no-print">${items.map(([id, nom, href]) =>
-    `<a class="btn ${activo === id ? "" : "secondary"}" href="${href}">${nom}</a>`
+    `<a class="btn ${activo === id ? "" : "ghost"}" href="${href}">${nom}</a>`
   ).join("")}</div>`;
+}
+
+function labelCondicionCompra(c) {
+  if (c === "contado") return "Contado";
+  if (c === "transferencia") return "Transferencia";
+  return "Cuenta corriente";
+}
+
+async function vistaComprasHub() {
+  setNav("compras");
+  const [resumen, cuentas] = await Promise.all([
+    api("/api/compras/resumen").catch(() => ({})),
+    api("/api/compras/cuentas").catch(() => ({ deuda_total: 0 })),
+  ]);
+  app().innerHTML = `
+    <h1>Compras</h1>
+    <p class="lead">Elegí qué querés hacer. Los proveedores se administran desde Catálogo.</p>
+    <div class="grid stats">
+      <div class="card stat total"><div class="n">${money(resumen.total_mes || 0)}</div><small>Compras del mes</small></div>
+      <div class="card stat cargado"><div class="n">${resumen.n_mes || 0}</div><small>Comprobantes del mes</small></div>
+      <a class="card stat en_cliente" href="#/compras/cuenta"><div class="n">${money(cuentas.deuda_total || 0)}</div><small>Deuda proveedores</small></a>
+    </div>
+    <div class="grid form envios-hub" style="margin-top:16px">
+      <a class="card envio-pick despacho" href="#/compras/factura">
+        <strong>Factura proveedor</strong>
+        <p class="lead">Cargar factura, remito o ticket con condición de pago</p>
+      </a>
+      <a class="card envio-pick" href="#/compras/ordenes">
+        <strong>Órdenes de compra</strong>
+        <p class="lead">Pedidos que todavía no generan deuda</p>
+      </a>
+      <a class="card envio-pick recepcion" href="#/compras/historial">
+        <strong>Historial</strong>
+        <p class="lead">Compras, pagos, NC y ND en una sola lista limpia</p>
+      </a>
+      <a class="card envio-pick" href="#/compras/cuenta">
+        <strong>Cuentas corrientes</strong>
+        <p class="lead">Deuda por proveedor y órdenes de pago</p>
+      </a>
+      <a class="card envio-pick" href="#/compras/estadisticas">
+        <strong>Estadística</strong>
+        <p class="lead">Totales y búsqueda de comprobantes</p>
+      </a>
+    </div>`;
 }
 
 function medioPagoLabel(m) {
@@ -11441,40 +11484,223 @@ function labelTipoCompra(t) {
     factura: "Factura",
     remito: "Remito",
     ticket: "Ticket",
+    comprobante: "Comprobante",
     orden_compra: "Orden de compra",
     nota_credito: "Nota de crédito",
     nota_debito: "Nota de débito",
   })[t] || t || "—";
 }
 
-function filtraComprasModo(lista, modo) {
-  return (lista || []).filter((c) => {
-    const t = String(c.tipo_comprobante || "factura");
-    if (modo === "ordenes") return t === "orden_compra";
-    if (modo === "notas") return t === "nota_credito" || t === "nota_debito";
-    if (modo === "stats") return true;
-    return t === "factura" || t === "remito" || t === "ticket" || !c.tipo_comprobante;
+function esComprobanteBaseCompra(t) {
+  const k = String(t || "factura");
+  return ["factura", "remito", "ticket", "comprobante", "otro"].includes(k) || !t;
+}
+
+function abrirNotaSobreCompra(c, tipo) {
+  const esNc = tipo === "nota_credito";
+  abrirModal(`
+    <h2 style="margin-top:0">${esNc ? "Nota de crédito" : "Nota de débito"}</h2>
+    <p class="lead">Sobre ${esc(labelTipoCompra(c.tipo_comprobante))} ${esc(c.numero || "")} · ${esc(c.proveedor_nombre || "")}</p>
+    <form id="form-nota-compra" class="grid form">
+      <input type="hidden" name="proveedor_id" value="${c.proveedor_id}">
+      <input type="hidden" name="tipo_comprobante" value="${tipo}">
+      <input type="hidden" name="compra_origen_id" value="${c.id}">
+      <input type="hidden" name="condicion_pago" value="cuenta">
+      <div class="field"><label>Nº de nota</label><input name="numero" required placeholder="0001-00000001" autocomplete="off"></div>
+      <div class="field"><label>Fecha</label><input name="fecha" type="date" value="${hoyInput()}" required></div>
+      <div class="field"><label>Importe</label><input name="importe" inputmode="decimal" required placeholder="0,00" autocomplete="off"></div>
+      <div class="field full"><label>Nota</label><input name="observaciones" placeholder="Motivo" autocomplete="off"></div>
+      <div class="field full"><button class="btn copper" type="submit">${esNc ? "Guardar nota de crédito" : "Guardar nota de débito"}</button></div>
+    </form>`);
+  $("#form-nota-compra").onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = Object.fromEntries(new FormData(e.target).entries());
+    try {
+      await api("/api/compras", { method: "POST", body: fd });
+      cerrarModal();
+      toast(esNc ? "Nota de crédito guardada" : "Nota de débito guardada");
+      route();
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
+function bindNotasCompra(mapa) {
+  const get = (id) => (mapa && mapa[String(id)]) || null;
+  $$("[data-nc-id]").forEach((b) => {
+    b.onclick = () => {
+      const c = get(b.dataset.ncId);
+      if (!c) return toast("No se pudo abrir la nota", true);
+      abrirNotaSobreCompra(c, "nota_credito");
+    };
+  });
+  $$("[data-nd-id]").forEach((b) => {
+    b.onclick = () => {
+      const c = get(b.dataset.ndId);
+      if (!c) return toast("No se pudo abrir la nota", true);
+      abrirNotaSobreCompra(c, "nota_debito");
+    };
   });
 }
 
-async function vistaCompras(params, modo) {
-  if (rolActual() !== "admin") {
-    location.hash = "#/inicio";
-    return;
-  }
-  const panel = (params && params.get && params.get("panel")) || "";
-  modo = modo || (panel === "stats" ? "stats" : "factura");
-  const navKey = ({ factura: "compras-factura", ordenes: "compras-ordenes", notas: "compras-notas", stats: "compras-stats" })[modo] || "compras-factura";
-  setNav(navKey);
+function mapaComprasNotas(lista) {
+  const m = {};
+  (lista || []).forEach((c) => { m[String(c.id)] = c; });
+  return m;
+}
+
+function filaAccionesCompra(c) {
+  const base = esComprobanteBaseCompra(c.tipo_comprobante);
+  return `${c.tiene_archivo ? `<a class="btn ghost" href="/api/compras/${c.id}/archivo" target="_blank" rel="noopener">Archivo</a>` : ""}
+    ${base ? `<button type="button" class="btn ghost" data-nc-id="${c.id}">NC</button>
+      <button type="button" class="btn ghost" data-nd-id="${c.id}">ND</button>` : ""}
+    ${c.proveedor_id ? `<a class="btn ghost" href="#/compras/cuenta/${c.proveedor_id}">Cuenta</a>` : ""}`;
+}
+
+async function vistaCompraFactura() {
+  if (!puede("admin")) { location.hash = "#/inicio"; return; }
+  setNav("compras-factura");
+  const [lista, provs] = await Promise.all([api("/api/compras"), api("/api/proveedores")]);
+  const compras = (lista.compras || []).filter((c) => esComprobanteBaseCompra(c.tipo_comprobante)).slice(0, 40);
+  const hoy = hoyInput();
+  app().innerHTML = `
+    <h1>Factura proveedor</h1>
+    ${tabsCompras("factura")}
+    <p class="lead">Cargá la factura como una venta: proveedor, condición de pago e importe. Contado y transferencia registran el pago al guardar.</p>
+    <div class="card">
+      <form id="form-compra" class="grid form">
+        <div class="field"><label>Proveedor *</label>
+          <select name="proveedor_id" required>
+            <option value="">Elegir…</option>
+            ${(provs.proveedores || []).map((p) => `<option value="${p.id}">${esc(p.nombre)}${p.cuit ? " · " + esc(p.cuit) : ""}</option>`).join("")}
+          </select>
+        </div>
+        <div class="field"><label>Tipo</label>
+          <select name="tipo_comprobante">
+            <option value="factura">Factura</option>
+            <option value="remito">Remito</option>
+            <option value="ticket">Ticket</option>
+            <option value="comprobante">Comprobante</option>
+          </select>
+        </div>
+        <div class="field"><label>Nº comprobante *</label><input name="numero" required placeholder="0001-00001234" autocomplete="off"></div>
+        <div class="field"><label>Fecha *</label><input name="fecha" type="date" value="${hoy}" required></div>
+        <div class="field"><label>Condición de pago *</label>
+          <select name="condicion_pago" id="compra-cond" required>
+            <option value="cuenta">Cuenta corriente</option>
+            <option value="contado">Contado</option>
+            <option value="transferencia">Transferencia</option>
+          </select>
+        </div>
+        <div class="field" id="wrap-compra-vto"><label>Vencimiento</label><input name="fecha_vencimiento" type="date"></div>
+        <div class="field"><label>Importe *</label><input name="importe" inputmode="decimal" required placeholder="0,00" autocomplete="off"></div>
+        <div class="field full"><label>Archivo (foto o PDF, máx. 700 KB)</label><input id="compra-archivo" type="file" accept="image/*,application/pdf"></div>
+        <div class="field full"><label>Observaciones</label><input name="observaciones" autocomplete="off"></div>
+        <div class="field full toolbar">
+          <button class="btn copper" type="submit">Guardar factura</button>
+          <a class="btn ghost" href="#/compras/historial">Ver historial</a>
+        </div>
+      </form>
+    </div>
+    <div class="card table-wrap" style="margin-top:12px">
+      <h3 style="margin-top:0">Últimas facturas</h3>
+      <table>
+        <thead><tr><th>Fecha</th><th>Proveedor</th><th>Tipo / Nº</th><th>Condición</th><th>Vence</th><th>Importe</th><th></th></tr></thead>
+        <tbody>
+          ${compras.length ? compras.map((c) => {
+            const venc = c.condicion_pago === "cuenta" && c.fecha_vencimiento && String(c.fecha_vencimiento) < hoy;
+            return `<tr class="${venc ? "fila-deuda-vencida" : ""}">
+              <td class="mono">${fmtFecha(c.fecha)}</td>
+              <td>${esc(c.proveedor_nombre || "—")}</td>
+              <td class="mono">${esc(labelTipoCompra(c.tipo_comprobante))} ${esc(c.numero || "—")}</td>
+              <td>${esc(labelCondicionCompra(c.condicion_pago))}</td>
+              <td class="mono">${c.fecha_vencimiento ? fmtFecha(c.fecha_vencimiento) : "—"}</td>
+              <td class="mono">${c.importe != null && c.importe !== "" ? money(c.importe) : "—"}</td>
+              <td class="toolbar">${filaAccionesCompra(c)}</td>
+            </tr>`;
+          }).join("") : `<tr><td colspan="7" class="empty">Todavía no hay facturas cargadas.</td></tr>`}
+        </tbody>
+      </table>
+    </div>`;
+  const cond = $("#compra-cond");
+  const syncVto = () => { if ($("#wrap-compra-vto")) $("#wrap-compra-vto").hidden = cond.value !== "cuenta"; };
+  if (cond) { cond.onchange = syncVto; syncVto(); }
+  bindNotasCompra(mapaComprasNotas(compras));
+  $("#form-compra").onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = Object.fromEntries(new FormData(e.target).entries());
+    if (fd.condicion_pago !== "cuenta") delete fd.fecha_vencimiento;
+    try {
+      const archivo = await leerArchivoCompra($("#compra-archivo"));
+      await api("/api/compras", { method: "POST", body: { ...fd, ...(archivo || {}) } });
+      toast("Factura guardada");
+      location.hash = "#/compras/historial";
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
+async function vistaCompraOrdenes() {
+  if (!puede("admin")) { location.hash = "#/inicio"; return; }
+  setNav("compras-ordenes");
+  const [lista, provs] = await Promise.all([api("/api/compras"), api("/api/proveedores")]);
+  const ordenes = (lista.compras || []).filter((c) => String(c.tipo_comprobante) === "orden_compra");
+  app().innerHTML = `
+    <h1>Órdenes de compra</h1>
+    ${tabsCompras("ordenes")}
+    <p class="lead">Pedidos al proveedor. No suman a la deuda hasta que cargues la factura.</p>
+    <div class="card">
+      <form id="form-orden-compra" class="grid form">
+        <div class="field"><label>Proveedor *</label>
+          <select name="proveedor_id" required>
+            <option value="">Elegir…</option>
+            ${(provs.proveedores || []).map((p) => `<option value="${p.id}">${esc(p.nombre)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="field"><label>Nº orden *</label><input name="numero" required placeholder="OC-0001" autocomplete="off"></div>
+        <div class="field"><label>Fecha *</label><input name="fecha" type="date" value="${hoyInput()}" required></div>
+        <div class="field"><label>Importe estimado</label><input name="importe" inputmode="decimal" placeholder="0,00" autocomplete="off"></div>
+        <div class="field full"><label>Nota</label><input name="observaciones" autocomplete="off"></div>
+        <input type="hidden" name="tipo_comprobante" value="orden_compra">
+        <input type="hidden" name="condicion_pago" value="cuenta">
+        <div class="field full"><button class="btn copper" type="submit">Guardar orden</button></div>
+      </form>
+    </div>
+    <div class="card table-wrap" style="margin-top:12px">
+      <table>
+        <thead><tr><th>Fecha</th><th>Proveedor</th><th>Número</th><th>Importe</th><th>Nota</th></tr></thead>
+        <tbody>
+          ${ordenes.length ? ordenes.map((c) => `<tr>
+            <td class="mono">${fmtFecha(c.fecha)}</td>
+            <td>${esc(c.proveedor_nombre || "—")}</td>
+            <td class="mono">${esc(c.numero || "—")}</td>
+            <td class="mono">${c.importe != null && c.importe !== "" ? money(c.importe) : "—"}</td>
+            <td>${esc(c.observaciones || "")}</td>
+          </tr>`).join("") : `<tr><td colspan="5" class="empty">No hay órdenes de compra.</td></tr>`}
+        </tbody>
+      </table>
+    </div>`;
+  $("#form-orden-compra").onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = Object.fromEntries(new FormData(e.target).entries());
+    try {
+      await api("/api/compras", { method: "POST", body: fd });
+      toast("Orden de compra guardada");
+      vistaCompraOrdenes();
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
+async function vistaCompraEstadisticas(params) {
+  if (!puede("admin")) { location.hash = "#/inicio"; return; }
+  setNav("compras-stats");
   const qTxt = (params && params.get && params.get("q")) || "";
-  const [resumen, lista, provs, cuentas] = await Promise.all([
+  const [resumen, lista, cuentas] = await Promise.all([
     api("/api/compras/resumen"),
     api("/api/compras"),
-    api("/api/proveedores"),
     api("/api/compras/cuentas"),
   ]);
   const stats = resumen || {};
-  let compras = filtraComprasModo(lista.compras || [], modo);
+  const porProv = stats.por_proveedor || [];
+  let compras = lista.compras || [];
   if (qTxt) {
     const qn = qTxt.toLowerCase();
     compras = compras.filter((c) =>
@@ -11484,167 +11710,77 @@ async function vistaCompras(params, modo) {
       || String(c.observaciones || "").toLowerCase().includes(qn)
     );
   }
-  const porProv = stats.por_proveedor || [];
-  const conDeuda = (cuentas.cuentas || []).filter((c) => Number(c.deuda) > 0);
-  const hoy = hoyInput();
-  const meta = {
-    factura: {
-      titulo: "Factura proveedor",
-      tab: "compras",
-      lead: "Cargá las facturas de compra. Cuando AFIP / ARCA esté configurado en Empresa, se podrán informar desde acá.",
-      form: "➕ Cargar factura de compra",
-      tipos: [["factura", "Factura"], ["remito", "Remito"], ["ticket", "Ticket"]],
-      guardar: "💾 Guardar factura",
-      ok: "Factura de compra guardada",
-    },
-    ordenes: {
-      titulo: "Órdenes de compra",
-      tab: "ordenes",
-      lead: "Generá órdenes de compra. No suman a la deuda del proveedor hasta que cargues la factura. Desde acá también imputás pagos.",
-      form: "➕ Nueva orden de compra",
-      tipos: [["orden_compra", "Orden de compra"]],
-      guardar: "💾 Guardar orden",
-      ok: "Orden de compra guardada",
-    },
-    notas: {
-      titulo: "Notas de crédito y débito",
-      tab: "notas",
-      lead: "Notas de crédito (bajan la deuda) y débito (la suben). Quedan listas para informar a ARCA cuando la empresa esté configurada.",
-      form: "➕ Cargar nota",
-      tipos: [["nota_credito", "Nota de crédito"], ["nota_debito", "Nota de débito"]],
-      guardar: "💾 Guardar nota",
-      ok: "Nota guardada",
-    },
-    stats: {
-      titulo: "Estadística y búsqueda de comprobantes",
-      tab: "stats",
-      lead: "Totales de compras y búsqueda por proveedor, número o tipo.",
-    },
-  }[modo] || {};
-  const tipoOpts = (meta.tipos || []).map(([v, n]) => `<option value="${v}">${n}</option>`).join("");
   app().innerHTML = `
-    <h1>🛒 ${esc(meta.titulo || "Compras")}</h1>
-    ${tabsCompras(meta.tab || "compras")}
-    <p class="lead">${esc(meta.lead || "")}</p>
-
-    ${modo === "stats" ? `
-    <div class="card" style="margin-bottom:14px">
-      <div class="grid stats" style="margin-top:10px">
-        <div class="card stat total"><div class="n">${money(stats.total_mes || 0)}</div><small>Compras del mes</small></div>
-        <div class="card stat cargado"><div class="n">${stats.n_mes || 0}</div><small>Comprobantes del mes</small></div>
-        <div class="card stat vacio"><div class="n">${money(stats.total || 0)}</div><small>Total cargado</small></div>
-        <a class="card stat en_cliente" href="#/compras/cuenta"><div class="n">${money(cuentas.deuda_total || 0)}</div><small>Deuda proveedores</small></a>
-      </div>
-      ${porProv.length ? `<h4>Por proveedor</h4>
-        <table><thead><tr><th>Proveedor</th><th>Comp.</th><th>Importe</th></tr></thead><tbody>
-          ${porProv.map((p) => `<tr><td>${esc(p.proveedor_nombre || "—")}</td><td class="mono">${p.n || 0}</td><td class="mono">${money(p.importe || 0)}</td></tr>`).join("")}
-        </tbody></table>` : `<p class="empty">Sin datos.</p>`}
+    <h1>Estadística de compras</h1>
+    ${tabsCompras("stats")}
+    <p class="lead">Totales y búsqueda de comprobantes. El historial completo está en una pantalla aparte.</p>
+    <div class="grid stats">
+      <div class="card stat total"><div class="n">${money(stats.total_mes || 0)}</div><small>Compras del mes</small></div>
+      <div class="card stat cargado"><div class="n">${stats.n_mes || 0}</div><small>Comprobantes del mes</small></div>
+      <div class="card stat vacio"><div class="n">${money(stats.total || 0)}</div><small>Total cargado</small></div>
+      <a class="card stat en_cliente" href="#/compras/cuenta"><div class="n">${money(cuentas.deuda_total || 0)}</div><small>Deuda proveedores</small></a>
     </div>
-    <form class="toolbar" id="form-compra-q">
+    ${porProv.length ? `<div class="card table-wrap" style="margin-top:12px">
+      <h3 style="margin-top:0">Por proveedor</h3>
+      <table><thead><tr><th>Proveedor</th><th>Comp.</th><th>Importe</th></tr></thead><tbody>
+        ${porProv.map((p) => `<tr><td>${esc(p.proveedor_nombre || "—")}</td><td class="mono">${p.n || 0}</td><td class="mono">${money(p.importe || 0)}</td></tr>`).join("")}
+      </tbody></table></div>` : ""}
+    <form class="toolbar" id="form-compra-q" style="margin-top:12px">
       <div class="field" style="flex:1"><label>Buscar comprobante</label>
         <input name="q" value="${esc(qTxt)}" placeholder="Proveedor, número o tipo" autocomplete="off">
       </div>
       <button class="btn" type="submit">Buscar</button>
       <a class="btn ghost" href="#/compras/estadisticas">Limpiar</a>
-      <a class="btn ghost" href="#/compras/historial">Historial de pagos</a>
-    </form>` : ""}
-
-    ${modo === "ordenes" ? `
-    ${conDeuda.length ? `<div class="card" style="margin:12px 0"><h3 style="margin-top:0">Imputar pagos · deuda ${money(cuentas.deuda_total || 0)}</h3>
-      <table><thead><tr><th>Proveedor</th><th>Compras</th><th>Pagos</th><th>Deuda</th><th></th></tr></thead><tbody>
-        ${conDeuda.slice(0, 10).map((c) => `<tr>
-          <td><strong>${esc(c.nombre)}</strong></td>
-          <td class="mono">${money(c.compras || 0)}</td>
-          <td class="mono">${money(c.pagos || 0)}</td>
-          <td class="mono"><strong>${money(c.deuda || 0)}</strong></td>
-          <td><a class="btn copper" href="#/compras/cuenta/${c.proveedor_id}">💰 Imputar pago</a></td>
-        </tr>`).join("")}
-      </tbody></table></div>` : `<div class="banner-ok">No hay deudas para imputar</div>`}
-    ` : ""}
-
-    ${modo !== "stats" ? `
-    <div class="card">
-      <h3 style="margin-top:0">${esc(meta.form)}</h3>
-      <form id="form-compra" class="grid form">
-        <div class="field"><label>Proveedor</label>
-          <select name="proveedor_id" required>
-            <option value="">Elegir…</option>
-            ${(provs.proveedores || []).map((p) => `<option value="${p.id}">${esc(p.nombre)}</option>`).join("")}
-          </select>
-        </div>
-        <div class="field"><label>Tipo</label>
-          <select name="tipo_comprobante">${tipoOpts}</select>
-        </div>
-        <div class="field"><label>Nº comprobante</label><input name="numero" required placeholder="0001-00001234" autocomplete="off"></div>
-        <div class="field"><label>Fecha</label><input name="fecha" type="date" value="${hoyInput()}" required></div>
-        <div class="field"><label>Importe</label><input name="importe" inputmode="decimal" placeholder="0,00" autocomplete="off"></div>
-        ${modo === "ordenes" ? "" : `
-        <div class="field"><label>Condición</label>
-          <select name="condicion_pago" id="compra-cond">
-            <option value="cuenta">Cuenta corriente</option>
-            <option value="contado">Contado</option>
-          </select>
-        </div>
-        <div class="field" id="wrap-compra-vto"><label>Vto. de pago</label><input name="fecha_vencimiento" type="date"></div>`}
-        <div class="field full"><label>Archivo (foto o PDF, máx. 700 KB)</label><input id="compra-archivo" type="file" accept="image/*,application/pdf"></div>
-        <div class="field full"><label>Nota</label><input name="observaciones" autocomplete="off"></div>
-        <div class="field full"><button class="btn copper" type="submit">${esc(meta.guardar)}</button></div>
-      </form>
-    </div>` : ""}
+      <a class="btn ghost" href="#/compras/historial">Ir al historial</a>
+    </form>
     <div class="card table-wrap" style="margin-top:12px">
-      <h3>${modo === "ordenes" ? "Órdenes" : modo === "notas" ? "Notas" : "Comprobantes"}</h3>
       <table>
-        <thead><tr><th>Fecha</th><th>Proveedor</th><th>Tipo / Nº</th><th>Condición</th><th>Vence</th><th>Importe</th><th></th></tr></thead>
+        <thead><tr><th>Fecha</th><th>Proveedor</th><th>Tipo / Nº</th><th>Condición</th><th>Importe</th><th></th></tr></thead>
         <tbody>
-          ${compras.length ? compras.map((c) => {
-            const venc = c.condicion_pago === "cuenta" && c.fecha_vencimiento && String(c.fecha_vencimiento) < hoy;
-            const prox = c.condicion_pago === "cuenta" && c.fecha_vencimiento && !venc && (() => {
-              const dias = Math.round((new Date(String(c.fecha_vencimiento).slice(0, 10) + "T12:00:00") - new Date(hoy + "T12:00:00")) / 86400000);
-              return dias <= 7;
-            })();
-            return `<tr class="${venc ? "fila-deuda-vencida" : prox ? "fila-deuda-proxima" : ""}">
+          ${compras.length ? compras.map((c) => `<tr>
             <td class="mono">${fmtFecha(c.fecha)}</td>
             <td>${esc(c.proveedor_nombre || "—")}</td>
-            <td class="mono">${esc(labelTipoCompra(c.tipo_comprobante))} ${esc(c.numero || "—")}</td>
-            <td>${c.condicion_pago === "contado" ? "Contado" : "Cta. cte."}</td>
-            <td class="mono">${c.fecha_vencimiento ? fmtFecha(c.fecha_vencimiento) : "—"}</td>
+            <td class="mono">${esc(labelTipoCompra(c.tipo_comprobante))} ${esc(c.numero || "—")}${c.origen_numero ? ` <small>→ ${esc(c.origen_numero)}</small>` : ""}</td>
+            <td>${esc(labelCondicionCompra(c.condicion_pago))}</td>
             <td class="mono">${c.importe != null && c.importe !== "" ? money(c.importe) : "—"}</td>
-            <td>${c.tiene_archivo ? `<a href="/api/compras/${c.id}/archivo" target="_blank" rel="noopener">📎</a>` : ""}
-              ${c.proveedor_id ? ` <a class="btn ghost" href="#/compras/cuenta/${c.proveedor_id}">💰</a>` : ""}</td>
-          </tr>`;
-          }).join("") : `<tr><td colspan="7" class="empty">No hay comprobantes en esta sección.</td></tr>`}
+            <td class="toolbar">${filaAccionesCompra(c)}</td>
+          </tr>`).join("") : `<tr><td colspan="6" class="empty">Sin resultados.</td></tr>`}
         </tbody>
       </table>
     </div>`;
-  const cond = $("#compra-cond");
-  const syncVto = () => { if ($("#wrap-compra-vto")) $("#wrap-compra-vto").hidden = cond.value === "contado"; };
-  if (cond) { cond.onchange = syncVto; syncVto(); }
-  $("#form-compra-q") && ($("#form-compra-q").onsubmit = (e) => {
+  $("#form-compra-q").onsubmit = (e) => {
     e.preventDefault();
     const q = new FormData(e.target).get("q") || "";
     location.hash = "#/compras/estadisticas" + (q ? "?q=" + encodeURIComponent(String(q)) : "");
-  });
-  const form = $("#form-compra");
-  if (form) form.onsubmit = async (e) => {
-    e.preventDefault();
-    const fd = Object.fromEntries(new FormData(e.target).entries());
-    try {
-      const archivo = await leerArchivoCompra($("#compra-archivo"));
-      await api("/api/compras", { method: "POST", body: { ...fd, ...(archivo || {}) } });
-      toast(meta.ok || "Guardado");
-      vistaCompras(params || new URLSearchParams(), modo);
-    } catch (err) { toast(err.message, true); }
   };
+  bindNotasCompra(mapaComprasNotas(compras));
 }
 
-async function vistaCompraCuentas() {
+/** Compat: rutas viejas de notas redirigen al historial. */
+async function vistaCompras(params, modo) {
+  if (modo === "ordenes") return vistaCompraOrdenes();
+  if (modo === "stats") return vistaCompraEstadisticas(params);
+  if (modo === "notas") {
+    location.hash = "#/compras/historial";
+    return;
+  }
+  return vistaCompraFactura();
+}
+
+async function vistaCompraCuentas(params) {
   setNav("compras-cuenta");
+  const panel = (params && params.get && params.get("panel")) || "deuda";
+  if (panel === "pagos") return vistaOrdenesPago();
   const data = await api("/api/compras/cuentas");
   const cuentas = data.cuentas || [];
   app().innerHTML = `
-    <h1>Cuenta corriente de proveedores</h1>
+    <h1>Cuentas corrientes</h1>
     ${tabsCompras("cuenta")}
-    <p class="lead">La deuda es la suma de facturas de compra menos los pagos registrados. Elegí un proveedor para ver el detalle y cargar un pago.</p>
+    <div class="toolbar no-print">
+      <a class="btn" href="#/compras/cuenta">Deuda por proveedor</a>
+      <a class="btn ghost" href="#/compras/cuenta?panel=pagos">Órdenes de pago</a>
+    </div>
+    <p class="lead">La deuda es la suma de facturas menos los pagos. Las órdenes de pago están en el otro panel.</p>
     <div class="grid stats">
       <div class="card stat total"><div class="n">${money(data.deuda_total || 0)}</div><small>Deuda total</small></div>
       <div class="card stat cargado"><div class="n">${cuentas.filter((c) => Number(c.deuda) > 0).length}</div><small>Proveedores con saldo</small></div>
@@ -11666,7 +11802,7 @@ async function vistaCompraCuentas() {
 }
 
 async function vistaOrdenesPago() {
-  setNav("compras-pagos");
+  setNav("compras-cuenta");
   const [pagos, cuentas, cheques] = await Promise.all([
     api("/api/compras/pagos"),
     api("/api/compras/cuentas"),
@@ -11677,8 +11813,12 @@ async function vistaOrdenesPago() {
   const cartera = cheques.cheques || [];
   app().innerHTML = `
     <h1>Órdenes de pago</h1>
-    ${tabsCompras("pagos")}
-    <p class="lead">Imputá a la cuenta corriente de un proveedor (descuenta deuda) o emití una orden genérica (alquiler, servicios, etc.).</p>
+    ${tabsCompras("cuenta")}
+    <div class="toolbar no-print">
+      <a class="btn ghost" href="#/compras/cuenta">Deuda por proveedor</a>
+      <a class="btn" href="#/compras/cuenta?panel=pagos">Órdenes de pago</a>
+    </div>
+    <p class="lead">Imputá a la cuenta corriente de un proveedor o emití una orden genérica (alquiler, servicios, etc.).</p>
     <div class="card">
       <h3 style="margin-top:0">Nueva orden</h3>
       <form id="form-op" class="grid form">
@@ -11776,7 +11916,12 @@ async function vistaCompraCuenta(pid) {
   app().innerHTML = `
     <h1>${esc(prov.nombre || "Proveedor")}</h1>
     ${tabsCompras("cuenta")}
-    <p class="lead"><a href="#/compras/cuenta">← Todos los proveedores</a>${prov.cuit ? " · CUIT " + esc(prov.cuit) : ""}</p>
+    <div class="toolbar no-print">
+      <a class="btn ghost" href="#/compras/cuenta">← Todos</a>
+      <a class="btn ghost" href="#/compras/cuenta?panel=pagos">Órdenes de pago</a>
+      <a class="btn ghost" href="#/compras/factura">Nueva factura</a>
+    </div>
+    <p class="lead">${prov.cuit ? "CUIT " + esc(prov.cuit) : "Cuenta del proveedor"}</p>
     <div class="grid stats">
       <div class="card stat total"><div class="n">${money(data.deuda || 0)}</div><small>${Number(data.deuda) < 0 ? "Saldo a favor" : "Deuda actual"}</small></div>
       <div class="card stat vacio"><div class="n">${money(data.compras || 0)}</div><small>Compras</small></div>
@@ -11857,16 +12002,20 @@ async function vistaCompraCuenta(pid) {
 }
 
 async function vistaCompraHistorial(params) {
-  setNav("compras-stats");
+  setNav("compras-historial");
   const pid = params.get("proveedor_id") || "";
-  const [data, provs] = await Promise.all([
+  const [data, provs, lista] = await Promise.all([
     api("/api/compras/historial" + (pid ? "?proveedor_id=" + encodeURIComponent(pid) : "")),
     api("/api/proveedores"),
+    api("/api/compras"),
   ]);
-  const movs = data.movimientos || [];
+  const movsRaw = data.movimientos || [];
+  const movs = pid ? movsRaw : [...movsRaw].reverse();
+  const porId = mapaComprasNotas(lista.compras || []);
   app().innerHTML = `
-    <h1>Historial de compras y pagos</h1>
+    <h1>Historial de compras y salidas</h1>
     ${tabsCompras("historial")}
+    <p class="lead">Compras, pagos, notas de crédito y débito. Sobre cada factura podés emitir NC o ND.</p>
     <form class="toolbar" id="f-hist">
       <div class="field"><label>Proveedor</label>
         <select name="proveedor_id">
@@ -11875,20 +12024,26 @@ async function vistaCompraHistorial(params) {
         </select>
       </div>
       <button class="btn" type="submit">Filtrar</button>
+      <a class="btn ghost" href="#/compras/factura">Nueva factura</a>
     </form>
     <div class="card table-wrap">
       <table>
-        <thead><tr><th>Fecha</th><th>Proveedor</th><th>Movimiento</th><th>Número</th><th>Debe</th><th>Haber</th>${pid ? "<th>Saldo</th>" : ""}</tr></thead>
+        <thead><tr><th>Fecha</th><th>Proveedor</th><th>Movimiento</th><th>Número</th><th>Debe</th><th>Haber</th>${pid ? "<th>Saldo</th>" : ""}<th></th></tr></thead>
         <tbody>
-          ${movs.length ? movs.map((m) => `<tr>
+          ${movs.length ? movs.map((m) => {
+            const compra = m.mov === "compra" ? porId[String(m.ref_id)] : null;
+            const tipo = compra ? labelTipoCompra(compra.tipo_comprobante) : (m.mov === "pago" ? medioPagoLabel(m.medio) : (m.detalle || "Compra"));
+            return `<tr>
             <td class="mono">${fmtFecha(m.fecha)}</td>
             <td><a href="#/compras/cuenta/${m.proveedor_id}">${esc(m.proveedor_nombre || "—")}</a></td>
-            <td>${m.mov === "pago" ? esc(medioPagoLabel(m.medio)) : esc(m.detalle || "Compra")}</td>
-            <td class="mono">${m.mov === "pago" ? `<a href="#/compras/recibo/${m.ref_id}">${esc(m.numero || "")}</a>` : esc(m.numero || "—")}${m.mov === "compra" && m.tiene_archivo ? ` · <a href="/api/compras/${m.ref_id}/archivo" target="_blank" rel="noopener">archivo</a>` : ""}</td>
+            <td>${esc(tipo)}${compra && compra.origen_numero ? ` <small>sobre ${esc(compra.origen_numero)}</small>` : ""}</td>
+            <td class="mono">${m.mov === "pago" ? `<a href="#/compras/recibo/${m.ref_id}">${esc(m.numero || "")}</a>` : esc(m.numero || "—")}</td>
             <td class="mono">${m.debe ? money(m.debe) : ""}</td>
             <td class="mono">${m.haber ? money(m.haber) : ""}</td>
             ${pid ? `<td class="mono">${money(m.saldo || 0)}</td>` : ""}
-          </tr>`).join("") : `<tr><td colspan="${pid ? 7 : 6}" class="empty">No hay movimientos.</td></tr>`}
+            <td class="toolbar">${compra ? filaAccionesCompra(compra) : (m.mov === "pago" ? `<a class="btn ghost" href="#/compras/recibo/${m.ref_id}">Ver</a>` : "")}</td>
+          </tr>`;
+          }).join("") : `<tr><td colspan="${pid ? 8 : 7}" class="empty">No hay movimientos.</td></tr>`}
         </tbody>
       </table>
     </div>`;
@@ -11897,6 +12052,7 @@ async function vistaCompraHistorial(params) {
     const id = new FormData(e.target).get("proveedor_id");
     location.hash = "#/compras/historial" + (id ? "?proveedor_id=" + encodeURIComponent(id) : "");
   };
+  bindNotasCompra(porId);
 }
 
 async function vistaConfigCaja() {
@@ -13203,14 +13359,21 @@ async function route() {
     if (seccion === "compras") {
       if (!puede("admin")) return vistaInicio();
       if (parts[1] === "cuenta" && parts[2]) return vistaCompraCuenta(parts[2]);
-      if (parts[1] === "cuenta") return vistaCompraCuentas();
-      if (parts[1] === "pagos") return vistaOrdenesPago();
+      if (parts[1] === "cuenta") return vistaCompraCuentas(params);
+      if (parts[1] === "pagos") {
+        location.hash = "#/compras/cuenta?panel=pagos";
+        return;
+      }
       if (parts[1] === "historial") return vistaCompraHistorial(params);
       if (parts[1] === "recibo" && parts[2]) return vistaReciboPago(parts[2]);
-      if (parts[1] === "ordenes") return vistaCompras(params, "ordenes");
-      if (parts[1] === "notas") return vistaCompras(params, "notas");
-      if (parts[1] === "estadisticas" || parts[1] === "factura") return vistaCompras(params, parts[1] === "factura" ? "factura" : "stats");
-      return vistaCompras(params, params.get("panel") === "stats" ? "stats" : "factura");
+      if (parts[1] === "ordenes") return vistaCompraOrdenes();
+      if (parts[1] === "notas") {
+        location.hash = "#/compras/historial";
+        return;
+      }
+      if (parts[1] === "estadisticas") return vistaCompraEstadisticas(params);
+      if (parts[1] === "factura") return vistaCompraFactura();
+      return vistaComprasHub();
     }
     if (seccion === "cheques") {
       if (rolActual() !== "admin" && rolActual() !== "cobrador") return vistaInicio();
