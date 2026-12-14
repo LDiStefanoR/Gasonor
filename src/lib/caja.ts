@@ -51,6 +51,16 @@ function err(mensaje: string, codigo = 400) {
   return json({ ok: false, error: mensaje }, codigo);
 }
 
+/** true = cuenta corriente / genera deuda; false = contado. */
+function parseGeneraDeuda(v: unknown): boolean {
+  if (v === true || v === 1 || v === "1") return true;
+  if (v === false || v === 0 || v === "0" || v == null || v === "") return false;
+  const n = Number(v);
+  if (Number.isFinite(n)) return n !== 0;
+  const s = String(v).trim().toLowerCase();
+  return s === "true" || s === "si" || s === "sí" || s === "cuenta";
+}
+
 const CAJA_SCHEMA_VER = "9";
 let cajaReady = false;
 
@@ -366,17 +376,22 @@ async function puntoVentaDeRubro(rubro: string) {
 
 function tipoCbteDeFicha(facturaTipo: string, fiscalBlanco: boolean, doc: string) {
   const d = String(doc || "").trim().toLowerCase();
-  if (fiscalBlanco || d === "factura" || d === "fc" || d === "fc_cae") {
+  // Override explícito desde Caja (popup A/B/C)
+  if (d === "factura_a" || d === "factura_b" || d === "factura_c" || d === "factura_x") return d;
+  if (d === "factura_x" || d === "x") return "factura_x";
+  if (fiscalBlanco || d === "factura" || d === "fc" || d === "fc_cae" || d.startsWith("factura_")) {
     const m: Record<string, string> = {
       ri: "factura_a",
+      a: "factura_a",
       exento: "factura_b",
       b: "factura_b",
       c: "factura_b",
+      fc: "factura_c",
       x: "factura_x",
     };
     return m[claveFacturaTipo(facturaTipo)] || "factura_b";
   }
-  if (d === "factura_x" || d === "x") return "factura_x";
+  if (d === "remito" || d === "remito_interno" || d === "remito_x") return "remito_interno";
   return "remito_interno";
 }
 
@@ -550,6 +565,8 @@ async function insertarComprobanteVenta(opts: {
   estado: string;
   obs: string;
   usuarioId: number;
+  condicionPagoId?: number | null;
+  fechaVencimiento?: string | null;
   items: Array<{ descripcion: string; cantidad: number; precio: number; total: number; precio_clave?: string }>;
   afip?: {
     cae: string;
@@ -574,6 +591,8 @@ async function insertarComprobanteVenta(opts: {
   const neto = opts.afip?.neto ?? opts.total;
   const iva = opts.afip?.iva ?? 0;
   const alic = opts.afip?.alicuota ?? (opts.tipo === "factura_a" || opts.tipo === "factura_b" ? 21 : 0);
+  const condId = opts.condicionPagoId != null ? Number(opts.condicionPagoId) || null : null;
+  const fechaVto = opts.fechaVencimiento || opts.fecha;
   const ins = await run(
     `INSERT INTO comprobantes (
       tipo, numero, numero_txt, fecha, cliente_id, cliente_nombre, cliente_cuit,
@@ -588,7 +607,7 @@ async function insertarComprobanteVenta(opts: {
       opts.estado, opts.total, opts.saldo, opts.obs, opts.vid,
       opts.afip?.cae || null, opts.afip?.cae_vto || null, opts.afip?.punto_venta || null, opts.afip?.tipo_afip || null,
       opts.usuarioId, t, t,
-      opts.fecha, null, 0, 0, opts.total,
+      fechaVto, condId, 0, 0, opts.total,
       neto, iva, alic,
     ],
   );
@@ -1676,9 +1695,13 @@ export async function handleCaja(
         clienteRubro = rubroCliente(cli.rubro);
       }
     }
+    // Override de letra A/B/C confirmada en el popup de Caja
+    if (data.factura_tipo != null && String(data.factura_tipo).trim()) {
+      clienteFacturaTipo = String(data.factura_tipo).trim().toLowerCase();
+    }
 
     const fiscal = String(data.fiscal || "").trim().toLowerCase();
-    let docPedido = String(data.doc || data.cbte || "").trim().toLowerCase();
+    let docPedido = String(data.tipo_cbte || data.doc || data.cbte || "").trim().toLowerCase();
     const marcaFiscal = ["afip", "blanco", "blanca"].includes(fiscal);
     const esX = docPedido === "factura_x" || docPedido === "x";
     const pideFactura = !esX && (
@@ -1695,10 +1718,10 @@ export async function handleCaja(
         cliente_id = Number(cf.id);
         cliente_nombre = String(cf.nombre || "CONSUMIDOR FINAL");
         cliente_cuit = String(cf.cuit || "");
-        clienteFacturaTipo = String(cf.factura_tipo || "b");
+        if (!clienteFacturaTipo) clienteFacturaTipo = String(cf.factura_tipo || "b");
       } else {
         cliente_nombre = "CONSUMIDOR FINAL";
-        clienteFacturaTipo = "b";
+        if (!clienteFacturaTipo) clienteFacturaTipo = "b";
       }
     }
     const cbte = tipoCbteDeFicha(clienteFacturaTipo, fiscalBlanco, docPedido);
@@ -1821,6 +1844,30 @@ export async function handleCaja(
           cliente_nombre = cliente_nombre || "CONSUMIDOR FINAL";
         }
       }
+      let condId: number | null =
+        data.condicion_pago_id != null && String(data.condicion_pago_id) !== ""
+          ? Number(data.condicion_pago_id) || null
+          : null;
+      if (!condId && cliente_id) {
+        const cliRow = await one("SELECT condicion_pago_id FROM clientes WHERE id=?", [cliente_id]);
+        condId = cliRow?.condicion_pago_id != null ? Number(cliRow.condicion_pago_id) || null : null;
+      }
+      const cond = condId ? await one("SELECT * FROM condiciones_pago WHERE id=?", [condId]) : null;
+      const esCuenta = fiscalBlanco && cond ? parseGeneraDeuda(cond.genera_deuda) : false;
+      let fechaVto = hoy();
+      if (esCuenta) {
+        const plazo = Number(cond?.plazo_dias || 0);
+        const d = new Date(hoy() + "T12:00:00");
+        d.setDate(d.getDate() + (plazo > 0 ? plazo : 30));
+        const p = (n: number) => String(n).padStart(2, "0");
+        fechaVto = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+      }
+      if (esCuenta) {
+        medio_pago = "cuenta_corriente";
+        try {
+          await run("UPDATE ventas_caja SET medio_pago=? WHERE id=?", [medio_pago, vid]);
+        } catch { /* ok */ }
+      }
       comprobanteOut = await insertarComprobanteVenta({
         tipo: afipComp?.tipo || cbte,
         vid,
@@ -1829,10 +1876,12 @@ export async function handleCaja(
         clienteNombre: cliente_nombre || "CONSUMIDOR FINAL",
         clienteCuit: cliente_cuit,
         total,
-        saldo: 0,
-        estado: "pagado",
+        saldo: esCuenta ? total : 0,
+        estado: esCuenta ? "abierto" : "pagado",
         obs: descripcion,
         usuarioId: Number(u.id),
+        condicionPagoId: condId,
+        fechaVencimiento: fechaVto,
         items: aGuardar.map((it) => ({
           descripcion: it.descripcion,
           cantidad: it.cantidad,
@@ -2181,14 +2230,16 @@ export async function handleCaja(
       return err("Agregá al menos una línea o un tubo.");
     }
     let modoPago = String(data.modo_pago || "cuenta").trim().toLowerCase();
-    const medio = String(data.medio_pago || "efectivo").trim().toLowerCase() || "efectivo";
+    let medio = String(data.medio_pago || "efectivo").trim().toLowerCase() || "efectivo";
     const obs = String(data.observaciones || "").trim();
     let condId = data.condicion_pago_id != null ? Number(data.condicion_pago_id) : Number(cli.condicion_pago_id || 0) || null;
     if (!condId) condId = null;
     const cond = condId ? await one("SELECT * FROM condiciones_pago WHERE id=?", [condId]) : null;
-    if (cond) modoPago = Number(cond.genera_deuda) ? "cuenta" : "contado";
+    // La condición de pago manda: si genera deuda → cuenta corriente (sin medio de cobro).
+    if (cond) modoPago = parseGeneraDeuda(cond.genera_deuda) ? "cuenta" : "contado";
     else if (modoPago !== "cuenta" && modoPago !== "contado") modoPago = "cuenta";
     if (tipo === "recibo") modoPago = "contado";
+    if (modoPago === "cuenta") medio = "cuenta_corriente";
 
     const items: Array<Record<string, unknown>> = [];
     let subtotal = 0;
@@ -2683,6 +2734,60 @@ export async function handleCaja(
         : "SELECT * FROM condiciones_pago WHERE activo=1 ORDER BY id",
     );
     return json({ ok: true, condiciones: rows });
+  }
+
+  if (key === "POST /api/caja/condiciones") {
+    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    const data = (await ctx.request.json().catch(() => ({}))) as Record<string, unknown>;
+    const nombre = String(data.nombre || "").trim();
+    if (!nombre) return err("Poné el nombre de la condición (sale en la factura).");
+    const genera = parseGeneraDeuda(data.genera_deuda);
+    const plazo = Math.max(0, Math.round(Number(data.plazo_dias) || 0));
+    const recargo = Math.max(0, Number(String(data.recargo_pct ?? 0).replace(",", ".")) || 0);
+    const descuento = Math.max(0, Number(String(data.descuento_pct ?? 0).replace(",", ".")) || 0);
+    const ins = await run(
+      `INSERT INTO condiciones_pago
+        (nombre, genera_deuda, plazo_dias, recargo_pct, descuento_pct, activo, creado_en)
+       VALUES (?,?,?,?,?,1,?)`,
+      [nombre, genera ? 1 : 0, plazo, recargo, descuento, ahora()],
+    );
+    const id = Number((ins as { lastInsertRowid?: number | bigint }).lastInsertRowid || 0);
+    const row = id ? await one("SELECT * FROM condiciones_pago WHERE id=?", [id]) : null;
+    return json({ ok: true, condicion: row });
+  }
+
+  const condPut = path.match(/^\/api\/caja\/condiciones\/(\d+)$/);
+  if (method === "PUT" && condPut) {
+    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    const id = Number(condPut[1]);
+    const actual = await one("SELECT * FROM condiciones_pago WHERE id=?", [id]);
+    if (!actual) return err("Condición no encontrada.", 404);
+    const data = (await ctx.request.json().catch(() => ({}))) as Record<string, unknown>;
+    const nombre = String(data.nombre ?? actual.nombre ?? "").trim();
+    if (!nombre) return err("Poné el nombre de la condición (sale en la factura).");
+    const genera = data.genera_deuda != null
+      ? parseGeneraDeuda(data.genera_deuda)
+      : Number(actual.genera_deuda) === 1;
+    const plazo = data.plazo_dias != null
+      ? Math.max(0, Math.round(Number(data.plazo_dias) || 0))
+      : Number(actual.plazo_dias || 0);
+    const recargo = data.recargo_pct != null
+      ? Math.max(0, Number(String(data.recargo_pct).replace(",", ".")) || 0)
+      : Number(actual.recargo_pct || 0);
+    const descuento = data.descuento_pct != null
+      ? Math.max(0, Number(String(data.descuento_pct).replace(",", ".")) || 0)
+      : Number(actual.descuento_pct || 0);
+    const activo = data.activo != null
+      ? (data.activo === true || data.activo === 1 || data.activo === "1" ? 1 : 0)
+      : Number(actual.activo) ? 1 : 0;
+    await run(
+      `UPDATE condiciones_pago
+       SET nombre=?, genera_deuda=?, plazo_dias=?, recargo_pct=?, descuento_pct=?, activo=?
+       WHERE id=?`,
+      [nombre, genera ? 1 : 0, plazo, recargo, descuento, activo, id],
+    );
+    const row = await one("SELECT * FROM condiciones_pago WHERE id=?", [id]);
+    return json({ ok: true, condicion: row });
   }
 
   if (key === "POST /api/afip/probar") {

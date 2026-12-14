@@ -2004,23 +2004,58 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
 .fiscal-switch .on { background: #1a3a32; color: #fff; }
 
 @media print {
-  .sidebar, .topbar, .toolbar, .tabs, .no-print, .btn-menu, .quick-row { display: none !important; }
-  body { display: block; background: #fff; }
-  .page { padding: 0; }
-  .card, .report { box-shadow: none; border: 0; }
-  @page { size: A4; margin: 8mm 10mm; }
-  .gn-doc {
-    max-width: none !important;
-    box-shadow: none !important;
+  .sidebar, .topbar, .toolbar, .tabs, .no-print, .btn-menu, .quick-row,
+  .menu-backdrop, #toast, #carga-overlay, #login-screen { display: none !important; }
+  html, body {
+    display: block !important;
+    background: #fff !important;
+    margin: 0 !important;
     padding: 0 !important;
     height: auto !important;
-    min-height: 277mm !important;
+    overflow: visible !important;
+  }
+  .main, .page {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #fff !important;
+    width: auto !important;
+    max-width: none !important;
+  }
+  .card, .report { box-shadow: none; border: 0; }
+  @page { size: A4 portrait; margin: 4mm; }
+  .gn-doc {
+    max-width: none !important;
+    width: 100% !important;
+    min-height: 0 !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 2mm !important;
+    box-shadow: none !important;
+    font-size: 11px !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    page-break-after: avoid !important;
   }
   .gn-doc--medicinal {
-    padding: 10mm 8mm 0 !important;
+    padding: 4mm 3mm 0 !important;
   }
-  .gn-front { flex: 1 1 auto !important; }
-  .gn-items-wrap { flex: 1 1 auto !important; }
+  .gn-front { flex: 0 1 auto !important; }
+  .gn-items-wrap {
+    flex: 0 1 auto !important;
+    min-height: 0 !important;
+    padding: 6px 8px 8px !important;
+  }
+  .gn-emisor, .gn-letra-box, .gn-docdatos { min-height: 0 !important; }
+  .gn-emisor img { max-width: 280px !important; }
+  .gn-marca { opacity: 0.1 !important; }
+  .gn-qr, .gn-qr svg, .gn-qr img { width: 72px !important; height: 72px !important; }
+  .gn-top { margin-bottom: 4px !important; gap: 5px !important; }
+  .gn-cli { margin-bottom: 4px !important; }
+  .gn-foot { margin-top: 2px !important; }
+  .gn-pie-boxes { gap: 5px !important; }
+  .gn-mini { min-height: 58px !important; padding: 4px 6px !important; font-size: 10px !important; }
+  .gn-nota-com { bottom: 90px !important; }
+  .salto-pagina { break-after: page; page-break-after: always; }
 }
 
 .page:has(.gn-doc) { background: #d8d8d8; }

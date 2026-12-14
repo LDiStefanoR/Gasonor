@@ -6561,6 +6561,8 @@ function cajaInicial() {
     fiscal: "negro",
     cbte: "remito_interno",
     doc: "remito_interno",
+    tipo_cbte: "",
+    condicion_pago_id: "",
     libreAbierto: false,
     libreDesc: "",
     libreCant: "1",
@@ -6865,7 +6867,7 @@ function htmlCamposCliente(c = {}, conds = [], opts = {}) {
     </div>
     <div class="field full"><label>Condición de pago</label>
       ${htmlSelectCondicionPago(conds, c.condicion_pago_id || "")}
-      <small class="lead">Queda precargada cuando facturás a este cliente.</small>
+      <small class="lead">Queda precargada al facturar. Si genera deuda, la FC va a cuenta corriente sin pedir medio de pago. Altas en Catálogo → Mantenimiento.</small>
     </div>
     ${opts.activo ? `<div class="field"><label>Activo</label>
       <select name="activo"><option value="1" ${c.activo ? "selected" : ""}>Sí</option><option value="0" ${c.activo ? "" : "selected"}>No</option></select>
@@ -6951,8 +6953,33 @@ function vincularPadronCuit(form) {
   };
 }
 
-function aplicarClienteCaja(cli) {
+function letraCbteDesdeTipo(t) {
+  const cbte = typeof t === "string" && t.startsWith("factura_")
+    ? t
+    : cbteDesdeFacturaTipo(t);
+  if (cbte === "factura_a") return "A";
+  if (cbte === "factura_c") return "C";
+  return "B";
+}
+
+function tipoCbteDesdeLetra(letra) {
+  const L = String(letra || "B").toUpperCase();
+  if (L === "A") return "factura_a";
+  if (L === "C") return "factura_c";
+  return "factura_b";
+}
+
+function facturaTipoDesdeLetra(letra) {
+  const L = String(letra || "B").toUpperCase();
+  if (L === "A") return "ri";
+  if (L === "C") return "fc";
+  return "b";
+}
+
+function aplicarClienteCaja(cli, extras = {}) {
   if (!state.caja || !cli) return;
+  const facturaTipo = extras.factura_tipo != null ? extras.factura_tipo : (cli.factura_tipo || "");
+  const cbte = extras.tipo_cbte || (facturaTipo ? cbteDesdeFacturaTipo(facturaTipo) : state.caja.cbte);
   state.caja.cliente = {
     id: Number(cli.id),
     nombre: cli.nombre || "",
@@ -6960,11 +6987,86 @@ function aplicarClienteCaja(cli) {
     direccion: cli.direccion || "",
     telefono: cli.telefono || "",
     codigo: cli.codigo || "",
-    factura_tipo: cli.factura_tipo || "",
+    factura_tipo: facturaTipo || cli.factura_tipo || "",
     rubro: cli.rubro === "medicinal" ? "medicinal" : "industrial",
+    condicion_pago_id: extras.condicion_pago_id != null
+      ? extras.condicion_pago_id
+      : (cli.condicion_pago_id || null),
   };
   state.caja.nuevo = false;
-  if (cli.factura_tipo) state.caja.cbte = cbteDesdeFacturaTipo(cli.factura_tipo);
+  state.caja.condicion_pago_id = extras.condicion_pago_id != null
+    ? extras.condicion_pago_id
+    : (cli.condicion_pago_id || state.caja.condicion_pago_id || "");
+  if (cbte) state.caja.cbte = cbte;
+  state.caja.tipo_cbte = cbte || state.caja.tipo_cbte || "";
+}
+
+/** Popup: confirmar condición de pago y letra A/B/C al facturar con CAE desde Caja. */
+async function confirmarClienteCajaParaCae(cli) {
+  if (!cli || !cli.id) return false;
+  let ficha = cli;
+  try {
+    const det = await api("/api/clientes/" + cli.id);
+    if (det.cliente) ficha = { ...cli, ...det.cliente };
+  } catch { /* usamos lo que vino de la lista */ }
+  const conds = (await api("/api/caja/condiciones").catch(() => ({ condiciones: [] }))).condiciones || [];
+  const condDefault = ficha.condicion_pago_id
+    || state.caja?.condicion_pago_id
+    || (conds.find((c) => esGeneraDeudaCond(c))?.id)
+    || (conds[0]?.id)
+    || "";
+  const letraDefault = letraCbteDesdeTipo(ficha.factura_tipo || state.caja?.cbte || "b");
+  return await new Promise((resolve) => {
+    abrirModal(`
+      <h2>Confirmar factura con CAE</h2>
+      <p class="lead"><b>${esc(ficha.codigo ? ficha.codigo + " · " : "")}${esc(ficha.nombre || "")}</b>
+        ${ficha.cuit ? `<br>CUIT ${esc(ficha.cuit)}` : ""}</p>
+      <form id="form-conf-cae-caja" class="grid form">
+        <div class="field full"><label>Condición de pago (sale en la factura)</label>
+          <select name="condicion_pago_id" required>
+            ${(conds || []).map((c) =>
+              `<option value="${c.id}" ${String(c.id) === String(condDefault) ? "selected" : ""}>${esc(c.nombre)}${esGeneraDeudaCond(c) ? " · cta. cte." : " · contado"}</option>`
+            ).join("") || `<option value="">Sin condiciones cargadas</option>`}
+          </select>
+        </div>
+        <div class="field full"><label>Tipo de factura</label>
+          <div class="caja-medios-inline" style="margin:0">
+            ${["A", "B", "C"].map((L) => `
+              <label class="chip" style="cursor:pointer">
+                <input type="radio" name="letra" value="${L}" ${letraDefault === L ? "checked" : ""}>
+                Factura ${L}
+              </label>`).join("")}
+          </div>
+          <small class="lead">Confirmá si corresponde A, B o C antes de pedir el CAE.</small>
+        </div>
+        <div class="field full toolbar" style="margin:0;gap:8px">
+          <button type="submit" class="btn copper">Confirmar</button>
+          <button type="button" class="btn ghost" id="btn-conf-cae-cancel">Cancelar</button>
+        </div>
+      </form>`);
+    const cerrar = (ok) => { cerrarModal(); resolve(ok); };
+    $("#btn-conf-cae-cancel").onclick = () => cerrar(false);
+    $("#form-conf-cae-caja").onsubmit = (ev) => {
+      ev.preventDefault();
+      const fd = Object.fromEntries(new FormData(ev.target).entries());
+      const letra = String(fd.letra || "B").toUpperCase();
+      const condId = fd.condicion_pago_id ? Number(fd.condicion_pago_id) : null;
+      const tipoCbte = tipoCbteDesdeLetra(letra);
+      const facturaTipo = facturaTipoDesdeLetra(letra);
+      aplicarClienteCaja(ficha, {
+        condicion_pago_id: condId,
+        factura_tipo: facturaTipo,
+        tipo_cbte: tipoCbte,
+      });
+      if (state.caja) {
+        state.caja.fiscal = "blanco";
+        state.caja.facturar = true;
+        state.caja.doc = "";
+      }
+      cerrar(true);
+      pintarCobrar();
+    };
+  });
 }
 
 function htmlClienteResumen() {
@@ -6972,12 +7074,15 @@ function htmlClienteResumen() {
   if (!c) {
     return `<button type="button" class="btn secondary btn-cli-popup" data-act="abrir-cli">Elegir cliente…</button>`;
   }
+  const letra = letraCbteDesdeTipo(state.caja.tipo_cbte || c.factura_tipo || "b");
+  const condId = state.caja.condicion_pago_id || c.condicion_pago_id;
   return `<div class="cliente-elegido">
     <div>
       <strong>${c.codigo ? esc(c.codigo) + " · " : ""}${esc(c.nombre)}</strong>
-      <br><small>${esc(c.cuit || "")}${c.factura_tipo ? " · " + esc(etiquetaFacturaTipo(c.factura_tipo)) : ""} · ${textoPuntoVenta(c.rubro)}</small>
+      <br><small>${esc(c.cuit || "")} · Factura <b>${esc(letra)}</b>${condId ? " · cond. #" + esc(String(condId)) : ""} · ${textoPuntoVenta(c.rubro)}</small>
     </div>
     <button type="button" class="btn ghost" data-act="abrir-cli">Cambiar</button>
+    <button type="button" class="btn ghost" data-act="confirmar-cae">Condición / A-B-C</button>
   </div>`;
 }
 
@@ -6985,9 +7090,6 @@ function htmlFacturarCaja() {
   if (state.caja.modo === "salida") return "";
   const f = state.caja.fiscal || "negro";
   const cli = state.caja.cliente;
-  const tipoBlanco = cli?.factura_tipo
-    ? etiquetaFacturaTipo(cli.factura_tipo)
-    : "Factura B · consumidor final";
   return `
     <label class="cae-mini">
       <input type="checkbox" id="caja-cae" ${f === "blanco" ? "checked" : ""}>
@@ -6997,8 +7099,8 @@ function htmlFacturarCaja() {
       <div class="fiscal-blanco-row">
         ${htmlClienteResumen()}
         <p class="lead cae-aviso" style="margin:0">${cli
-          ? `Se emite <b>${esc(tipoBlanco)}</b> a ${esc(cli.nombre)} por <b>${esc(textoPuntoVenta(cli.rubro))}</b>.`
-          : `No hay cliente cargado: si continuás se facturará a <b>consumidor final</b> por el punto de venta industrial.`}</p>
+          ? `Se emite <b>Factura ${esc(letraCbteDesdeTipo(state.caja.tipo_cbte || cli.factura_tipo || "b"))}</b> a ${esc(cli.nombre)} por <b>${esc(textoPuntoVenta(cli.rubro))}</b>. Confirmá condición y letra al elegir el cliente.`
+          : `Elegí el cliente: se abre un popup para confirmar condición y Factura A / B / C.`}</p>
         ${!cli ? `<button type="button" class="btn ghost btn-cli-popup" data-act="abrir-cli">Elegir cliente</button>` : ""}
       </div>
     ` : `<p class="lead" style="margin:0">Sale <b>Remito X</b> (venta en negro).</p>`}
@@ -7871,9 +7973,11 @@ function abrirModalClienteCobrar(opts = {}) {
   const onPick = typeof opts.onPick === "function" ? opts.onPick : null;
   const titulo = opts.titulo || "Elegir cliente";
   let modo = opts.modo === "nombre" ? "nombre" : "codigo";
+  const confirmarCae = opts.confirmarFactura === true
+    || (state.caja && (state.caja.fiscal === "blanco" || state.caja.facturar));
   abrirModal(`
     <h2>${esc(titulo)}</h2>
-    <p class="lead">Primero por <b>código</b>. Si no lo tenés, pasá a nombre.</p>
+    <p class="lead">Primero por <b>código</b>. Si no lo tenés, pasá a nombre.${confirmarCae ? " Después confirmás condición y Factura A / B / C." : ""}</p>
     <div class="fiscal-switch" id="m-cli-modos">
       <button type="button" class="btn big-soft ${modo === "codigo" ? "on" : ""}" data-cli-modo="codigo">Por código</button>
       <button type="button" class="btn big-soft ${modo === "nombre" ? "on" : ""}" data-cli-modo="nombre">Por nombre</button>
@@ -7889,6 +7993,21 @@ function abrirModalClienteCobrar(opts = {}) {
         <div class="field full"><button class="btn copper" type="submit">Crear y elegir</button></div>
       </form>
     </details>`);
+  const elegir = async (cli) => {
+    if (!cli) return;
+    if (onPick) {
+      onPick(cli);
+      return;
+    }
+    if (confirmarCae) {
+      cerrarModal();
+      await confirmarClienteCajaParaCae(cli);
+      return;
+    }
+    aplicarClienteCaja(cli);
+    cerrarModal();
+    pintarCobrar();
+  };
   const pintarLista = (lista) => {
     const box = $("#m-cli-res");
     if (!box) return;
@@ -7900,13 +8019,7 @@ function abrirModalClienteCobrar(opts = {}) {
     box.querySelectorAll(".cli-pick").forEach((btn) => {
       btn.onclick = () => {
         const cli = (lista || []).find((x) => String(x.id) === String(btn.dataset.id));
-        if (!cli) return;
-        if (onPick) onPick(cli);
-        else {
-          aplicarClienteCaja(cli);
-          cerrarModal();
-          pintarCobrar();
-        }
+        elegir(cli).catch((e) => toast(e.message, true));
       };
     });
   };
@@ -7945,14 +8058,8 @@ function abrirModalClienteCobrar(opts = {}) {
     const body = Object.fromEntries(new FormData(e.target));
     try {
       const r = await api("/api/clientes", { method: "POST", body });
-      const cli = r.cliente;
-      if (onPick) onPick(cli);
-      else {
-        aplicarClienteCaja(cli);
-        cerrarModal();
-        pintarCobrar();
-      }
       toast("Cliente creado");
+      await elegir(r.cliente);
     } catch (err) { toast(err.message, true); }
   };
 }
@@ -8187,12 +8294,21 @@ function pintarCobrar() {
       refrescarTotalesCaja();
     });
   }
-  $("#caja-cae")?.addEventListener("change", (e) => {
+  $("#caja-cae")?.addEventListener("change", async (e) => {
     const on = !!e.target.checked;
     state.caja.fiscal = on ? "blanco" : "negro";
     state.caja.facturar = on;
     state.caja.doc = on ? "factura" : "remito_interno";
-    pintarCobrar();
+    if (!on) {
+      pintarCobrar();
+      return;
+    }
+    if (state.caja.cliente?.id) {
+      await confirmarClienteCajaParaCae(state.caja.cliente);
+    } else {
+      pintarCobrar();
+      abrirModalClienteCobrar({ confirmarFactura: true });
+    }
   });
   document.querySelectorAll("[data-tk]").forEach((inp) => {
     inp.addEventListener("click", (ev) => ev.stopPropagation());
@@ -8343,7 +8459,12 @@ function onCajaClick(e) {
       if (!c.cliente) abrirModalClienteCobrar();
     }
   } else if (act === "abrir-cli") {
-    abrirModalClienteCobrar();
+    abrirModalClienteCobrar({
+      confirmarFactura: c.fiscal === "blanco" || c.facturar,
+    });
+  } else if (act === "confirmar-cae") {
+    if (!c.cliente) abrirModalClienteCobrar({ confirmarFactura: true });
+    else confirmarClienteCajaParaCae(c.cliente).catch((e) => toast(e.message, true));
   } else if (act === "orden-servicio") {
     abrirModalOrdenServicio();
   } else if (act === "gas") {
@@ -8376,20 +8497,27 @@ function onCajaClick(e) {
     if (!c.facturar) { c.cliente = null; c.nuevo = false; }
     pintarCobrar();
   } else if (act === "cli") {
-    aplicarClienteCaja({
+    const cliPick = {
       id: Number(btn.dataset.id),
       nombre: btn.dataset.nombre,
       cuit: btn.dataset.cuit || "",
       direccion: btn.dataset.dir || "",
       codigo: btn.dataset.codigo || "",
       factura_tipo: btn.dataset.factura || "",
-    });
-    pintarCobrar();
+    };
+    if (c.fiscal === "blanco" || c.facturar) {
+      confirmarClienteCajaParaCae(cliPick).catch((e) => toast(e.message, true));
+    } else {
+      aplicarClienteCaja(cliPick);
+      pintarCobrar();
+    }
   } else if (act === "quitar-cli") {
     c.cliente = null;
+    c.condicion_pago_id = "";
+    c.tipo_cbte = "";
     pintarCobrar();
   } else if (act === "nuevo") {
-    abrirModalClienteCobrar();
+    abrirModalClienteCobrar({ confirmarFactura: c.fiscal === "blanco" || c.facturar });
   } else if (act === "preset") {
     c.descripcion = btn.dataset.txt || "";
     pintarCobrar();
@@ -8479,13 +8607,16 @@ async function grabarCaja() {
   }
   if (c.cliente) body.cliente_id = c.cliente.id;
   if (body.facturar) {
-    if (c.cliente && !c.cliente.factura_tipo) {
-      toast("En la ficha del cliente falta la condición IVA. Con eso se emite sola la Factura A, B o C.", true);
-      return;
-    }
     if (!c.cliente) {
       if (!confirm("No hay cliente cargado. La factura con CAE se emitirá a consumidor final. ¿Continuar?")) return;
+    } else if (!c.tipo_cbte && !c.cliente.factura_tipo) {
+      const ok = await confirmarClienteCajaParaCae(c.cliente);
+      if (!ok) return;
     }
+    if (c.condicion_pago_id) body.condicion_pago_id = Number(c.condicion_pago_id);
+    else if (c.cliente?.condicion_pago_id) body.condicion_pago_id = Number(c.cliente.condicion_pago_id);
+    if (c.tipo_cbte) body.tipo_cbte = c.tipo_cbte;
+    if (c.cliente?.factura_tipo) body.factura_tipo = c.cliente.factura_tipo;
   }
   try {
     mostrarCarga("Registrando cobro", enBlanco ? "Emitiendo comprobante…" : "Grabando la venta…", 25);
@@ -8589,6 +8720,15 @@ function facturarInicial() {
   };
 }
 
+function esGeneraDeudaCond(c) {
+  if (!c) return true;
+  const v = c.genera_deuda;
+  if (v === true || v === 1 || v === "1") return true;
+  if (v === false || v === 0 || v === "0" || v == null || v === "") return false;
+  const n = Number(v);
+  return Number.isFinite(n) ? n !== 0 : true;
+}
+
 function factorCondicionFacturar(f) {
   const id = f?.condicion_pago_id || f?.cliente?.condicion_pago_id;
   const cond = (f?.condiciones || []).find((c) => String(c.id) === String(id));
@@ -8619,7 +8759,8 @@ function aplicarCondicionFacturar(f) {
   const { cond } = factorCondicionFacturar(f);
   if (!cond) return;
   f.condicion_pago_id = cond.id;
-  f.modoPago = Number(cond.genera_deuda) ? "cuenta" : "contado";
+  f.modoPago = esGeneraDeudaCond(cond) ? "cuenta" : "contado";
+  if (f.modoPago === "cuenta") f.medioPago = "cuenta_corriente";
   (f.items || []).forEach((it) => aplicarPrecioItemCondicion(it, f));
 }
 
@@ -9096,15 +9237,15 @@ function pintarFacturarPasoCondicion() {
       <p class="fac-cli-mini">${esc(f.cliente?.codigo ? f.cliente.codigo + " · " : "")}${esc(f.cliente?.nombre || "")}
         · CUIT ${esc(f.cliente?.cuit || "—")} · ${esc(f.doc === "remito" ? "Remito" : tipoLabel)}
         · ${esc(f.doc === "remito" ? "Sin CAE" : textoPuntoVenta(f.cliente?.rubro))}</p>
-      <p class="lead">↑↓ elegí · <b>Enter</b> confirma y sigue</p>
+      <p class="lead">↑↓ elegí · <b>Enter</b> confirma y sigue. El <b>nombre</b> es el que sale en la factura.</p>
       <ul id="fac-hits" class="fac-hits fac-hits-cond">
         ${conds.map((c, i) => `
           <li class="${i === f.hitIdx ? "on" : ""}" data-fac="pick-cond" data-id="${esc(String(c.id))}" data-i="${i}">
             <strong>${esc(c.nombre)}</strong>
-            <small>${Number(c.genera_deuda) ? "Cuenta corriente" : "Contado"}${Number(c.plazo_dias) ? " · " + c.plazo_dias + " días" : ""}${Number(c.recargo_pct) ? " · recargo " + c.recargo_pct + "%" : ""}${Number(c.descuento_pct) ? " · desc. " + c.descuento_pct + "%" : ""}</small>
+            <small>${c.id === "" ? "Elegís después si es cta. cte. o contado" : (esGeneraDeudaCond(c) ? "Suma a cuenta corriente" : "Cobro al contado")}</small>
           </li>`).join("")}
       </ul>
-      <p class="lead fac-hint-cfg">Nuevas condiciones: Configuración de caja</p>
+      <p class="lead fac-hint-cfg">Altas y nombres: Catálogo → Mantenimiento</p>
     </div>`;
   app().onclick = onFacturarClick;
   document.querySelector("#fac-hits li.on")?.scrollIntoView({ block: "nearest" });
@@ -9632,7 +9773,7 @@ function pintarFacturarPasoResumen() {
       <h1>Resumen</h1>
       <p class="fac-cli-mini">${esc(f.cliente?.codigo ? f.cliente.codigo + " · " : "")}${esc(f.cliente?.nombre || "")}
         · CUIT ${esc(f.cliente?.cuit || "—")} · ${esc(tipoNom)} · ${esc(f.tipo === "remito_interno" || f.tipo === "factura_x" ? "Sin CAE" : textoPuntoVenta(f.cliente?.rubro))}
-        · ${cond ? esc(cond.nombre) : "Sin condición"} · ${f.modoPago === "cuenta" ? "Cta. cte." : "Contado"}</p>
+        · Condición: <b>${cond ? esc(cond.nombre) : "Sin condición"}</b>${f.modoPago === "cuenta" ? " · va a cuenta corriente" : " · Contado"}</p>
       ${htmlItemsFacturar(f)}
       <div class="fac-iva-box">
         ${discriminaIvaEnComprobante(f.tipo) ? `
@@ -9642,14 +9783,16 @@ function pintarFacturarPasoResumen() {
         <p class="lead">Factura ${esc(String(tipoNom).replace("Factura ", ""))}: el IVA no se discrimina. El total es el importe final.</p>`}
         <p class="fac-total-line" style="margin:6px 0 0">Total factura <strong>${money(tot.total)}</strong></p>
       </div>
-      ${f.modoPago === "contado" ? `
+      ${f.modoPago === "cuenta" ? `
+        <p class="lead" style="margin:10px 0 0">Queda en <b>cuenta corriente</b>. No hace falta elegir con qué paga.</p>
+      ` : `
         <div class="caja-medios-inline fac-medios">
           ${[["efectivo","Efectivo"],["transferencia","Transfer."],["tarjeta","Tarjeta"],["cheque","Cheque"],["echeq","ECHEQ"]].map(([id,n]) =>
             `<button type="button" class="btn big-soft ${f.medioPago === id ? "on" : ""}" data-fac="medio" data-m="${id}">${n}</button>`
           ).join("")}
         </div>
         ${f.medioPago === "cheque" || f.medioPago === "echeq" ? htmlChequeForm("fac", { ...f.cheque, tipo: f.medioPago }, tot.total) : ""}
-      ` : ""}
+      `}
       <input id="fac-obs" class="fac-focus fac-obs" placeholder="Observaciones (opcional)" value="${esc(f.obs || "")}">
       <p class="lead">${f.fiscal === "blanco" ? "Enter / F9 pide CAE a AFIP" : "Enter / F9 graba el comprobante"} · Esc atrás</p>
       <div class="fac-resumen-cta">
@@ -9859,11 +10002,14 @@ async function grabarFacturar() {
   const tipoAuto = cbteDesdeFacturaTipo(f.cliente.factura_tipo);
   f.tipo = tipoAuto;
   f.fiscal = tipoAuto === "factura_x" ? "negro" : "blanco";
+  // Reaplica la condición elegida: si genera deuda, no pide medio de pago.
+  if (f.condicion_pago_id) aplicarCondicionFacturar(f);
+  else if (!f.modoPago) f.modoPago = "cuenta";
   const body = {
     tipo: tipoAuto,
     cliente_id: f.cliente.id,
     modo_pago: f.modoPago,
-    medio_pago: f.medioPago,
+    medio_pago: f.modoPago === "cuenta" ? "cuenta_corriente" : f.medioPago,
     observaciones: obs,
     items: items.map((it) => ({
       descripcion: it.descripcion,
@@ -11623,31 +11769,74 @@ function htmlPlantillaComprobante(opts) {
   });
 }
 
-function descargarArticuloPrint(selector, nombreArchivo) {
+let _pdfLibsReady = null;
+function ensurePdfLibs() {
+  if (window.html2canvas && window.jspdf?.jsPDF) return Promise.resolve();
+  if (_pdfLibsReady) return _pdfLibsReady;
+  const load = (src) => new Promise((resolve, reject) => {
+    if (document.querySelector(`script[src="${src}"]`)) {
+      const wait = () => (window.html2canvas && window.jspdf?.jsPDF) ? resolve() : setTimeout(wait, 40);
+      wait();
+      return;
+    }
+    const s = document.createElement("script");
+    s.src = src;
+    s.async = true;
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error("No se pudo cargar " + src));
+    document.head.appendChild(s);
+  });
+  _pdfLibsReady = (async () => {
+    await load("https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js");
+    await load("https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js");
+    if (!window.html2canvas || !window.jspdf?.jsPDF) throw new Error("Faltan librerías PDF");
+  })().catch((err) => {
+    _pdfLibsReady = null;
+    throw err;
+  });
+  return _pdfLibsReady;
+}
+
+async function descargarArticuloPrint(selector, nombreArchivo) {
   const art = document.querySelector(selector);
   if (!art) return toast("No hay comprobante para descargar", true);
-  const css = Array.from(document.querySelectorAll('link[rel="stylesheet"]'))
-    .map((l) => `<link rel="stylesheet" href="${l.href}">`)
-    .join("\n");
-  const html = [
-    "<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"utf-8\">",
-    "<title>" + esc(nombreArchivo) + "</title>",
-    css,
-    "<style>body{background:#fff;margin:0;padding:16px}.no-print{display:none!important}.recibo{max-width:860px;margin:0 auto}</style>",
-    "</head><body>",
-    art.outerHTML,
-    "</body></html>",
-  ].join("");
-  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = (nombreArchivo || "comprobante").replace(/[^\w.\-]+/g, "_") + ".html";
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
-  toast("Descargado · abrilo e imprimí / Guardar como PDF");
+  const nombre = (nombreArchivo || "comprobante").replace(/[^\w.\-]+/g, "_");
+  try {
+    mostrarCarga("Generando PDF", "Armando el archivo…", 20);
+    await ensurePdfLibs();
+    mostrarCarga("Generando PDF", "Renderizando la factura…", 55);
+    const canvas = await window.html2canvas(art, {
+      scale: 2,
+      useCORS: true,
+      allowTaint: true,
+      backgroundColor: "#ffffff",
+      logging: false,
+      scrollX: 0,
+      scrollY: 0,
+    });
+    const { jsPDF } = window.jspdf;
+    const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
+    const pageW = pdf.internal.pageSize.getWidth();
+    const pageH = pdf.internal.pageSize.getHeight();
+    const margin = 4;
+    const maxW = pageW - margin * 2;
+    const maxH = pageH - margin * 2;
+    const imgW = canvas.width;
+    const imgH = canvas.height;
+    const ratio = Math.min(maxW / imgW, maxH / imgH);
+    const drawW = imgW * ratio;
+    const drawH = imgH * ratio;
+    const x = (pageW - drawW) / 2;
+    const y = margin;
+    const img = canvas.toDataURL("image/jpeg", 0.95);
+    pdf.addImage(img, "JPEG", x, y, drawW, drawH, undefined, "FAST");
+    pdf.save(nombre + ".pdf");
+    ocultarCarga();
+    toast("PDF descargado");
+  } catch (err) {
+    ocultarCarga();
+    toast(err.message || "No se pudo generar el PDF", true);
+  }
 }
 
 function labelTipoCompra(t) {
@@ -12228,6 +12417,104 @@ async function vistaCompraHistorial(params) {
   bindNotasCompra(porId);
 }
 
+function htmlFormCondicionesPago(condiciones, { volverHref = "#/caja/config" } = {}) {
+  return `
+    <div class="card" style="margin-top:14px">
+      <h3 style="margin-top:0">💳 Condiciones de pago</h3>
+      <p class="lead">El <b>nombre</b> es el texto que sale en la factura (sin mostrar recargo ni descuento). Si <b>genera deuda</b>, la factura va a cuenta corriente y no pide con qué paga. Recargo/descuento solo ajustan el precio unitario al cargar ítems.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Nombre (en factura)</th><th>Genera deuda</th><th>Plazo</th><th>Recargo %</th><th>Desc. %</th><th>Activa</th><th></th></tr></thead>
+          <tbody>
+            ${condiciones.map((c) => `
+              <tr>
+                <td><strong>${esc(c.nombre)}</strong></td>
+                <td>${esGeneraDeudaCond(c) ? "Sí → cta. cte." : "No → contado"}</td>
+                <td class="mono">${esc(c.plazo_dias)} d</td>
+                <td class="mono">${esc(c.recargo_pct)}</td>
+                <td class="mono">${esc(c.descuento_pct)}</td>
+                <td>${Number(c.activo) ? "Sí" : "No"}</td>
+                <td><button type="button" class="btn ghost" data-edit-cond="${c.id}">Editar</button></td>
+              </tr>`).join("") || `<tr><td colspan="7" class="empty">Sin condiciones.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+      <form id="form-cond-nueva" class="grid form" style="margin-top:14px">
+        <div class="field full"><label>Nombre que figura en la factura</label><input name="nombre" required placeholder="Ej. Cuenta corriente 30 días"></div>
+        <div class="field"><label>Genera deuda</label>
+          <select name="genera_deuda"><option value="1">Sí (cuenta corriente)</option><option value="0">No (contado)</option></select>
+        </div>
+        <div class="field"><label>Plazo (días)</label><input name="plazo_dias" type="number" min="0" value="30"></div>
+        <div class="field"><label>Recargo % (interno)</label><input name="recargo_pct" inputmode="decimal" value="0"></div>
+        <div class="field"><label>Descuento % (interno)</label><input name="descuento_pct" inputmode="decimal" value="0"></div>
+        <div class="field full"><button class="btn copper" type="submit">Crear condición</button></div>
+      </form>
+      <p class="lead" style="margin-top:10px"><a href="${esc(volverHref)}">← Volver</a></p>
+    </div>`;
+}
+
+function bindFormCondicionesPago(condiciones) {
+  $("#form-cond-nueva")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const body = Object.fromEntries(new FormData(e.target).entries());
+    body.genera_deuda = body.genera_deuda === "1";
+    try {
+      await api("/api/caja/condiciones", { method: "POST", body });
+      toast("Condición creada");
+      route();
+    } catch (err) { toast(err.message, true); }
+  });
+  app().querySelectorAll("[data-edit-cond]").forEach((b) => {
+    b.onclick = () => {
+      const c = condiciones.find((x) => String(x.id) === b.dataset.editCond);
+      if (!c) return;
+      abrirModal(`
+        <h2>Editar condición</h2>
+        <form id="form-cond-edit" class="grid form">
+          <div class="field full"><label>Nombre que figura en la factura</label><input name="nombre" value="${esc(c.nombre)}" required></div>
+          <div class="field"><label>Genera deuda</label>
+            <select name="genera_deuda"><option value="1" ${esGeneraDeudaCond(c) ? "selected" : ""}>Sí (cuenta corriente)</option><option value="0" ${esGeneraDeudaCond(c) ? "" : "selected"}>No (contado)</option></select>
+          </div>
+          <div class="field"><label>Plazo días</label><input name="plazo_dias" type="number" value="${esc(c.plazo_dias)}"></div>
+          <div class="field"><label>Recargo % (interno)</label><input name="recargo_pct" value="${esc(c.recargo_pct)}"></div>
+          <div class="field"><label>Descuento % (interno)</label><input name="descuento_pct" value="${esc(c.descuento_pct)}"></div>
+          <div class="field"><label>Activa</label>
+            <select name="activo"><option value="1" ${Number(c.activo) ? "selected" : ""}>Sí</option><option value="0" ${Number(c.activo) ? "" : "selected"}>No</option></select>
+          </div>
+          <div class="field full"><button class="btn" type="submit">Guardar</button></div>
+        </form>`);
+      $("#form-cond-edit").onsubmit = async (ev) => {
+        ev.preventDefault();
+        const body = Object.fromEntries(new FormData(ev.target).entries());
+        body.genera_deuda = body.genera_deuda === "1";
+        body.activo = body.activo === "1";
+        try {
+          await api("/api/caja/condiciones/" + c.id, { method: "PUT", body });
+          cerrarModal();
+          toast("Condición actualizada");
+          route();
+        } catch (err) { toast(err.message, true); }
+      };
+    };
+  });
+}
+
+async function vistaCatalogoMantenimiento() {
+  setNav("catalogo-mant");
+  if (!puede("admin")) {
+    app().innerHTML = `<p class="empty">Solo administración.</p>`;
+    return;
+  }
+  const conds = await api("/api/caja/condiciones?todos=1");
+  const condiciones = conds.condiciones || [];
+  app().innerHTML = `
+    <h1>🛠 Mantenimiento</h1>
+    <p class="lead">Opciones de pago para facturar: contado, cuenta corriente y condiciones especiales. El nombre es lo único que se imprime en la factura.</p>
+    <p><a href="#/catalogo">← Catálogo</a> · <a href="#/caja/config">Precios de caja</a> · <a href="#/clientes">Clientes</a></p>
+    ${htmlFormCondicionesPago(condiciones, { volverHref: "#/catalogo" })}`;
+  bindFormCondicionesPago(condiciones);
+}
+
 async function vistaConfigCaja() {
   setNav("caja-config");
   if (!puede("admin")) {
@@ -12243,8 +12530,8 @@ async function vistaConfigCaja() {
   const condiciones = conds.condiciones || [];
   app().innerHTML = `
     <h1>⚙ Configuración de caja</h1>
-    <p class="lead">Precios que se ven en Cobrar y condiciones de pago (deuda, plazo, recargo, descuento).</p>
-    <p><a href="#/ventas">← Ventas</a> · <a href="#/cobrar">Cobrar</a></p>
+    <p class="lead">Precios que se ven en Cobrar. Las condiciones de pago también están en <a href="#/catalogo/mantenimiento">Catálogo → Mantenimiento</a>.</p>
+    <p><a href="#/ventas">← Ventas</a> · <a href="#/cobrar">Cobrar</a> · <a href="#/catalogo/mantenimiento">Mantenimiento</a></p>
 
     <div class="card">
       <h3 style="margin-top:0">Gases y precios (Cobrar / Facturar)</h3>
@@ -12310,37 +12597,7 @@ async function vistaConfigCaja() {
       </form>
     </div>
 
-    <div class="card" style="margin-top:14px">
-      <h3 style="margin-top:0">💳 Condiciones de pago</h3>
-      <p class="lead">Se eligen en la ficha del cliente y en Facturar (paso 2). Si <b>genera deuda</b> → cuenta corriente con plazo. Si no → contado. El <b>recargo %</b> o <b>descuento %</b> se mete en el precio unitario al cargar el ítem; no se discrimina al pie de la factura.</p>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Nombre</th><th>Genera deuda</th><th>Plazo</th><th>Recargo %</th><th>Desc. %</th><th>Activa</th><th></th></tr></thead>
-          <tbody>
-            ${condiciones.map((c) => `
-              <tr>
-                <td><strong>${esc(c.nombre)}</strong></td>
-                <td>${Number(c.genera_deuda) ? "Sí" : "No (contado)"}</td>
-                <td class="mono">${esc(c.plazo_dias)} d</td>
-                <td class="mono">${esc(c.recargo_pct)}</td>
-                <td class="mono">${esc(c.descuento_pct)}</td>
-                <td>${Number(c.activo) ? "Sí" : "No"}</td>
-                <td><button type="button" class="btn ghost" data-edit-cond="${c.id}">Editar</button></td>
-              </tr>`).join("") || `<tr><td colspan="7" class="empty">Sin condiciones.</td></tr>`}
-          </tbody>
-        </table>
-      </div>
-      <form id="form-cond-nueva" class="grid form" style="margin-top:14px">
-        <div class="field full"><label>Nueva condición</label><input name="nombre" required placeholder="Ej. Cuenta corriente 21 días"></div>
-        <div class="field"><label>Genera deuda</label>
-          <select name="genera_deuda"><option value="1">Sí</option><option value="0">No (contado)</option></select>
-        </div>
-        <div class="field"><label>Plazo (días)</label><input name="plazo_dias" type="number" min="0" value="30"></div>
-        <div class="field"><label>Recargo %</label><input name="recargo_pct" inputmode="decimal" value="0"></div>
-        <div class="field"><label>Descuento %</label><input name="descuento_pct" inputmode="decimal" value="0"></div>
-        <div class="field full"><button class="btn copper" type="submit">Crear condición</button></div>
-      </form>
-    </div>`;
+    ${htmlFormCondicionesPago(condiciones, { volverHref: "#/ventas" })}`;
   $("#form-precios-caja").onsubmit = async (e) => {
     e.preventDefault();
     const raw = Object.fromEntries(new FormData(e.target).entries());
@@ -12398,49 +12655,7 @@ async function vistaConfigCaja() {
       } catch (err) { toast(err.message, true); }
     };
   });
-  $("#form-cond-nueva").onsubmit = async (e) => {
-    e.preventDefault();
-    const body = Object.fromEntries(new FormData(e.target).entries());
-    body.genera_deuda = body.genera_deuda === "1";
-    try {
-      await api("/api/caja/condiciones", { method: "POST", body });
-      toast("Condición creada");
-      route();
-    } catch (err) { toast(err.message, true); }
-  };
-  app().querySelectorAll("[data-edit-cond]").forEach((b) => {
-    b.onclick = () => {
-      const c = condiciones.find((x) => String(x.id) === b.dataset.editCond);
-      if (!c) return;
-      abrirModal(`
-        <h2>Editar condición</h2>
-        <form id="form-cond-edit" class="grid form">
-          <div class="field full"><label>Nombre</label><input name="nombre" value="${esc(c.nombre)}" required></div>
-          <div class="field"><label>Genera deuda</label>
-            <select name="genera_deuda"><option value="1" ${Number(c.genera_deuda) ? "selected" : ""}>Sí</option><option value="0" ${Number(c.genera_deuda) ? "" : "selected"}>No</option></select>
-          </div>
-          <div class="field"><label>Plazo días</label><input name="plazo_dias" type="number" value="${esc(c.plazo_dias)}"></div>
-          <div class="field"><label>Recargo %</label><input name="recargo_pct" value="${esc(c.recargo_pct)}"></div>
-          <div class="field"><label>Descuento %</label><input name="descuento_pct" value="${esc(c.descuento_pct)}"></div>
-          <div class="field"><label>Activa</label>
-            <select name="activo"><option value="1" ${Number(c.activo) ? "selected" : ""}>Sí</option><option value="0" ${Number(c.activo) ? "" : "selected"}>No</option></select>
-          </div>
-          <div class="field full"><button class="btn" type="submit">Guardar</button></div>
-        </form>`);
-      $("#form-cond-edit").onsubmit = async (ev) => {
-        ev.preventDefault();
-        const body = Object.fromEntries(new FormData(ev.target).entries());
-        body.genera_deuda = body.genera_deuda === "1";
-        body.activo = body.activo === "1";
-        try {
-          await api("/api/caja/condiciones/" + c.id, { method: "PUT", body });
-          cerrarModal();
-          toast("Condición actualizada");
-          route();
-        } catch (err) { toast(err.message, true); }
-      };
-    };
-  });
+  bindFormCondicionesPago(condiciones);
 }
 
 async function vistaVentaImprimir(id, params) {
@@ -12489,7 +12704,7 @@ async function vistaVentaImprimir(id, params) {
   app().innerHTML = `
     <div class="toolbar no-print">
       <button type="button" class="btn copper" id="btn-print-v">🖨 Imprimir / Guardar PDF</button>
-      <button type="button" class="btn secondary" id="btn-dl-v">⬇ Descargar</button>
+      <button type="button" class="btn secondary" id="btn-dl-v">⬇ Descargar PDF</button>
       <button type="button" class="btn ghost" id="btn-volver-v">← Volver</button>
       <a class="btn ghost" href="#/ventas">Ventas</a>
       <a class="btn ghost" href="#/cobrar">Cobrar</a>
@@ -12536,7 +12751,7 @@ async function vistaComprobanteImprimir(id) {
   app().innerHTML = `
     <div class="toolbar no-print">
       <button type="button" class="btn copper" id="btn-print-comp">🖨 Imprimir / Guardar PDF</button>
-      <button type="button" class="btn secondary" id="btn-dl-comp">⬇ Descargar</button>
+      <button type="button" class="btn secondary" id="btn-dl-comp">⬇ Descargar PDF</button>
       <button type="button" class="btn ghost" id="btn-volver-comp">← Volver</button>
       <a class="btn ghost" href="#/deudas?cliente_id=${c.cliente_id}">Cuenta corriente</a>
       <a class="btn ghost" href="#/ventas">Ventas</a>
@@ -12602,7 +12817,7 @@ async function vistaReciboCliente(id) {
   app().innerHTML = `
     <div class="toolbar no-print">
       <button type="button" class="btn copper" id="btn-print-rc">🖨 Imprimir / Guardar PDF</button>
-      <button type="button" class="btn secondary" id="btn-dl-rc">⬇ Descargar</button>
+      <button type="button" class="btn secondary" id="btn-dl-rc">⬇ Descargar PDF</button>
       <a class="btn secondary" href="#/deudas?cliente_id=${cobro.cliente_id}">Volver a la cuenta</a>
       <a class="btn ghost" href="#/deudas?recibo=1">Otro recibo</a>
     </div>
@@ -13582,6 +13797,10 @@ async function route() {
       return vistaReciboCliente(parts[1]);
     }
     if (seccion === "inicio") return vistaInicio();
+    if (seccion === "catalogo" && parts[1] === "mantenimiento") {
+      if (!puede("admin")) return vistaInicio();
+      return vistaCatalogoMantenimiento();
+    }
     if (seccion === "catalogo" || seccion === "tubos" || seccion === "articulos") {
       if (!puede("admin")) return vistaInicio();
       return vistaCatalogo(params);
