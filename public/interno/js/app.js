@@ -6568,6 +6568,7 @@ function cajaInicial() {
     libreCant: "1",
     librePrecio: "",
     precios: [],
+    medios: [],
     ventas: [],
     resumen: {},
     recientes: [],
@@ -6576,34 +6577,38 @@ function cajaInicial() {
 
 function etiquetaMedio(m) {
   const k = String(m || "efectivo").toLowerCase();
+  const lista = state.caja?.medios || [];
+  const hit = lista.find((x) => String(x.clave) === k);
+  if (hit) return hit.nombre;
   if (k === "transferencia") return "Transferencia";
   if (k === "tarjeta") return "Tarjeta";
   if (k === "cheque") return "Cheque";
   if (k === "echeq") return "ECHEQ";
   if (k === "mixto") return "Mixto";
+  if (k === "cuenta_corriente" || k === "cuenta" || k === "cc") return "Cuenta corriente";
   if (!k) return "";
-  return "Efectivo";
+  return k === "efectivo" ? "Efectivo" : k;
+}
+
+function mediosPagoDisponibles(modo) {
+  const lista = (state.caja?.medios || []).filter((m) => Number(m.activo) !== 0);
+  if (lista.length) {
+    return lista
+      .filter((m) => modo === "salida" ? Number(m.en_salida) : Number(m.en_cobro))
+      .map((m) => [m.clave, modo === "salida" && m.clave === "cheque" ? "Cheque en cartera" : m.nombre]);
+  }
+  return modo === "salida"
+    ? [["efectivo", "Efectivo"], ["transferencia", "Transfer."], ["cheque", "Cheque en cartera"]]
+    : [["efectivo", "Efectivo"], ["transferencia", "Transfer."], ["tarjeta", "Tarjeta"], ["cheque", "Cheque"], ["echeq", "ECHEQ"]];
 }
 
 function htmlMedioPago() {
   const c = state.caja;
-  const medios = c.modo === "salida"
-    ? [
-        ["efectivo", "Efectivo"],
-        ["transferencia", "Transfer."],
-        ["cheque", "Cheque en cartera"],
-      ]
-    : [
-        ["efectivo", "Efectivo"],
-        ["transferencia", "Transfer."],
-        ["tarjeta", "Tarjeta"],
-        ["cheque", "Cheque"],
-        ["echeq", "ECHEQ"],
-      ];
+  const medios = mediosPagoDisponibles(c.modo);
   return `
     <div class="caja-medios-inline">
       ${medios.map(([id, nom]) => `
-        <button type="button" class="btn big-soft ${c.medioPago === id ? "on" : ""}" data-act="medio" data-medio="${id}">${nom}</button>
+        <button type="button" class="btn big-soft ${c.medioPago === id ? "on" : ""}" data-act="medio" data-medio="${id}">${esc(nom)}</button>
       `).join("")}
     </div>`;
 }
@@ -6749,15 +6754,33 @@ function htmlGases(tipo) {
     const nombre = String(p.nombre || "").replace(/^Regulador\s+/i, "");
     const min = Number(p.precio_minimo || 0);
     const minHtml = tipo === "gas" && min > 0
-      ? `<span class="gas-minima" title="Carga mínima (&lt; 1 ${unidadGasCaja(p)})">mínima ${money(min)}</span>`
+      ? `<button type="button" class="gas-minima" data-act="minima" data-gas="${esc(p.gas)}" title="Sumar carga mínima al ticket (${money(min)})">mín.</button>`
       : "";
-    return `<button type="button" class="gas-card ${sel}" data-act="gas" data-gas="${esc(p.gas)}">
+    return `<div class="gas-card ${sel}" role="button" tabindex="0" data-act="gas" data-gas="${esc(p.gas)}">
       <span class="gn">${esc(nombre)}</span>
       <span class="precio">${esc(precio)}</span>
       <small>${sub}</small>
       ${minHtml}
-    </button>`;
+    </div>`;
   }).join("")}</div>`;
+}
+
+function lineaCargaMinima(gas) {
+  const p = precioCaja("gas", gas);
+  const min = Number(p?.precio_minimo || 0);
+  if (!p || !(min > 0)) {
+    toast("Ese gas no tiene carga mínima configurada", true);
+    return null;
+  }
+  const nombre = String(p.nombre || gas);
+  return {
+    tipo: "gas",
+    gas,
+    descripcion: `${nombre} · carga mínima`,
+    cantidad: 1,
+    precio: min,
+    total: Math.round(min * 100) / 100,
+  };
 }
 
 function fmtCantCaja(n) {
@@ -6996,7 +7019,7 @@ function tipoCbteDesdeLetra(letra) {
 function facturaTipoDesdeLetra(letra) {
   const L = String(letra || "B").toUpperCase();
   if (L === "A") return "ri";
-  if (L === "C") return "fc";
+  if (L === "C") return "c";
   return "b";
 }
 
@@ -7086,6 +7109,27 @@ async function confirmarClienteCajaParaCae(cli) {
         state.caja.fiscal = "blanco";
         state.caja.facturar = true;
         state.caja.doc = "";
+      }
+      const sinCond = !ficha.condicion_pago_id;
+      const sinTipo = !String(ficha.factura_tipo || "").trim();
+      if ((sinCond && condId) || (sinTipo && facturaTipo)) {
+        const body = {};
+        if (sinCond && condId) body.condicion_pago_id = condId;
+        if (sinTipo && facturaTipo) body.factura_tipo = facturaTipo;
+        api("/api/clientes/" + ficha.id, { method: "PUT", body, silent: true })
+          .then((r) => {
+            if (r?.cliente && state.caja?.cliente?.id === Number(ficha.id)) {
+              if (sinCond && condId) {
+                state.caja.cliente.condicion_pago_id = condId;
+                ficha.condicion_pago_id = condId;
+              }
+              if (sinTipo && facturaTipo) {
+                state.caja.cliente.factura_tipo = facturaTipo;
+                ficha.factura_tipo = facturaTipo;
+              }
+            }
+          })
+          .catch(() => { /* no bloquear cobro */ });
       }
       cerrar(true);
       pintarCobrar();
@@ -8414,8 +8458,8 @@ function onCajaClick(e) {
       c.cliente = null;
       c.nuevo = false;
     }
-    if (!["efectivo", "transferencia", "cheque", "tarjeta", "echeq"].includes(c.medioPago)) c.medioPago = "efectivo";
-    if (c.modo === "salida" && !["efectivo", "transferencia", "cheque"].includes(c.medioPago)) c.medioPago = "efectivo";
+    const okMedios = mediosPagoDisponibles(c.modo).map(([id]) => id);
+    if (!okMedios.includes(c.medioPago)) c.medioPago = okMedios[0] || "efectivo";
     pintarCobrar();
   } else if (act === "medio") {
     c.medioPago = btn.dataset.medio || "efectivo";
@@ -8454,6 +8498,19 @@ function onCajaClick(e) {
         await vistaCobrar();
       } catch (err) { toast(err.message, true); }
     })();
+  } else if (act === "minima") {
+    e.stopPropagation?.();
+    const gas = btn.dataset.gas;
+    const linea = lineaCargaMinima(gas);
+    if (!linea) return;
+    c.modo = "gas";
+    c.items = c.items || [];
+    c.items.push(linea);
+    c.gas = null;
+    c.cantidad = 1;
+    c.totalOverride = null;
+    toast("Carga mínima sumada al ticket");
+    pintarCobrar();
   } else if (act === "sumar") {
     const linea = lineaDesdeSeleccion();
     if (!linea) return;
@@ -8685,11 +8742,13 @@ async function grabarCaja() {
     const medio = c.medioPago;
     const ventasPrev = c.ventas || [];
     const preciosPrev = c.precios || [];
+    const mediosPrev = c.medios || [];
     state.caja = cajaInicial();
     state.caja.modo = modo;
     state.caja.medioPago = medio || "efectivo";
     state.caja.ultimaId = r.venta?.id || null;
     state.caja.precios = preciosPrev;
+    state.caja.medios = mediosPrev;
     state.caja.ventas = r.venta ? [r.venta, ...ventasPrev] : ventasPrev;
     state.caja.resumen = c.resumen || {};
     state.caja.recientes = c.recientes || [];
@@ -8724,6 +8783,7 @@ async function vistaCobrar() {
     histAbierto: !!prev.histAbierto,
     ultimaId: prev.ultimaId || null,
     precios: data.precios || [],
+    medios: data.medios || [],
     ventas: data.ventas || [],
     resumen: data.resumen || {},
     recientes: data.recientes || [],
@@ -12616,84 +12676,141 @@ async function vistaConfigCaja() {
     app().innerHTML = `<p class="empty">Solo administración.</p>`;
     return;
   }
-  const [ventas, conds] = await Promise.all([
+  const [ventas, conds, mediosRes] = await Promise.all([
     api("/api/caja/ventas").catch(() => ({ precios: [] })),
     api("/api/caja/condiciones?todos=1"),
+    api("/api/caja/medios?todos=1").catch(() => ({ medios: [] })),
   ]);
   const precios = ventas.precios || [];
   const gases = precios.filter((p) => p.tipo === "gas");
+  const servicios = precios.filter((p) => p.tipo === "servicio");
   const condiciones = conds.condiciones || [];
+  const medios = mediosRes.medios || [];
   app().innerHTML = `
     <h1>⚙ Configuración de caja</h1>
-    <p class="lead">Precios que se ven en Cobrar. Las condiciones de pago también están en <a href="#/catalogo/mantenimiento">Catálogo → Mantenimiento</a>.</p>
-    <p><a href="#/ventas">← Ventas</a> · <a href="#/cobrar">Cobrar</a> · <a href="#/catalogo/mantenimiento">Mantenimiento</a></p>
+    <p class="lead">Precios de Cobrar, trabajos de órdenes de servicio, medios de pago y condiciones.</p>
+    <p class="cfg-caja-nav"><a href="#/ventas">← Ventas</a> · <a href="#/cobrar">Cobrar</a> · <a href="#/catalogo/mantenimiento">Catálogo · Mantenimiento</a></p>
 
-    <div class="card">
-      <h3 style="margin-top:0">Gases y precios (Cobrar / Facturar)</h3>
-      <p class="lead">Código corto para Facturar. <b>Carga mínima</b>: si la cantidad es menor a 1 m³/kg, se cobra ese importe fijo.</p>
+    <nav class="cfg-caja-toc">
+      <a href="#cfg-gases">Gases</a>
+      <a href="#cfg-trabajos">Trabajos OS</a>
+      <a href="#cfg-medios">Medios de pago</a>
+      <a href="#cfg-condiciones">Condiciones</a>
+    </nav>
+
+    <section class="card cfg-caja-sec" id="cfg-gases">
+      <h2>1. Gases y precios</h2>
+      <p class="lead">Código corto para Facturar. <b>Carga mínima</b>: cantidades menores a 1 se cobran ese importe; el botón «mín.» en Cobrar suma esa línea al ticket.</p>
       <form id="form-precios-caja">
-        <div class="precio-grid precio-grid-7" style="margin-bottom:8px"><strong>Gas</strong><strong>Código</strong><strong>Unidad</strong><strong>Precio</strong><strong>Mínima</strong><strong>Regulador</strong><strong></strong></div>
-        ${gases.map((g) => {
-          const reg = precios.find((p) => p.clave === "reg:" + g.gas) || { precio: 0 };
-          const u = unidadGasCaja(g) === "kg" ? "kg" : "m3";
-          return `<div class="precio-grid precio-grid-7">
-            <div><strong>${esc(g.nombre)}</strong><br><small class="mono">${esc(g.gas)}</small></div>
-            <div class="field"><input name="codigo:${esc(g.clave)}" value="${esc(g.codigo || "")}" placeholder="Ej. OXIG" autocomplete="off"></div>
-            <div class="field">
-              <select name="unidad:${esc(g.clave)}">
-                <option value="m3" ${u === "m3" ? "selected" : ""}>por m³</option>
-                <option value="kg" ${u === "kg" ? "selected" : ""}>por kg</option>
-              </select>
-            </div>
-            <div class="field"><input name="${esc(g.clave)}" inputmode="decimal" value="${esc(g.precio)}"></div>
-            <div class="field"><input name="minimo:${esc(g.clave)}" inputmode="decimal" value="${esc(g.precio_minimo || 0)}" title="Carga mínima &lt; 1"></div>
-            <div class="field"><input name="reg:${esc(g.gas)}" inputmode="decimal" value="${esc(reg.precio)}"></div>
-            <div><button type="button" class="btn ghost" data-del-gas="${esc(g.gas)}" style="color:#9b2c2c" title="Quitar gas">Quitar</button></div>
-          </div>`;
-        }).join("") || `<p class="empty">No hay gases. Agregá uno abajo.</p>`}
-        ${(() => {
-          const serv = precios.filter((p) => p.tipo === "servicio");
-          return `
-            <h3 style="margin:18px 0 8px">Órdenes de servicio · trabajos (paso 3)</h3>
-            <p class="lead">Estos trabajos salen al crear una orden. Cambiá precios, agregá o quitá.</p>
-            <div class="precio-grid precio-grid-3" style="margin-bottom:8px"><strong>Trabajo</strong><strong>Precio</strong><strong></strong></div>
-            ${serv.length ? serv.map((s) => `
-              <div class="precio-grid precio-grid-3">
-                <div><strong>${esc(s.nombre)}</strong><br><small class="mono">${esc(s.clave)}</small></div>
-                <div class="field"><input name="${esc(s.clave)}" inputmode="decimal" value="${esc(s.precio)}"></div>
-                <div><button type="button" class="btn ghost" data-del-serv="${esc(s.clave)}" style="color:#9b2c2c">Quitar</button></div>
-              </div>`).join("") : `<p class="empty">No hay trabajos. Agregá uno abajo.</p>`}`;
-        })()}
-        <div class="toolbar" style="margin-top:12px"><button class="btn copper" type="submit">Guardar precios</button></div>
+        <div class="cfg-table-wrap">
+          <table class="cfg-tabla">
+            <thead><tr><th>Gas</th><th>Código</th><th>Unidad</th><th>Precio</th><th>Mínima</th><th>Regulador</th><th></th></tr></thead>
+            <tbody>
+              ${gases.map((g) => {
+                const reg = precios.find((p) => p.clave === "reg:" + g.gas) || { precio: 0 };
+                const u = unidadGasCaja(g) === "kg" ? "kg" : "m3";
+                return `<tr>
+                  <td><strong>${esc(g.nombre)}</strong><br><small class="mono">${esc(g.gas)}</small></td>
+                  <td><input name="codigo:${esc(g.clave)}" value="${esc(g.codigo || "")}" placeholder="OXIG" autocomplete="off"></td>
+                  <td><select name="unidad:${esc(g.clave)}">
+                    <option value="m3" ${u === "m3" ? "selected" : ""}>m³</option>
+                    <option value="kg" ${u === "kg" ? "selected" : ""}>kg</option>
+                  </select></td>
+                  <td><input name="${esc(g.clave)}" inputmode="decimal" value="${esc(g.precio)}"></td>
+                  <td><input name="minimo:${esc(g.clave)}" inputmode="decimal" value="${esc(g.precio_minimo || 0)}"></td>
+                  <td><input name="reg:${esc(g.gas)}" inputmode="decimal" value="${esc(reg.precio)}"></td>
+                  <td><button type="button" class="btn ghost danger" data-del-gas="${esc(g.gas)}">Quitar</button></td>
+                </tr>`;
+              }).join("") || `<tr><td colspan="7" class="empty">No hay gases.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+        <div class="toolbar" style="margin-top:12px"><button class="btn copper" type="submit">Guardar gases</button></div>
       </form>
-      <form id="form-gas-nuevo" class="grid form" style="margin-top:18px;padding-top:14px;border-top:1px solid var(--line)">
-        <div class="field"><label>Agregar gas nuevo</label>
-          <input name="nombre" required placeholder="Ej. Acetileno" autocomplete="off">
-        </div>
-        <div class="field"><label>Código Facturar</label>
-          <input name="codigo" placeholder="Ej. ACET" autocomplete="off">
-        </div>
+      <form id="form-gas-nuevo" class="grid form cfg-caja-alta">
+        <h3>Agregar gas</h3>
+        <div class="field"><label>Nombre</label><input name="nombre" required placeholder="Ej. Acetileno" autocomplete="off"></div>
+        <div class="field"><label>Código</label><input name="codigo" placeholder="ACET" autocomplete="off"></div>
         <div class="field"><label>Unidad</label>
-          <select name="unidad">
-            <option value="m3">por m³</option>
-            <option value="kg">por kg</option>
-          </select>
-        </div>
-        <div class="field"><label>Precio gas</label><input name="precio" inputmode="decimal" value="0"></div>
-        <div class="field"><label>Carga mínima (&lt; 1)</label><input name="precio_minimo" inputmode="decimal" value="0"></div>
-        <div class="field"><label>Precio regulador</label><input name="precio_regulador" inputmode="decimal" value="0"></div>
-        <div class="field full"><button class="btn copper" type="submit">Agregar gas</button></div>
-      </form>
-      <form id="form-serv-nuevo" class="grid form" style="margin-top:18px;padding-top:14px;border-top:1px solid var(--line)">
-        <div class="field"><label>Nuevo artículo de orden de servicio</label>
-          <input name="nombre" required placeholder="Ej. Pintura de tubo" autocomplete="off">
+          <select name="unidad"><option value="m3">por m³</option><option value="kg">por kg</option></select>
         </div>
         <div class="field"><label>Precio</label><input name="precio" inputmode="decimal" value="0"></div>
-        <div class="field full"><button class="btn copper" type="submit">Agregar artículo</button></div>
+        <div class="field"><label>Carga mínima</label><input name="precio_minimo" inputmode="decimal" value="0"></div>
+        <div class="field"><label>Regulador</label><input name="precio_regulador" inputmode="decimal" value="0"></div>
+        <div class="field full"><button class="btn copper" type="submit">Agregar gas</button></div>
       </form>
-    </div>
+    </section>
 
-    ${htmlFormCondicionesPago(condiciones, { volverHref: "#/ventas" })}`;
+    <section class="card cfg-caja-sec" id="cfg-trabajos">
+      <h2>2. Trabajos de órdenes de servicio</h2>
+      <p class="lead">Salen en el paso 3 al crear una orden. Podés editar nombre y precio, agregar o borrar.</p>
+      <form id="form-servicios-caja">
+        <div class="cfg-table-wrap">
+          <table class="cfg-tabla">
+            <thead><tr><th>Trabajo</th><th>Clave</th><th>Precio</th><th></th></tr></thead>
+            <tbody>
+              ${servicios.length ? servicios.map((s) => `
+                <tr>
+                  <td><input name="nombre:${esc(s.clave)}" value="${esc(s.nombre)}" required></td>
+                  <td class="mono">${esc(s.clave)}</td>
+                  <td><input name="precio:${esc(s.clave)}" inputmode="decimal" value="${esc(s.precio)}"></td>
+                  <td><button type="button" class="btn ghost danger" data-del-serv="${esc(s.clave)}">Borrar</button></td>
+                </tr>`).join("") : `<tr><td colspan="4" class="empty">No hay trabajos. Agregá uno abajo.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+        <div class="toolbar" style="margin-top:12px">
+          <button class="btn copper" type="submit" ${servicios.length ? "" : "disabled"}>Guardar trabajos</button>
+        </div>
+      </form>
+      <form id="form-serv-nuevo" class="grid form cfg-caja-alta">
+        <h3>Agregar trabajo</h3>
+        <div class="field"><label>Nombre</label><input name="nombre" required placeholder="Ej. Pintura de tubo" autocomplete="off"></div>
+        <div class="field"><label>Precio</label><input name="precio" inputmode="decimal" value="0"></div>
+        <div class="field full"><button class="btn copper" type="submit">Agregar trabajo</button></div>
+      </form>
+    </section>
+
+    <section class="card cfg-caja-sec" id="cfg-medios">
+      <h2>3. Medios de pago</h2>
+      <p class="lead">Botones de Cobrar / salida de caja. Efectivo no se puede borrar.</p>
+      <div class="cfg-table-wrap">
+        <table class="cfg-tabla">
+          <thead><tr><th>Nombre</th><th>Clave</th><th>En Cobrar</th><th>En salida</th><th>Activo</th><th></th></tr></thead>
+          <tbody>
+            ${medios.map((m) => `
+              <tr>
+                <td><strong>${esc(m.nombre)}</strong></td>
+                <td class="mono">${esc(m.clave)}</td>
+                <td>${Number(m.en_cobro) ? "Sí" : "No"}</td>
+                <td>${Number(m.en_salida) ? "Sí" : "No"}</td>
+                <td>${Number(m.activo) ? "Sí" : "No"}</td>
+                <td class="toolbar">
+                  <button type="button" class="btn ghost" data-edit-medio="${esc(m.clave)}">Editar</button>
+                  ${m.clave === "efectivo" ? "" : `<button type="button" class="btn ghost danger" data-del-medio="${esc(m.clave)}">Borrar</button>`}
+                </td>
+              </tr>`).join("") || `<tr><td colspan="6" class="empty">Sin medios.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+      <form id="form-medio-nuevo" class="grid form cfg-caja-alta">
+        <h3>Agregar medio</h3>
+        <div class="field"><label>Nombre</label><input name="nombre" required placeholder="Ej. Mercado Pago" autocomplete="off"></div>
+        <div class="field"><label>En Cobrar</label>
+          <select name="en_cobro"><option value="1">Sí</option><option value="0">No</option></select>
+        </div>
+        <div class="field"><label>En salida</label>
+          <select name="en_salida"><option value="1">Sí</option><option value="0">No</option></select>
+        </div>
+        <div class="field full"><button class="btn copper" type="submit">Agregar medio</button></div>
+      </form>
+    </section>
+
+    <section class="cfg-caja-sec" id="cfg-condiciones">
+      <h2 style="margin:0 0 8px;padding:0 4px">4. Condiciones de pago</h2>
+      ${htmlFormCondicionesPago(condiciones, { volverHref: "#/caja/config" })}
+    </section>`;
+
   $("#form-precios-caja").onsubmit = async (e) => {
     e.preventDefault();
     const raw = Object.fromEntries(new FormData(e.target).entries());
@@ -12709,25 +12826,46 @@ async function vistaConfigCaja() {
     });
     try {
       await api("/api/caja/precios", { method: "PUT", body: { precios: preciosBody, unidades, codigos, minimos } });
-      toast("Precios, mínimas y códigos guardados");
+      toast("Gases guardados");
       route();
     } catch (err) { toast(err.message, true); }
   };
+  $("#form-servicios-caja")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const raw = Object.fromEntries(new FormData(e.target).entries());
+    const byClave = {};
+    Object.entries(raw).forEach(([k, v]) => {
+      if (k.startsWith("nombre:")) {
+        const clave = k.slice(7);
+        byClave[clave] = byClave[clave] || { clave };
+        byClave[clave].nombre = v;
+      } else if (k.startsWith("precio:")) {
+        const clave = k.slice(7);
+        byClave[clave] = byClave[clave] || { clave };
+        byClave[clave].precio = v;
+      }
+    });
+    try {
+      await api("/api/caja/precios/servicios", { method: "PUT", body: { items: Object.values(byClave) } });
+      toast("Trabajos guardados");
+      route();
+    } catch (err) { toast(err.message, true); }
+  });
   $("#form-serv-nuevo")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const body = Object.fromEntries(new FormData(e.target).entries());
     try {
       await api("/api/caja/precios/servicio", { method: "POST", body });
-      toast("Artículo de servicio agregado");
+      toast("Trabajo agregado");
       route();
     } catch (err) { toast(err.message, true); }
   });
   app().querySelectorAll("[data-del-serv]").forEach((b) => {
     b.onclick = async () => {
-      if (!confirm("¿Quitar este artículo de las órdenes de servicio?")) return;
+      if (!confirm("¿Borrar este trabajo de las órdenes de servicio?")) return;
       try {
         await api("/api/caja/precios/servicio/" + encodeURIComponent(b.dataset.delServ), { method: "DELETE" });
-        toast("Artículo quitado");
+        toast("Trabajo borrado");
         route();
       } catch (err) { toast(err.message, true); }
     };
@@ -12749,6 +12887,63 @@ async function vistaConfigCaja() {
       try {
         await api("/api/caja/precios/gas/" + encodeURIComponent(gas), { method: "DELETE" });
         toast("Gas quitado");
+        route();
+      } catch (err) { toast(err.message, true); }
+    };
+  });
+  $("#form-medio-nuevo")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const body = Object.fromEntries(new FormData(e.target).entries());
+    body.en_cobro = body.en_cobro === "1";
+    body.en_salida = body.en_salida === "1";
+    try {
+      await api("/api/caja/medios", { method: "POST", body });
+      toast("Medio agregado");
+      route();
+    } catch (err) { toast(err.message, true); }
+  });
+  app().querySelectorAll("[data-edit-medio]").forEach((b) => {
+    b.onclick = () => {
+      const m = medios.find((x) => x.clave === b.dataset.editMedio);
+      if (!m) return;
+      abrirModal(`
+        <h2>Editar medio de pago</h2>
+        <form id="form-medio-edit" class="grid form">
+          <div class="field full"><label>Nombre</label><input name="nombre" value="${esc(m.nombre)}" required></div>
+          <div class="field"><label>En Cobrar</label>
+            <select name="en_cobro"><option value="1" ${Number(m.en_cobro) ? "selected" : ""}>Sí</option><option value="0" ${Number(m.en_cobro) ? "" : "selected"}>No</option></select>
+          </div>
+          <div class="field"><label>En salida</label>
+            <select name="en_salida"><option value="1" ${Number(m.en_salida) ? "selected" : ""}>Sí</option><option value="0" ${Number(m.en_salida) ? "" : "selected"}>No</option></select>
+          </div>
+          <div class="field"><label>Activo</label>
+            <select name="activo"><option value="1" ${Number(m.activo) ? "selected" : ""}>Sí</option><option value="0" ${Number(m.activo) ? "" : "selected"}>No</option></select>
+          </div>
+          <div class="field full"><button class="btn copper" type="submit">Guardar</button></div>
+        </form>`);
+      $("#form-medio-edit").onsubmit = async (ev) => {
+        ev.preventDefault();
+        const body = Object.fromEntries(new FormData(ev.target).entries());
+        body.en_cobro = body.en_cobro === "1";
+        body.en_salida = body.en_salida === "1";
+        body.activo = body.activo === "1";
+        try {
+          await api("/api/caja/medios/" + encodeURIComponent(m.clave), { method: "PUT", body });
+          cerrarModal();
+          toast("Medio actualizado");
+          route();
+        } catch (err) { toast(err.message, true); }
+      };
+    };
+  });
+  app().querySelectorAll("[data-del-medio]").forEach((b) => {
+    b.onclick = async () => {
+      const m = medios.find((x) => x.clave === b.dataset.delMedio);
+      if (!m) return;
+      if (!confirm(`¿Borrar el medio «${m.nombre}»?`)) return;
+      try {
+        const r = await api("/api/caja/medios/" + encodeURIComponent(m.clave), { method: "DELETE" });
+        toast(r.desactivado ? (r.mensaje || "Desactivado") : "Medio borrado");
         route();
       } catch (err) { toast(err.message, true); }
     };

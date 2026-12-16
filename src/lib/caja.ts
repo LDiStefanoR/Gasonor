@@ -64,7 +64,7 @@ function parseGeneraDeuda(v: unknown): boolean {
   return s === "true" || s === "si" || s === "sí" || s === "cuenta";
 }
 
-const CAJA_SCHEMA_VER = "10";
+const CAJA_SCHEMA_VER = "11";
 let cajaReady = false;
 
 /** Precio de carga mínima (cantidades < 1 m³/kg). */
@@ -77,6 +77,22 @@ const PRECIOS_MINIMOS_GAS: Record<string, number> = {
   argon: 30000,
   helio: 100000,
 };
+
+const MEDIOS_PAGO_SEED: [string, string, number, number, number][] = [
+  ["efectivo", "Efectivo", 1, 1, 1],
+  ["transferencia", "Transferencia", 2, 1, 1],
+  ["tarjeta", "Tarjeta", 3, 1, 0],
+  ["cheque", "Cheque", 4, 1, 1],
+  ["echeq", "ECHEQ", 5, 1, 0],
+];
+
+const SERVICIOS_PRECIO_SEED: [string, string, number, number][] = [
+  ["serv:robinete", "Cambio de robinete", 65000, 90],
+  ["serv:ph_chico", "PH tubo ≤ 3 m³", 30000, 91],
+  ["serv:ph_grande", "PH tubo > 3 m³", 40000, 92],
+  ["serv:cambio_gas_chico", "Cambio de gas ≤ 3 m³", 90000, 93],
+  ["serv:cambio_gas_grande", "Cambio de gas > 3 m³", 105000, 94],
+];
 
 export async function ensureCaja() {
   if (cajaReady) return;
@@ -93,6 +109,32 @@ export async function ensureCaja() {
         [minimo, `gas:${gas}`],
       );
     } catch { /* tabla aún no existe */ }
+  }
+  try {
+    await run(`CREATE TABLE IF NOT EXISTS medios_pago (
+      clave TEXT PRIMARY KEY,
+      nombre TEXT NOT NULL,
+      orden INTEGER NOT NULL DEFAULT 0,
+      en_cobro INTEGER NOT NULL DEFAULT 1,
+      en_salida INTEGER NOT NULL DEFAULT 1,
+      activo INTEGER NOT NULL DEFAULT 1
+    )`);
+  } catch { /* ok */ }
+  for (const [clave, nombre, orden, enCobro, enSalida] of MEDIOS_PAGO_SEED) {
+    try {
+      await run(
+        "INSERT OR IGNORE INTO medios_pago (clave, nombre, orden, en_cobro, en_salida, activo) VALUES (?,?,?,?,?,1)",
+        [clave, nombre, orden, enCobro, enSalida],
+      );
+    } catch { /* ok */ }
+  }
+  for (const [clave, nombre, precio, orden] of SERVICIOS_PRECIO_SEED) {
+    try {
+      await run(
+        "INSERT OR IGNORE INTO precios_caja (clave, nombre, tipo, precio, unidad, orden) VALUES (?,?,?,?,?,?)",
+        [clave, nombre, "servicio", precio, "u", orden],
+      );
+    } catch { /* ok */ }
   }
   try {
     const row = await one("SELECT valor FROM config WHERE clave=?", ["caja_schema_ver"]);
@@ -156,19 +198,26 @@ export async function ensureCaja() {
   }
   await run("UPDATE precios_caja SET unidad='kg' WHERE clave='gas:co2' AND unidad IN ('m','m³')");
   await run("UPDATE precios_caja SET unidad='m3' WHERE tipo='gas' AND clave!='gas:co2' AND unidad IN ('m','m³')");
-  const serviciosPrecio: [string, string, number, number][] = [
-    ["serv:robinete", "Cambio de robinete", 65000, 90],
-    ["serv:ph_chico", "PH tubo ≤ 3 m³", 30000, 91],
-    ["serv:ph_grande", "PH tubo > 3 m³", 40000, 92],
-    ["serv:cambio_gas_chico", "Cambio de gas ≤ 3 m³", 90000, 93],
-    ["serv:cambio_gas_grande", "Cambio de gas > 3 m³", 105000, 94],
-  ];
-  for (const [clave, nombre, precio, orden] of serviciosPrecio) {
+  for (const [clave, nombre, precio, orden] of SERVICIOS_PRECIO_SEED) {
     await run(
       "INSERT OR IGNORE INTO precios_caja (clave, nombre, tipo, precio, unidad, orden) VALUES (?,?,?,?,?,?)",
       [clave, nombre, "servicio", precio, "u", orden],
     );
     await run("UPDATE precios_caja SET precio=? WHERE clave=? AND IFNULL(precio,0)=0", [precio, clave]);
+  }
+  await run(`CREATE TABLE IF NOT EXISTS medios_pago (
+    clave TEXT PRIMARY KEY,
+    nombre TEXT NOT NULL,
+    orden INTEGER NOT NULL DEFAULT 0,
+    en_cobro INTEGER NOT NULL DEFAULT 1,
+    en_salida INTEGER NOT NULL DEFAULT 1,
+    activo INTEGER NOT NULL DEFAULT 1
+  )`);
+  for (const [clave, nombre, orden, enCobro, enSalida] of MEDIOS_PAGO_SEED) {
+    await run(
+      "INSERT OR IGNORE INTO medios_pago (clave, nombre, orden, en_cobro, en_salida, activo) VALUES (?,?,?,?,?,1)",
+      [clave, nombre, orden, enCobro, enSalida],
+    );
   }
   await run(`CREATE TABLE IF NOT EXISTS ordenes_servicio (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -638,15 +687,25 @@ function parseMonto(valor: unknown): number {
   return n;
 }
 
+function slugMedio(nombre: string): string {
+  return String(nombre || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_|_$/g, "")
+    .slice(0, 40);
+}
+
 function normalizarMedio(valor: unknown, tipo: string): string {
-  const m = String(valor || "efectivo").trim().toLowerCase();
-  let medio = "efectivo";
-  if (["transferencia", "transfer", "transf"].includes(m)) medio = "transferencia";
-  else if (["tarjeta", "debito", "crédito", "credito", "card"].includes(m)) medio = "tarjeta";
-  else if (["cheque", "check"].includes(m)) medio = "cheque";
-  else if (["echeq", "e-check", "e_check", "echeck"].includes(m)) medio = "echeq";
-  if (tipo === "salida" && medio === "tarjeta") return "efectivo";
-  return medio;
+  let m = String(valor || "efectivo").trim().toLowerCase();
+  if (["transfer", "transf"].includes(m)) m = "transferencia";
+  else if (["debito", "crédito", "credito", "card"].includes(m)) m = "tarjeta";
+  else if (["check"].includes(m)) m = "cheque";
+  else if (["e-check", "e_check", "echeck"].includes(m)) m = "echeq";
+  m = slugMedio(m) || "efectivo";
+  if (tipo === "salida" && m === "tarjeta") return "efectivo";
+  return m;
 }
 
 async function preciosLista() {
@@ -655,6 +714,48 @@ async function preciosLista() {
     ...item,
     gas: String(item.clave).split(":")[1] || "",
   }));
+}
+
+async function mediosLista(todos = false) {
+  try {
+    const rows = todos
+      ? await all("SELECT * FROM medios_pago ORDER BY orden, clave")
+      : await all("SELECT * FROM medios_pago WHERE activo=1 ORDER BY orden, clave");
+    return rows;
+  } catch {
+    return MEDIOS_PAGO_SEED.map(([clave, nombre, orden, en_cobro, en_salida]) => ({
+      clave, nombre, orden, en_cobro, en_salida, activo: 1,
+    }));
+  }
+}
+
+/** Completa ficha del cliente solo si faltan condición o tipo de factura (no pisa lo ya grabado). */
+async function completarFichaClienteSiVacia(
+  clienteId: number | null | undefined,
+  opts: { condicion_pago_id?: number | null; factura_tipo?: string | null },
+) {
+  if (!clienteId) return;
+  const cli = await one(
+    "SELECT id, condicion_pago_id, factura_tipo FROM clientes WHERE id=?",
+    [clienteId],
+  );
+  if (!cli) return;
+  const sinCond = cli.condicion_pago_id == null || String(cli.condicion_pago_id).trim() === "";
+  const sinTipo = !String(cli.factura_tipo || "").trim();
+  const condNueva = opts.condicion_pago_id != null && Number(opts.condicion_pago_id) > 0
+    ? Number(opts.condicion_pago_id)
+    : null;
+  const tipoNuevo = String(opts.factura_tipo || "").trim().toLowerCase();
+  if (sinCond && condNueva) {
+    try {
+      await run("UPDATE clientes SET condicion_pago_id=? WHERE id=?", [condNueva, clienteId]);
+    } catch { /* ok */ }
+  }
+  if (sinTipo && tipoNuevo) {
+    try {
+      await run("UPDATE clientes SET factura_tipo=? WHERE id=?", [tipoNuevo, clienteId]);
+    } catch { /* ok */ }
+  }
 }
 
 function esNotaCreditoTipo(tipo: string) {
@@ -1250,6 +1351,7 @@ export async function handleCaja(
       hasta,
       ventas,
       precios: await preciosLista(),
+      medios: await mediosLista(false),
       resumen: await resumenCaja(desde, hasta),
       recientes,
       por_producto: porProducto,
@@ -1443,6 +1545,31 @@ export async function handleCaja(
     return json({ ok: true, clave, precios: await preciosLista() });
   }
 
+  if (key === "PUT /api/caja/precios/servicios") {
+    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    const data = (await ctx.request.json().catch(() => ({}))) as Record<string, unknown>;
+    const items = Array.isArray(data.items) ? data.items : [];
+    for (const raw of items as Array<Record<string, unknown>>) {
+      const clave = String(raw.clave || "");
+      if (!clave.startsWith("serv:")) continue;
+      const exists = await one("SELECT 1 AS n FROM precios_caja WHERE clave=? AND tipo='servicio'", [clave]);
+      if (!exists) continue;
+      const nombre = String(raw.nombre || "").trim();
+      if (nombre.length >= 2) {
+        await run("UPDATE precios_caja SET nombre=? WHERE clave=?", [nombre, clave]);
+      }
+      if (raw.precio != null && raw.precio !== "") {
+        try {
+          const n = parseMonto(raw.precio);
+          await run("UPDATE precios_caja SET precio=? WHERE clave=?", [n, clave]);
+        } catch {
+          return err(`Precio inválido para ${clave}.`);
+        }
+      }
+    }
+    return json({ ok: true, precios: await preciosLista() });
+  }
+
   const delServ = path.match(/^\/api\/caja\/precios\/servicio\/([^/]+)$/);
   if (method === "DELETE" && delServ) {
     if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
@@ -1452,6 +1579,81 @@ export async function handleCaja(
     if (!row) return err("Ese artículo no está en la lista.", 404);
     await run("DELETE FROM precios_caja WHERE clave=?", [clave]);
     return json({ ok: true, precios: await preciosLista() });
+  }
+
+  if (key === "GET /api/caja/medios") {
+    if (!puede(u, "admin", "cobrador")) return err("No tiene permiso para esta acción.", 403);
+    const todos = String(new URL(ctx.request.url).searchParams.get("todos") || "") === "1";
+    if (todos && !puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    return json({ ok: true, medios: await mediosLista(todos) });
+  }
+
+  if (key === "POST /api/caja/medios") {
+    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    const data = (await ctx.request.json().catch(() => ({}))) as Record<string, unknown>;
+    const nombre = String(data.nombre || "").trim();
+    if (nombre.length < 2) return err("Escribí el nombre del medio de pago.");
+    const clave = slugMedio(String(data.clave || nombre));
+    if (!clave) return err("Clave inválida.");
+    const existe = await one("SELECT 1 AS n FROM medios_pago WHERE clave=?", [clave]);
+    if (existe) return err(`Ya existe el medio «${clave}».`);
+    const maxOrd = await one("SELECT COALESCE(MAX(orden),0) AS m FROM medios_pago");
+    const enCobro = data.en_cobro === false || data.en_cobro === 0 || data.en_cobro === "0" ? 0 : 1;
+    const enSalida = data.en_salida === false || data.en_salida === 0 || data.en_salida === "0" ? 0 : 1;
+    await run(
+      "INSERT INTO medios_pago (clave, nombre, orden, en_cobro, en_salida, activo) VALUES (?,?,?,?,?,1)",
+      [clave, nombre, Number(maxOrd?.m || 0) + 1, enCobro, enSalida],
+    );
+    return json({ ok: true, medio: await one("SELECT * FROM medios_pago WHERE clave=?", [clave]), medios: await mediosLista(true) });
+  }
+
+  const medioPut = path.match(/^\/api\/caja\/medios\/([^/]+)$/);
+  if (method === "PUT" && medioPut) {
+    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    const clave = decodeURIComponent(medioPut[1]);
+    const actual = await one("SELECT * FROM medios_pago WHERE clave=?", [clave]);
+    if (!actual) return err("Medio no encontrado.", 404);
+    const data = (await ctx.request.json().catch(() => ({}))) as Record<string, unknown>;
+    const nombre = data.nombre != null ? String(data.nombre).trim() : String(actual.nombre);
+    if (nombre.length < 2) return err("Nombre inválido.");
+    const enCobro = data.en_cobro != null
+      ? (data.en_cobro === true || data.en_cobro === 1 || data.en_cobro === "1" ? 1 : 0)
+      : Number(actual.en_cobro) ? 1 : 0;
+    const enSalida = data.en_salida != null
+      ? (data.en_salida === true || data.en_salida === 1 || data.en_salida === "1" ? 1 : 0)
+      : Number(actual.en_salida) ? 1 : 0;
+    const activo = data.activo != null
+      ? (data.activo === true || data.activo === 1 || data.activo === "1" ? 1 : 0)
+      : Number(actual.activo) ? 1 : 0;
+    const orden = data.orden != null ? Number(data.orden) || Number(actual.orden) : Number(actual.orden);
+    await run(
+      "UPDATE medios_pago SET nombre=?, en_cobro=?, en_salida=?, activo=?, orden=? WHERE clave=?",
+      [nombre, enCobro, enSalida, activo, orden, clave],
+    );
+    return json({ ok: true, medio: await one("SELECT * FROM medios_pago WHERE clave=?", [clave]), medios: await mediosLista(true) });
+  }
+
+  if (method === "DELETE" && medioPut) {
+    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    const clave = decodeURIComponent(medioPut[1]);
+    const actual = await one("SELECT * FROM medios_pago WHERE clave=?", [clave]);
+    if (!actual) return err("Medio no encontrado.", 404);
+    if (clave === "efectivo") return err("No se puede borrar el medio Efectivo.");
+    const enUso = await one(
+      "SELECT COUNT(*) AS n FROM ventas_caja WHERE IFNULL(medio_pago,'')=?",
+      [clave],
+    );
+    if (Number(enUso?.n || 0) > 0) {
+      await run("UPDATE medios_pago SET activo=0 WHERE clave=?", [clave]);
+      return json({
+        ok: true,
+        desactivado: true,
+        mensaje: "Está en uso: se desactivó en lugar de borrarlo.",
+        medios: await mediosLista(true),
+      });
+    }
+    await run("DELETE FROM medios_pago WHERE clave=?", [clave]);
+    return json({ ok: true, borrado: true, medios: await mediosLista(true) });
   }
 
   if (key === "POST /api/caja/ventas") {
@@ -1734,10 +1936,11 @@ export async function handleCaja(
           total,
         });
         estado = "facturado";
-        if (afipComp?.factura_tipo && cliente_id) {
-          try {
-            await run("UPDATE clientes SET factura_tipo=? WHERE id=?", [afipComp.factura_tipo, cliente_id]);
-          } catch { /* ok */ }
+        if (cliente_id) {
+          await completarFichaClienteSiVacia(cliente_id, {
+            factura_tipo: afipComp?.factura_tipo || clienteFacturaTipo || null,
+            condicion_pago_id: data.condicion_pago_id != null ? Number(data.condicion_pago_id) || null : null,
+          });
         }
       } catch (e) {
         return err(e instanceof Error ? e.message : "Error AFIP");
@@ -1860,6 +2063,10 @@ export async function handleCaja(
           await run("UPDATE ventas_caja SET medio_pago=? WHERE id=?", [medio_pago, vid]);
         } catch { /* ok */ }
       }
+      await completarFichaClienteSiVacia(cliente_id, {
+        condicion_pago_id: condId,
+        factura_tipo: clienteFacturaTipo || (afipComp?.factura_tipo || null),
+      });
       comprobanteOut = await insertarComprobanteVenta({
         tipo: afipComp?.tipo || cbte,
         vid,
@@ -2323,11 +2530,10 @@ export async function handleCaja(
         puntoVentaAfip = af.punto_venta;
         tipoAfip = af.tipo_afip;
         if (af.tipo) tipo = af.tipo;
-        if (af.factura_tipo) {
-          try {
-            await run("UPDATE clientes SET factura_tipo=? WHERE id=?", [af.factura_tipo, clienteId]);
-          } catch { /* ok */ }
-        }
+        await completarFichaClienteSiVacia(clienteId, {
+          factura_tipo: af.factura_tipo || String(cli.factura_tipo || "") || null,
+          condicion_pago_id: condId,
+        });
         if (af.neto != null) neto = af.neto;
         if (af.iva != null) iva = af.iva;
         if (af.alicuota != null) ivaUsed = af.alicuota;
@@ -2341,6 +2547,17 @@ export async function handleCaja(
       await run("UPDATE comprobante_series SET siguiente=? WHERE tipo=?", [numero + 1, tipo]);
       numeroTxt = `0001-${String(numero).padStart(8, "0")}`;
     }
+
+    const tipoFichaDesdeCbte =
+      tipo === "factura_a" ? "ri"
+        : tipo === "factura_c" ? "c"
+          : tipo === "factura_b" ? "b"
+            : tipo === "factura_x" ? "x"
+              : "";
+    await completarFichaClienteSiVacia(clienteId, {
+      condicion_pago_id: condId,
+      factura_tipo: tipoFichaDesdeCbte || String(cli.factura_tipo || "") || null,
+    });
 
     const tnow = ahora();
     const saldo = modoPago === "contado" ? 0 : total;
