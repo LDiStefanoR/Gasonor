@@ -248,10 +248,10 @@ function puede(...roles) {
       return r === "despacho" || tieneAlgunPermiso("ciclo.escanear_planta", "ciclo.completar", "ciclo.ver");
     }
     if (need === "reparto") {
-      return r === "reparto" || tieneAlgunPermiso("logistica.reparto", "logistica.ubicacion", "ciclo.escanear_cliente");
+      return r === "reparto" || tieneAlgunPermiso("logistica.reparto", "logistica.ubicacion", "ciclo.escanear_cliente", "cajas.ordenes_servicio");
     }
     if (need === "cobrador") {
-      return r === "cobrador" || tieneAlgunPermiso("cajas.cobrar", "ventas.facturar", "ventas.ver", "cajas.cheques");
+      return r === "cobrador" || tieneAlgunPermiso("cajas.cobrar", "ventas.facturar", "ventas.ver", "cajas.cheques", "cajas.ordenes_servicio");
     }
     return r === need;
   });
@@ -6655,11 +6655,23 @@ function precioSelCaja() {
   return p ? Number(p.precio) || 0 : 0;
 }
 
+function cargaMinimaGas(gas) {
+  const p = precioCaja("gas", gas);
+  return Number(p?.precio_minimo || 0) || 0;
+}
+
 function totalListaCaja() {
   const c = state.caja;
   if (!c || (c.modo !== "gas" && c.modo !== "regulador")) return 0;
   if (!c.gas) return 0;
-  return Math.round(Number(c.cantidad) * precioSelCaja() * 100) / 100;
+  const qty = Number(c.cantidad) || 0;
+  if (c.modo === "gas" && qty > 0 && qty < 1) {
+    const min = cargaMinimaGas(c.gas);
+    if (min > 0 && (c.precioOverride == null || String(c.precioOverride).trim() === "")) {
+      return Math.round(min * 100) / 100;
+    }
+  }
+  return Math.round(qty * precioSelCaja() * 100) / 100;
 }
 
 function totalItemsCaja() {
@@ -6669,7 +6681,14 @@ function totalItemsCaja() {
 function totalSeleccionCaja() {
   const c = state.caja;
   if (!c || !c.gas || (c.modo !== "gas" && c.modo !== "regulador")) return 0;
-  return Math.round(Number(c.cantidad || 0) * precioSelCaja() * 100) / 100;
+  const qty = Number(c.cantidad) || 0;
+  if (c.modo === "gas" && qty > 0 && qty < 1) {
+    const min = cargaMinimaGas(c.gas);
+    if (min > 0 && (c.precioOverride == null || String(c.precioOverride).trim() === "")) {
+      return Math.round(min * 100) / 100;
+    }
+  }
+  return Math.round(qty * precioSelCaja() * 100) / 100;
 }
 
 function totalCaja() {
@@ -6728,10 +6747,15 @@ function htmlGases(tipo) {
     const precio = Number(p.precio) > 0 ? money(p.precio) : "Sin precio";
     const sub = tipo === "gas" ? `por ${unidadGasCaja(p)}` : "cada uno";
     const nombre = String(p.nombre || "").replace(/^Regulador\s+/i, "");
+    const min = Number(p.precio_minimo || 0);
+    const minHtml = tipo === "gas" && min > 0
+      ? `<span class="gas-minima" title="Carga mínima (&lt; 1 ${unidadGasCaja(p)})">mínima ${money(min)}</span>`
+      : "";
     return `<button type="button" class="gas-card ${sel}" data-act="gas" data-gas="${esc(p.gas)}">
       <span class="gn">${esc(nombre)}</span>
       <span class="precio">${esc(precio)}</span>
       <small>${sub}</small>
+      ${minHtml}
     </button>`;
   }).join("")}</div>`;
 }
@@ -7528,14 +7552,22 @@ function abrirModalOrdenServicio(opts = {}) {
       </div>
       <div class="os-alta card">
         <h3>3. Trabajo (si ya se sabe)</h3>
+        <p class="lead" style="margin-top:0">Los trabajos y precios se editan en <a href="#/caja/config">Caja → Configuración</a>.</p>
         <div class="os-checks">
-          <label class="check-inline"><input type="checkbox" id="os-ph" ${st.ph ? "checked" : ""}> Prueba hidráulica (PH)</label>
-          <label class="check-inline"><input type="checkbox" id="os-cambio" ${st.cambio_gas ? "checked" : ""}> Cambio de gas</label>
-          <label class="check-inline"><input type="checkbox" id="os-rob" ${st.robinete ? "checked" : ""}> Cambio de robinete</label>
-          <label class="check-inline"><input type="checkbox" id="os-otro" ${st.otro ? "checked" : ""}> Otro trabajo</label>
-          ${((state.caja && state.caja.precios) || []).filter((p) => p.tipo === "servicio" && !["serv:robinete", "serv:ph_chico", "serv:ph_grande", "serv:cambio_gas_chico", "serv:cambio_gas_grande"].includes(p.clave)).map((p) =>
-            `<label class="check-inline"><input type="checkbox" data-os-extra="${esc(p.clave)}" ${st.extras.includes(p.clave) ? "checked" : ""}> ${esc(p.nombre)}</label>`
-          ).join("")}
+          ${(() => {
+            const servs = ((state.caja && state.caja.precios) || []).filter((p) => p.tipo === "servicio");
+            const tienePh = servs.some((p) => p.clave === "serv:ph_chico" || p.clave === "serv:ph_grande");
+            const tieneCambio = servs.some((p) => p.clave === "serv:cambio_gas_chico" || p.clave === "serv:cambio_gas_grande");
+            const tieneRob = servs.some((p) => p.clave === "serv:robinete");
+            const extras = servs.filter((p) => !["serv:robinete", "serv:ph_chico", "serv:ph_grande", "serv:cambio_gas_chico", "serv:cambio_gas_grande"].includes(p.clave));
+            const bits = [];
+            if (tienePh) bits.push(`<label class="check-inline"><input type="checkbox" id="os-ph" ${st.ph ? "checked" : ""}> Prueba hidráulica (PH) · ${money(precioServicio(/>\s*3|grande/i.test(st.capacidad) ? "serv:ph_grande" : "serv:ph_chico"))}</label>`);
+            if (tieneCambio) bits.push(`<label class="check-inline"><input type="checkbox" id="os-cambio" ${st.cambio_gas ? "checked" : ""}> Cambio de gas · ${money(precioServicio(/>\s*3|grande/i.test(st.capacidad) ? "serv:cambio_gas_grande" : "serv:cambio_gas_chico"))}</label>`);
+            if (tieneRob) bits.push(`<label class="check-inline"><input type="checkbox" id="os-rob" ${st.robinete ? "checked" : ""}> Cambio de robinete · ${money(precioServicio("serv:robinete"))}</label>`);
+            extras.forEach((p) => bits.push(`<label class="check-inline"><input type="checkbox" data-os-extra="${esc(p.clave)}" ${st.extras.includes(p.clave) ? "checked" : ""}> ${esc(p.nombre)} · ${money(p.precio)}</label>`));
+            bits.push(`<label class="check-inline"><input type="checkbox" id="os-otro" ${st.otro ? "checked" : ""}> Otro trabajo (monto libre)</label>`);
+            return bits.join("") || `<p class="empty">No hay trabajos. Agregálos en Configuración de caja.</p>`;
+          })()}
         </div>
         <div class="field full" id="os-otro-wrap" ${st.otro ? "" : "hidden"} style="margin-top:10px">
           <label>Detalle / importe otro trabajo</label>
@@ -7972,18 +8004,21 @@ function abrirModalCobrarOrdenServicio(oid, lista) {
 function abrirModalClienteCobrar(opts = {}) {
   const onPick = typeof opts.onPick === "function" ? opts.onPick : null;
   const titulo = opts.titulo || "Elegir cliente";
-  let modo = opts.modo === "nombre" ? "nombre" : "codigo";
+  let modo = opts.modo === "nombre" ? "nombre" : (opts.modo === "cuit" ? "cuit" : "codigo");
+  const labelModo = () => (modo === "nombre" ? "Nombre" : modo === "cuit" ? "CUIT" : "Código");
+  const phModo = () => (modo === "nombre" ? "Nombre del cliente…" : modo === "cuit" ? "XX-XXXXXXXX-X" : "Código del cliente…");
   const confirmarCae = opts.confirmarFactura === true
     || (state.caja && (state.caja.fiscal === "blanco" || state.caja.facturar));
   abrirModal(`
     <h2>${esc(titulo)}</h2>
-    <p class="lead">Primero por <b>código</b>. Si no lo tenés, pasá a nombre.${confirmarCae ? " Después confirmás condición y Factura A / B / C." : ""}</p>
+    <p class="lead">Buscá por <b>código</b>, <b>nombre</b> o <b>CUIT</b>.${confirmarCae ? " Después confirmás condición y Factura A / B / C." : ""}</p>
     <div class="fiscal-switch" id="m-cli-modos">
       <button type="button" class="btn big-soft ${modo === "codigo" ? "on" : ""}" data-cli-modo="codigo">Por código</button>
       <button type="button" class="btn big-soft ${modo === "nombre" ? "on" : ""}" data-cli-modo="nombre">Por nombre</button>
+      <button type="button" class="btn big-soft ${modo === "cuit" ? "on" : ""}" data-cli-modo="cuit">Por CUIT</button>
     </div>
-    <div class="field"><label id="m-cli-label">${modo === "nombre" ? "Nombre" : "Código"}</label>
-      <input id="m-cli-q" type="search" placeholder="${modo === "nombre" ? "Nombre del cliente…" : "Código del cliente…"}" autocomplete="off" autofocus>
+    <div class="field"><label id="m-cli-label">${labelModo()}</label>
+      <input id="m-cli-q" type="search" inputmode="${modo === "cuit" ? "numeric" : "search"}" placeholder="${phModo()}" autocomplete="off" autofocus>
     </div>
     <div id="m-cli-res" class="cli-popup-lista"></div>
     <details class="cli-nuevo-det">
@@ -8028,23 +8063,34 @@ function abrirModalClienteCobrar(opts = {}) {
     const s = ($("#m-cli-q")?.value || "").trim();
     if (s.length < 1) {
       const box = $("#m-cli-res");
-      if (box) box.innerHTML = `<p class="empty">${modo === "nombre" ? "Escribí el nombre." : "Escribí el código."}</p>`;
+      if (box) {
+        box.innerHTML = `<p class="empty">${modo === "nombre" ? "Escribí el nombre." : modo === "cuit" ? "Escribí el CUIT." : "Escribí el código."}</p>`;
+      }
       return;
     }
     try {
-      const res = await api("/api/clientes?modo=" + modo + "&q=" + encodeURIComponent(s));
+      const qs = new URLSearchParams();
+      if (modo === "cuit") {
+        qs.set("cuit", s.replace(/\D/g, ""));
+        qs.set("modo", "cuit");
+      } else {
+        qs.set("modo", modo);
+        qs.set("q", s);
+      }
+      const res = await api("/api/clientes?" + qs.toString());
       pintarLista(res.clientes || []);
     } catch (err) { toast(err.message, true); }
   };
   document.querySelectorAll("[data-cli-modo]").forEach((b) => {
     b.onclick = () => {
-      modo = b.dataset.cliModo === "nombre" ? "nombre" : "codigo";
+      modo = b.dataset.cliModo === "nombre" ? "nombre" : (b.dataset.cliModo === "cuit" ? "cuit" : "codigo");
       document.querySelectorAll("[data-cli-modo]").forEach((x) => x.classList.toggle("on", x.dataset.cliModo === modo));
       const lab = $("#m-cli-label");
       const inp = $("#m-cli-q");
-      if (lab) lab.textContent = modo === "nombre" ? "Nombre" : "Código";
+      if (lab) lab.textContent = labelModo();
       if (inp) {
-        inp.placeholder = modo === "nombre" ? "Nombre del cliente…" : "Código del cliente…";
+        inp.placeholder = phModo();
+        inp.inputMode = modo === "cuit" ? "numeric" : "search";
         inp.focus();
       }
       buscar();
@@ -8091,10 +8137,14 @@ function lineaDesdeSeleccion() {
     return null;
   }
   const cant = Number(c.cantidad) || 1;
-  const pu = precioSelCaja() || Number(p.precio);
+  const min = c.modo === "gas" ? cargaMinimaGas(c.gas) : 0;
+  const usaMin = c.modo === "gas" && cant > 0 && cant < 1 && min > 0
+    && (c.precioOverride == null || String(c.precioOverride).trim() === "");
+  const total = usaMin ? min : Math.round(cant * (precioSelCaja() || Number(p.precio)) * 100) / 100;
+  const pu = usaMin ? total : (precioSelCaja() || Number(p.precio));
   const nombre = String(p.nombre || "");
   const desc = c.modo === "gas"
-    ? `${nombre} ${fmtCantCaja(cant)} ${unidadGasCaja(p)}`
+    ? `${nombre} ${fmtCantCaja(cant)} ${unidadGasCaja(p)}${usaMin ? " · carga mínima" : ""}`
     : `${nombre} x ${fmtCantCaja(cant)}`;
   return {
     tipo: c.modo,
@@ -8102,7 +8152,7 @@ function lineaDesdeSeleccion() {
     descripcion: desc,
     cantidad: cant,
     precio: pu,
-    total: Math.round(cant * pu * 100) / 100,
+    total,
   };
 }
 
@@ -9215,7 +9265,7 @@ function pintarFacturarPasoCliente() {
 function pintarFacturarPasoCondicion() {
   const f = state.facturar;
   const conds = [
-    { id: "", nombre: "Sin condición (manual)", genera_deuda: 1, plazo_dias: 0, recargo_pct: 0, descuento_pct: 0 },
+    { id: "", nombre: "Sin condición (manual)", genera_deuda: 0, plazo_dias: 0, recargo_pct: 0, descuento_pct: 0 },
     ...(f.condiciones || []),
   ];
   let idx = conds.findIndex((c) => String(c.id) === String(f.condicion_pago_id || ""));
@@ -11594,12 +11644,27 @@ function discriminaIvaEnComprobante(tipo) {
   return /_a$/.test(String(tipo || ""));
 }
 
+function esComprobanteMedicinal(opts) {
+  if (opts && opts.medicinal === true) return true;
+  const cfg = opts?.cfg || {};
+  const ptoMed = String(cfg.afip_pto_vta_medicinal || "").replace(/\D/g, "");
+  const pto = String(opts?.puntoVenta || "").replace(/\D/g, "");
+  if (ptoMed && pto && Number(ptoMed) === Number(pto)) return true;
+  const items = opts?.items || [];
+  return items.some((it) => {
+    const k = String(it.precio_caja_clave || it.precio_clave || it.gas || "").toLowerCase();
+    const d = String(it.descripcion || "").toLowerCase();
+    return k.includes("medicinal") || d.includes("medicinal") || k.includes("oximed");
+  });
+}
+
 function htmlDocGn(opts) {
   const cfg = opts.cfg || {};
   const tipo = opts.tipo || "factura_x";
   const letra = opts.letra || letraDocTipo(tipo);
   const cod = opts.cod || (tipo === "recibo" ? "" : codAfipTipo(tipo));
   const cliente = opts.cliente || {};
+  const medicinal = esComprobanteMedicinal(opts);
   const items = opts.items || [];
   const modo = opts.modo || (tipo === "recibo" ? "recibo" : tipo === "orden_pago" ? "op" : "factura");
   const cuitEmp = fmtCuit("30586832596");
@@ -11675,7 +11740,10 @@ function htmlDocGn(opts) {
     <div class="gn-imp-line"><span>PESO ${esc(etiquetaMedio(medio) || "Efectivo")} COTIZ.: 1.000</span><span>${docImporte(total)}</span></div>`;
   const ptoNum = Number(String(opts.puntoVenta || "").replace(/\D/g, "") || 0);
   const ptoMedCfg = Number(String(cfg.afip_pto_vta_medicinal || state.config?.afip_pto_vta_medicinal || "4").replace(/\D/g, "") || 4);
-  const esMedicinal = cliente.rubro === "medicinal" || (ptoNum > 0 && ptoNum === ptoMedCfg) || ptoNum === 4;
+  const esMedicinal = medicinal
+    || cliente.rubro === "medicinal"
+    || (ptoNum > 0 && ptoNum === ptoMedCfg)
+    || ptoNum === 4;
   const claseDoc = esMedicinal ? "gn-doc gn-doc--medicinal" : "gn-doc";
   const notaPie = tipo === "orden_servicio"
     ? (opts.obs || "Orden de servicio · Prueba hidráulica, cambio de gas y robinete.")
@@ -12434,7 +12502,10 @@ function htmlFormCondicionesPago(condiciones, { volverHref = "#/caja/config" } =
                 <td class="mono">${esc(c.recargo_pct)}</td>
                 <td class="mono">${esc(c.descuento_pct)}</td>
                 <td>${Number(c.activo) ? "Sí" : "No"}</td>
-                <td><button type="button" class="btn ghost" data-edit-cond="${c.id}">Editar</button></td>
+                <td class="toolbar">
+                  <button type="button" class="btn ghost" data-edit-cond="${c.id}">Editar</button>
+                  <button type="button" class="btn ghost danger" data-del-cond="${c.id}">Borrar</button>
+                </td>
               </tr>`).join("") || `<tr><td colspan="7" class="empty">Sin condiciones.</td></tr>`}
           </tbody>
         </table>
@@ -12481,7 +12552,10 @@ function bindFormCondicionesPago(condiciones) {
           <div class="field"><label>Activa</label>
             <select name="activo"><option value="1" ${Number(c.activo) ? "selected" : ""}>Sí</option><option value="0" ${Number(c.activo) ? "" : "selected"}>No</option></select>
           </div>
-          <div class="field full"><button class="btn" type="submit">Guardar</button></div>
+          <div class="field full toolbar">
+            <button class="btn" type="submit">Guardar</button>
+            <button class="btn ghost danger" type="button" id="btn-cond-del">Borrar</button>
+          </div>
         </form>`);
       $("#form-cond-edit").onsubmit = async (ev) => {
         ev.preventDefault();
@@ -12495,6 +12569,27 @@ function bindFormCondicionesPago(condiciones) {
           route();
         } catch (err) { toast(err.message, true); }
       };
+      $("#btn-cond-del").onclick = async () => {
+        if (!confirm("¿Borrar la condición «" + c.nombre + "»?")) return;
+        try {
+          const r = await api("/api/caja/condiciones/" + c.id, { method: "DELETE" });
+          cerrarModal();
+          toast(r.desactivada ? (r.mensaje || "Desactivada") : "Condición borrada");
+          route();
+        } catch (err) { toast(err.message, true); }
+      };
+    };
+  });
+  app().querySelectorAll("[data-del-cond]").forEach((b) => {
+    b.onclick = async () => {
+      const c = condiciones.find((x) => String(x.id) === b.dataset.delCond);
+      if (!c) return;
+      if (!confirm("¿Borrar la condición «" + c.nombre + "»?")) return;
+      try {
+        const r = await api("/api/caja/condiciones/" + c.id, { method: "DELETE" });
+        toast(r.desactivada ? (r.mensaje || "Desactivada") : "Condición borrada");
+        route();
+      } catch (err) { toast(err.message, true); }
     };
   });
 }
@@ -12535,13 +12630,13 @@ async function vistaConfigCaja() {
 
     <div class="card">
       <h3 style="margin-top:0">Gases y precios (Cobrar / Facturar)</h3>
-      <p class="lead">Código corto para tipiarlo en Facturar (ej. OXIG, ACET). Precio del gas y del regulador. Unidad por m³ o kg.</p>
+      <p class="lead">Código corto para Facturar. <b>Carga mínima</b>: si la cantidad es menor a 1 m³/kg, se cobra ese importe fijo.</p>
       <form id="form-precios-caja">
-        <div class="precio-grid precio-grid-6" style="margin-bottom:8px"><strong>Gas</strong><strong>Código</strong><strong>Unidad</strong><strong>Precio</strong><strong>Regulador</strong><strong></strong></div>
+        <div class="precio-grid precio-grid-7" style="margin-bottom:8px"><strong>Gas</strong><strong>Código</strong><strong>Unidad</strong><strong>Precio</strong><strong>Mínima</strong><strong>Regulador</strong><strong></strong></div>
         ${gases.map((g) => {
           const reg = precios.find((p) => p.clave === "reg:" + g.gas) || { precio: 0 };
           const u = unidadGasCaja(g) === "kg" ? "kg" : "m3";
-          return `<div class="precio-grid precio-grid-6">
+          return `<div class="precio-grid precio-grid-7">
             <div><strong>${esc(g.nombre)}</strong><br><small class="mono">${esc(g.gas)}</small></div>
             <div class="field"><input name="codigo:${esc(g.clave)}" value="${esc(g.codigo || "")}" placeholder="Ej. OXIG" autocomplete="off"></div>
             <div class="field">
@@ -12551,23 +12646,23 @@ async function vistaConfigCaja() {
               </select>
             </div>
             <div class="field"><input name="${esc(g.clave)}" inputmode="decimal" value="${esc(g.precio)}"></div>
+            <div class="field"><input name="minimo:${esc(g.clave)}" inputmode="decimal" value="${esc(g.precio_minimo || 0)}" title="Carga mínima &lt; 1"></div>
             <div class="field"><input name="reg:${esc(g.gas)}" inputmode="decimal" value="${esc(reg.precio)}"></div>
             <div><button type="button" class="btn ghost" data-del-gas="${esc(g.gas)}" style="color:#9b2c2c" title="Quitar gas">Quitar</button></div>
           </div>`;
         }).join("") || `<p class="empty">No hay gases. Agregá uno abajo.</p>`}
         ${(() => {
           const serv = precios.filter((p) => p.tipo === "servicio");
-          if (!serv.length) return "";
           return `
-            <h3 style="margin:18px 0 8px">🔧 Órdenes de servicio</h3>
-            <p class="lead">Artículos que se marcan en Cobrar → Orden de servicio. Podés agregar o quitar.</p>
-            <div class="precio-grid precio-grid-3" style="margin-bottom:8px"><strong>Concepto</strong><strong>Precio</strong><strong></strong></div>
-            ${serv.map((s) => `
+            <h3 style="margin:18px 0 8px">Órdenes de servicio · trabajos (paso 3)</h3>
+            <p class="lead">Estos trabajos salen al crear una orden. Cambiá precios, agregá o quitá.</p>
+            <div class="precio-grid precio-grid-3" style="margin-bottom:8px"><strong>Trabajo</strong><strong>Precio</strong><strong></strong></div>
+            ${serv.length ? serv.map((s) => `
               <div class="precio-grid precio-grid-3">
                 <div><strong>${esc(s.nombre)}</strong><br><small class="mono">${esc(s.clave)}</small></div>
                 <div class="field"><input name="${esc(s.clave)}" inputmode="decimal" value="${esc(s.precio)}"></div>
                 <div><button type="button" class="btn ghost" data-del-serv="${esc(s.clave)}" style="color:#9b2c2c">Quitar</button></div>
-              </div>`).join("")}`;
+              </div>`).join("") : `<p class="empty">No hay trabajos. Agregá uno abajo.</p>`}`;
         })()}
         <div class="toolbar" style="margin-top:12px"><button class="btn copper" type="submit">Guardar precios</button></div>
       </form>
@@ -12585,6 +12680,7 @@ async function vistaConfigCaja() {
           </select>
         </div>
         <div class="field"><label>Precio gas</label><input name="precio" inputmode="decimal" value="0"></div>
+        <div class="field"><label>Carga mínima (&lt; 1)</label><input name="precio_minimo" inputmode="decimal" value="0"></div>
         <div class="field"><label>Precio regulador</label><input name="precio_regulador" inputmode="decimal" value="0"></div>
         <div class="field full"><button class="btn copper" type="submit">Agregar gas</button></div>
       </form>
@@ -12604,14 +12700,16 @@ async function vistaConfigCaja() {
     const preciosBody = {};
     const unidades = {};
     const codigos = {};
+    const minimos = {};
     Object.entries(raw).forEach(([k, v]) => {
       if (k.startsWith("unidad:")) unidades[k.slice(7)] = v;
       else if (k.startsWith("codigo:")) codigos[k.slice(7)] = v;
+      else if (k.startsWith("minimo:")) minimos[k.slice(7)] = v;
       else preciosBody[k] = v;
     });
     try {
-      await api("/api/caja/precios", { method: "PUT", body: { precios: preciosBody, unidades, codigos } });
-      toast("Precios y códigos guardados");
+      await api("/api/caja/precios", { method: "PUT", body: { precios: preciosBody, unidades, codigos, minimos } });
+      toast("Precios, mínimas y códigos guardados");
       route();
     } catch (err) { toast(err.message, true); }
   };
@@ -13710,7 +13808,7 @@ async function route() {
     const parts = path.split("/").filter(Boolean);
     const seccion = parts[0] || "inicio";
     if (my !== routeGen) return;
-    if (rolActual() === "cobrador" && !["cobrar", "facturacion", "ventas", "facturar", "deudas", "cheques", "comprobante", "recibo-cliente", "venta", "caja"].includes(seccion)) {
+    if (rolActual() === "cobrador" && !["cobrar", "facturacion", "ventas", "facturar", "deudas", "cheques", "comprobante", "recibo-cliente", "venta", "caja", "ordenes-servicio", "envios"].includes(seccion)) {
       location.hash = "#/cobrar";
       return;
     }
@@ -13727,7 +13825,8 @@ async function route() {
     if (rolActual() === "despacho") {
       const okPlanta = seccion === "planta" && (parts[1] === "despacho" || parts[1] === "recepcion");
       const okEnviosPlanta = seccion === "envios" && parts[1] === "planta";
-      if (seccion !== "inicio" && !okPlanta && !okEnviosPlanta) {
+      const okOs = seccion === "ordenes-servicio" || (seccion === "envios" && parts[1] === "servicio");
+      if (seccion !== "inicio" && !okPlanta && !okEnviosPlanta && !okOs) {
         location.hash = "#/inicio";
         return;
       }
@@ -13831,7 +13930,9 @@ async function route() {
       return vistaOperaciones(params);
     }
     if (seccion === "ordenes-servicio" || (seccion === "envios" && parts[1] === "servicio")) {
-      if (!puede("admin", "cobrador", "despacho", "reparto")) return vistaInicio();
+      if (!puede("admin", "cobrador", "despacho", "reparto") && !puedePermiso("cajas.ordenes_servicio")) {
+        return vistaInicio();
+      }
       if (parts[1] && parts[2] === "imprimir") return vistaOrdenServicioImprimir(parts[1]);
       return vistaOrdenesServicio(params);
     }

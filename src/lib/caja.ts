@@ -1,7 +1,10 @@
 import type { APIContext } from "astro";
 import { all, one, run } from "./db";
-import { puede, type Usuario } from "./auth";
-import { armarLibroIva, armarLibroIvaDigitalArca, nombreLibroIva } from "./libroIva";
+import { puede, puedePermiso, type Usuario } from "./auth";
+
+function puedeOs(u: Usuario | null | undefined) {
+  return puede(u, "admin", "cobrador", "despacho", "reparto") || puedePermiso(u, "cajas.ordenes_servicio");
+}
 
 const GASES: [string, string, number][] = [
   ["oxigeno", "Oxígeno", 1],
@@ -61,14 +64,36 @@ function parseGeneraDeuda(v: unknown): boolean {
   return s === "true" || s === "si" || s === "sí" || s === "cuenta";
 }
 
-const CAJA_SCHEMA_VER = "9";
+const CAJA_SCHEMA_VER = "10";
 let cajaReady = false;
+
+/** Precio de carga mínima (cantidades < 1 m³/kg). */
+const PRECIOS_MINIMOS_GAS: Record<string, number> = {
+  nitrogeno: 8000,
+  oxigeno: 8000,
+  oxigeno_medicinal: 10000,
+  co2: 3500,
+  athal: 30000,
+  argon: 30000,
+  helio: 100000,
+};
 
 export async function ensureCaja() {
   if (cajaReady) return;
   try {
     await run("ALTER TABLE ventas_caja ADD COLUMN anulada INTEGER NOT NULL DEFAULT 0");
   } catch { /* ya existe */ }
+  try {
+    await run("ALTER TABLE precios_caja ADD COLUMN precio_minimo REAL NOT NULL DEFAULT 0");
+  } catch { /* ya existe */ }
+  for (const [gas, minimo] of Object.entries(PRECIOS_MINIMOS_GAS)) {
+    try {
+      await run(
+        "UPDATE precios_caja SET precio_minimo=? WHERE clave=? AND IFNULL(precio_minimo,0)=0",
+        [minimo, `gas:${gas}`],
+      );
+    } catch { /* tabla aún no existe */ }
+  }
   try {
     const row = await one("SELECT valor FROM config WHERE clave=?", ["caja_schema_ver"]);
     if (String(row?.valor || "") === CAJA_SCHEMA_VER) {
@@ -171,6 +196,13 @@ export async function ensureCaja() {
   try { await run("CREATE INDEX IF NOT EXISTS idx_os_fecha ON ordenes_servicio(fecha)"); } catch { /* ok */ }
   try { await run("CREATE INDEX IF NOT EXISTS idx_os_estado ON ordenes_servicio(estado)"); } catch { /* ok */ }
   try { await run("ALTER TABLE precios_caja ADD COLUMN codigo TEXT"); } catch { /* ok */ }
+  try { await run("ALTER TABLE precios_caja ADD COLUMN precio_minimo REAL NOT NULL DEFAULT 0"); } catch { /* ok */ }
+  for (const [gas, minimo] of Object.entries(PRECIOS_MINIMOS_GAS)) {
+    await run(
+      "UPDATE precios_caja SET precio_minimo=? WHERE clave=? AND IFNULL(precio_minimo,0)=0",
+      [minimo, `gas:${gas}`],
+    );
+  }
   try { await run("ALTER TABLE ventas_caja ADD COLUMN anulada INTEGER NOT NULL DEFAULT 0"); } catch { /* ok */ }
   const codigosGas: Record<string, string> = {
     oxigeno: "OXIG",
@@ -343,35 +375,6 @@ async function cfgEmpresa() {
 function conLabel(row: Record<string, unknown> | null) {
   if (!row) return row;
   return { ...row, tipo_label: LABELS_CBTE[String(row.tipo || "")] || String(row.tipo || "") };
-}
-
-function claveFacturaTipo(facturaTipo: string) {
-  const t = String(facturaTipo || "").trim().toLowerCase();
-  if (t === "ri" || t === "a" || t === "responsable_inscripto" || t === "responsable inscripto") return "ri";
-  if (t === "exento") return "exento";
-  if (t === "c" || t === "monotributo") return "c";
-  if (t === "b") return "b";
-  if (t === "x") return "x";
-  return t;
-}
-
-function rubroCliente(valor: unknown) {
-  return String(valor || "").trim().toLowerCase() === "medicinal" ? "medicinal" : "industrial";
-}
-
-async function puntoVentaDeRubro(rubro: string) {
-  const rows = await all("SELECT clave, valor FROM config");
-  const map: Record<string, string> = {};
-  for (const r of rows) map[String(r.clave)] = String(r.valor ?? "");
-  if (rubro === "medicinal") {
-    const n = parseInt(String(map.afip_pto_vta_medicinal || "").trim(), 10);
-    if (!Number.isFinite(n) || n < 1) {
-      return { error: "Falta el punto de venta medicinal en Datos de la empresa. Se da de alta en ARCA como factura electrónica por web service." };
-    }
-    return { pto: n };
-  }
-  const n = parseInt(String(map.afip_pto_vta || "1").trim(), 10);
-  return { pto: Number.isFinite(n) && n > 0 ? n : 1 };
 }
 
 function tipoCbteDeFicha(facturaTipo: string, fiscalBlanco: boolean, doc: string) {
@@ -902,7 +905,7 @@ export async function handleCaja(
   }
 
   if (key === "GET /api/caja/ordenes-servicio") {
-    if (!puede(u, "admin", "cobrador", "despacho", "reparto")) return err("No tiene permiso para esta acción.", 403);
+    if (!puedeOs(u)) return err("No tiene permiso para esta acción.", 403);
     const estado = String(q.get("estado") || "").trim().toLowerCase();
     let sql = "SELECT * FROM ordenes_servicio WHERE 1=1";
     const args: (string | number)[] = [];
@@ -929,7 +932,7 @@ export async function handleCaja(
 
   const osOne = path.match(/^\/api\/caja\/ordenes-servicio\/(\d+)$/);
   if (method === "GET" && osOne) {
-    if (!puede(u, "admin", "cobrador", "despacho", "reparto")) return err("No tiene permiso para esta acción.", 403);
+    if (!puedeOs(u)) return err("No tiene permiso para esta acción.", 403);
     const row = await one("SELECT * FROM ordenes_servicio WHERE id=?", [Number(osOne[1])]);
     if (!row) return err("Orden no encontrada.", 404);
     try { row.items = JSON.parse(String(row.items_json || "[]")); } catch { row.items = []; }
@@ -1033,7 +1036,7 @@ export async function handleCaja(
   }
 
   if (method === "PUT" && osOne) {
-    if (!puede(u, "admin", "cobrador", "despacho", "reparto")) return err("No tiene permiso para esta acción.", 403);
+    if (!puedeOs(u)) return err("No tiene permiso para esta acción.", 403);
     const oid = Number(osOne[1]);
     const row = await one("SELECT * FROM ordenes_servicio WHERE id=?", [oid]);
     if (!row) return err("Orden no encontrada.", 404);
@@ -1310,40 +1313,6 @@ export async function handleCaja(
     });
   }
 
-  if (key === "GET /api/caja/libro-iva") {
-    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
-    let desde = parseFecha(q.get("desde") || `${hoy().slice(0, 8)}01`);
-    let hasta = parseFecha(q.get("hasta") || hoy());
-    if (hasta < desde) [desde, hasta] = [hasta, desde];
-    const cuerpo = await armarLibroIva(desde, hasta);
-    if (!cuerpo) return err("No hay facturas con CAE en ese período.");
-    const nombre = nombreLibroIva(desde, hasta);
-    return new Response(cuerpo, {
-      status: 200,
-      headers: {
-        "Content-Type": "text/plain; charset=utf-8",
-        "Content-Disposition": `attachment; filename="${nombre}"`,
-      },
-    });
-  }
-
-  if (key === "GET /api/caja/libro-iva-arca") {
-    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
-    let desde = parseFecha(q.get("desde") || `${hoy().slice(0, 8)}01`);
-    let hasta = parseFecha(q.get("hasta") || hoy());
-    if (hasta < desde) [desde, hasta] = [hasta, desde];
-    const pack = await armarLibroIvaDigitalArca(desde, hasta);
-    if (!pack.resumen.ventas && !pack.resumen.compras) {
-      return err("No hay comprobantes de ventas con CAE ni compras en ese período.");
-    }
-    return json({
-      ok: true,
-      desde,
-      hasta,
-      ...pack,
-    });
-  }
-
   if (key === "PUT /api/caja/precios") {
     if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
     const data = (await ctx.request.json().catch(() => ({}))) as Record<string, unknown>;
@@ -1369,9 +1338,23 @@ export async function handleCaja(
         await run("UPDATE precios_caja SET unidad=? WHERE clave=?", [uu, clave]);
       }
     }
+    const minimos = (data.minimos || {}) as Record<string, unknown>;
+    if (minimos && typeof minimos === "object") {
+      for (const [clave, valor] of Object.entries(minimos)) {
+        if (!clave.startsWith("gas:")) continue;
+        const exists = await one("SELECT 1 AS n FROM precios_caja WHERE clave=?", [clave]);
+        if (!exists) continue;
+        try {
+          const n = valor === "" || valor == null ? 0 : parseMonto(valor);
+          await run("UPDATE precios_caja SET precio_minimo=? WHERE clave=?", [n, clave]);
+        } catch {
+          return err(`Carga mínima inválida para ${clave}.`);
+        }
+      }
+    }
     for (const [claveRaw, precio] of pares) {
       const clave = String(claveRaw || "");
-      if (clave.startsWith("unidad:")) continue;
+      if (clave.startsWith("unidad:") || clave.startsWith("minimo:") || clave.startsWith("codigo:")) continue;
       const exists = await one("SELECT 1 AS n FROM precios_caja WHERE clave=?", [clave]);
       if (!exists) continue;
       try {
@@ -1397,11 +1380,16 @@ export async function handleCaja(
     else return err("Unidad inválida. Usá kg o m3.");
     let precio = 0;
     let precioReg = 0;
+    let precioMin = 0;
     try {
       precio = data.precio != null && data.precio !== "" ? parseMonto(data.precio) : 0;
       precioReg =
         data.precio_regulador != null && data.precio_regulador !== ""
           ? parseMonto(data.precio_regulador)
+          : 0;
+      precioMin =
+        data.precio_minimo != null && data.precio_minimo !== ""
+          ? parseMonto(data.precio_minimo)
           : 0;
     } catch {
       return err("Precio inválido.");
@@ -1411,8 +1399,8 @@ export async function handleCaja(
     const maxOrd = await one("SELECT COALESCE(MAX(orden),0) AS m FROM precios_caja WHERE tipo='gas'");
     const orden = Number(maxOrd?.m || 0) + 1;
     await run(
-      "INSERT INTO precios_caja (clave, nombre, tipo, precio, unidad, orden) VALUES (?,?,?,?,?,?)",
-      [`gas:${clave}`, nombre, "gas", precio, unidad, orden],
+      "INSERT INTO precios_caja (clave, nombre, tipo, precio, unidad, orden, precio_minimo) VALUES (?,?,?,?,?,?,?)",
+      [`gas:${clave}`, nombre, "gas", precio, unidad, orden, precioMin],
     );
     await run(
       "INSERT INTO precios_caja (clave, nombre, tipo, precio, unidad, orden) VALUES (?,?,?,?,?,?)",
@@ -1670,7 +1658,6 @@ export async function handleCaja(
 
     let estado = "no";
     let clienteFacturaTipo = "";
-    let clienteRubro = "industrial";
     const nuevo = data.cliente_nuevo && typeof data.cliente_nuevo === "object"
       ? (data.cliente_nuevo as Record<string, unknown>)
       : null;
@@ -1682,7 +1669,6 @@ export async function handleCaja(
       cliente_nombre = String(cli!.nombre || "");
       cliente_cuit = String(cli!.cuit || "");
       clienteFacturaTipo = String(cli!.factura_tipo || "");
-      clienteRubro = rubroCliente(cli!.rubro);
     } else if (data.cliente_id) {
       const cid = Number(data.cliente_id);
       if (Number.isFinite(cid)) {
@@ -1692,7 +1678,6 @@ export async function handleCaja(
         cliente_nombre = String(cli.nombre || "");
         cliente_cuit = String(cli.cuit || "");
         clienteFacturaTipo = String(cli.factura_tipo || "");
-        clienteRubro = rubroCliente(cli.rubro);
       }
     }
     // Override de letra A/B/C confirmada en el popup de Caja
@@ -1741,17 +1726,19 @@ export async function handleCaja(
     } | null = null;
     if (quiereAfip) {
       try {
-        const pv = await puntoVentaDeRubro(clienteRubro);
-        if (pv.error || !pv.pto) return err(pv.error || "Falta el punto de venta.");
         const { emitirAfip } = await import("./afip");
         afipComp = await emitirAfip({
           tipo: cbte,
-          pto: pv.pto,
           cliente: { cuit: cliente_cuit, nombre: cliente_nombre, factura_tipo: clienteFacturaTipo },
           fecha: hoy(),
           total,
         });
         estado = "facturado";
+        if (afipComp?.factura_tipo && cliente_id) {
+          try {
+            await run("UPDATE clientes SET factura_tipo=? WHERE id=?", [afipComp.factura_tipo, cliente_id]);
+          } catch { /* ok */ }
+        }
       } catch (e) {
         return err(e instanceof Error ? e.message : "Error AFIP");
       }
@@ -1853,7 +1840,12 @@ export async function handleCaja(
         condId = cliRow?.condicion_pago_id != null ? Number(cliRow.condicion_pago_id) || null : null;
       }
       const cond = condId ? await one("SELECT * FROM condiciones_pago WHERE id=?", [condId]) : null;
-      const esCuenta = fiscalBlanco && cond ? parseGeneraDeuda(cond.genera_deuda) : false;
+      // Si ya se cobró con efectivo/transf/tarjeta/cheque, no genera deuda aunque la condición diga cta. cte.
+      const medioContado = !["cuenta_corriente", "cuenta", "cc"].includes(String(medio_pago || "").toLowerCase());
+      const esCuenta = fiscalBlanco
+        && !!cond
+        && parseGeneraDeuda(cond.genera_deuda)
+        && !medioContado;
       let fechaVto = hoy();
       if (esCuenta) {
         const plazo = Number(cond?.plazo_dias || 0);
@@ -2235,11 +2227,14 @@ export async function handleCaja(
     let condId = data.condicion_pago_id != null ? Number(data.condicion_pago_id) : Number(cli.condicion_pago_id || 0) || null;
     if (!condId) condId = null;
     const cond = condId ? await one("SELECT * FROM condiciones_pago WHERE id=?", [condId]) : null;
-    // La condición de pago manda: si genera deuda → cuenta corriente (sin medio de cobro).
-    if (cond) modoPago = parseGeneraDeuda(cond.genera_deuda) ? "cuenta" : "contado";
+    const modoPedido = String(data.modo_pago || "").trim().toLowerCase();
+    // Contado explícito siempre gana. Si hay condición, manda genera_deuda.
+    if (modoPedido === "contado") modoPago = "contado";
+    else if (cond) modoPago = parseGeneraDeuda(cond.genera_deuda) ? "cuenta" : "contado";
     else if (modoPago !== "cuenta" && modoPago !== "contado") modoPago = "cuenta";
     if (tipo === "recibo") modoPago = "contado";
     if (modoPago === "cuenta") medio = "cuenta_corriente";
+    else if (["cuenta_corriente", "cuenta", "cc"].includes(medio)) medio = "efectivo";
 
     const items: Array<Record<string, unknown>> = [];
     let subtotal = 0;
@@ -2310,12 +2305,9 @@ export async function handleCaja(
 
     if (quiereAfip && ["factura_a", "factura_b", "factura_c"].includes(tipo)) {
       try {
-        const pv = await puntoVentaDeRubro(rubroCliente(cli.rubro));
-        if (pv.error || !pv.pto) return err(pv.error || "Falta el punto de venta.");
         const { emitirAfip, AfipError } = await import("./afip");
         const af = await emitirAfip({
           tipo,
-          pto: pv.pto,
           cliente: {
             cuit: String(cli.cuit || ""),
             nombre: String(cli.nombre || ""),
@@ -2331,6 +2323,11 @@ export async function handleCaja(
         puntoVentaAfip = af.punto_venta;
         tipoAfip = af.tipo_afip;
         if (af.tipo) tipo = af.tipo;
+        if (af.factura_tipo) {
+          try {
+            await run("UPDATE clientes SET factura_tipo=? WHERE id=?", [af.factura_tipo, clienteId]);
+          } catch { /* ok */ }
+        }
         if (af.neto != null) neto = af.neto;
         if (af.iva != null) iva = af.iva;
         if (af.alicuota != null) ivaUsed = af.alicuota;
@@ -2589,10 +2586,8 @@ export async function handleCaja(
     const fecha = hoy();
     if (fiscal === "afip") {
       try {
-        const ptoNc = parseInt(String(orig.punto_venta_afip || "").trim(), 10);
         const af = await emitirAfip({
           tipo: tipoNc,
-          pto: Number.isFinite(ptoNc) && ptoNc > 0 ? ptoNc : undefined,
           cliente: {
             cuit: String(orig.cliente_cuit || ""),
             nombre: String(orig.cliente_nombre || ""),
@@ -2788,6 +2783,33 @@ export async function handleCaja(
     );
     const row = await one("SELECT * FROM condiciones_pago WHERE id=?", [id]);
     return json({ ok: true, condicion: row });
+  }
+
+  const delCond = path.match(/^\/api\/caja\/condiciones\/(\d+)$/);
+  if (method === "DELETE" && delCond) {
+    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    const id = Number(delCond[1]);
+    const actual = await one("SELECT * FROM condiciones_pago WHERE id=?", [id]);
+    if (!actual) return err("Condición no encontrada.", 404);
+    const enUso = await one(
+      "SELECT COUNT(*) AS n FROM comprobantes WHERE condicion_pago_id=?",
+      [id],
+    );
+    const enClientes = await one(
+      "SELECT COUNT(*) AS n FROM clientes WHERE condicion_pago_id=?",
+      [id],
+    );
+    if (Number(enUso?.n || 0) > 0 || Number(enClientes?.n || 0) > 0) {
+      await run("UPDATE condiciones_pago SET activo=0 WHERE id=?", [id]);
+      return json({
+        ok: true,
+        condicion: await one("SELECT * FROM condiciones_pago WHERE id=?", [id]),
+        desactivada: true,
+        mensaje: "Está en uso: se desactivó en lugar de borrarla.",
+      });
+    }
+    await run("DELETE FROM condiciones_pago WHERE id=?", [id]);
+    return json({ ok: true, borrada: true });
   }
 
   if (key === "POST /api/afip/probar") {

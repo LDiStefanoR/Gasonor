@@ -240,13 +240,13 @@ export function permisosQueCubrenRol(rol: string): string[] {
     return ["administracion.usuarios", "administracion.empresa"];
   }
   if (r === "despacho") {
-    return ["ciclo.escanear_planta", "ciclo.completar", "ciclo.ver"];
+    return ["ciclo.escanear_planta", "ciclo.completar", "ciclo.ver", "cajas.ordenes_servicio"];
   }
   if (r === "reparto") {
-    return ["logistica.reparto", "logistica.ubicacion", "ciclo.escanear_cliente"];
+    return ["logistica.reparto", "logistica.ubicacion", "ciclo.escanear_cliente", "cajas.ordenes_servicio"];
   }
   if (r === "cobrador") {
-    return ["cajas.cobrar", "ventas.facturar", "ventas.ver", "cajas.cheques"];
+    return ["cajas.cobrar", "ventas.facturar", "ventas.ver", "cajas.cheques", "cajas.ordenes_servicio"];
   }
   return [];
 }

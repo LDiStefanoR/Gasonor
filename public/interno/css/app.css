@@ -1550,6 +1550,16 @@ body.es-celular .sidebar nav a[data-solo-pc="1"] { display: none !important; }
 .gas-card .gn { font-size: .95rem; line-height: 1.15; }
 .gas-card .precio { font-size: 1.05rem; color: var(--forest); }
 .gas-card small { color: var(--muted); font-weight: 600; font-size: .75rem; }
+.gas-card .gas-minima {
+  margin-top: 4px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: #eef6f0;
+  color: #1a5c3a;
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
 .gas-card.sel { border-color: var(--copper); background: #fff3e8; box-shadow: 0 0 0 2px rgba(196, 92, 38, .22); }
 .caja-modos button.active { background: var(--forest); color: #fff; }
 .btn.big-soft { background: #efe7da; color: var(--ink); font-size: 1rem; }
@@ -1754,6 +1764,7 @@ tr.fila-nc, tr.fila-anulado { background: #fff3b0; }
 .precio-grid.precio-grid-4 { grid-template-columns: 1.1fr 0.9fr 1fr 1fr; }
 .precio-grid.precio-grid-5 { grid-template-columns: 1.2fr 0.85fr 0.9fr 0.9fr auto; align-items: center; }
 .precio-grid.precio-grid-6 { grid-template-columns: 1.15fr 0.75fr 0.8fr 0.85fr 0.85fr auto; align-items: center; gap: 8px; }
+.precio-grid.precio-grid-7 { grid-template-columns: 1.1fr 0.7fr 0.7fr 0.75fr 0.75fr 0.75fr auto; align-items: center; gap: 8px; }
 .btn-sumar-ticket {
   flex: 1;
   margin: 0;
@@ -2039,6 +2050,12 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
   .gn-doc--medicinal {
     padding: 4mm 3mm 0 !important;
   }
+  .gn-doc--medicinal .gn-emisor img,
+  .gn-doc--medicinal .gn-marca img {
+    filter: hue-rotate(95deg) saturate(1.15) brightness(0.98) contrast(1.05) !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
   .gn-front { flex: 0 1 auto !important; }
   .gn-items-wrap {
     flex: 0 1 auto !important;
@@ -2087,7 +2104,10 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
 /* Logo/cruz y marca de agua: azul del PNG → verde medicinal */
 .gn-doc--medicinal .gn-emisor img,
 .gn-doc--medicinal .gn-marca img {
-  filter: hue-rotate(-78deg) saturate(1.05) brightness(0.96);
+  filter: hue-rotate(95deg) saturate(1.15) brightness(0.98) contrast(1.05);
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+  color-adjust: exact;
 }
 .gn-doc--medicinal .gn-serv,
 .gn-doc--medicinal .gn-contacto { font-size: 9px; }
