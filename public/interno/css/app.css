@@ -2133,22 +2133,23 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
     max-width: none !important;
   }
   .card, .report { box-shadow: none; border: 0; }
-  @page { size: A4 portrait; margin: 4mm; }
+  /* Márgenes reales de hoja; el contenido no debe ir al borde. */
+  @page { size: A4 portrait; margin: 10mm 12mm; }
   .gn-doc {
     max-width: none !important;
     width: 100% !important;
     min-height: 0 !important;
     height: auto !important;
     margin: 0 !important;
-    padding: 2mm !important;
+    padding: 0 !important;
     box-shadow: none !important;
-    font-size: 11px !important;
+    font-size: 11.5px !important;
+    overflow: visible !important;
     page-break-inside: avoid !important;
     break-inside: avoid !important;
-    page-break-after: avoid !important;
   }
   .gn-doc--medicinal {
-    padding: 4mm 3mm 0 !important;
+    padding: 0 !important;
   }
   .gn-doc--medicinal .gn-emisor img,
   .gn-doc--medicinal .gn-marca img {
@@ -2156,22 +2157,53 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
-  .gn-front { flex: 0 1 auto !important; }
-  .gn-items-wrap {
-    flex: 0 1 auto !important;
+  .gn-front {
+    flex: 1 1 auto !important;
     min-height: 0 !important;
-    padding: 6px 8px 8px !important;
+    overflow: visible !important;
+  }
+  .gn-items-wrap {
+    position: relative !important;
+    flex: 1 1 auto !important;
+    min-height: 120px !important;
+    /* Sin padding enorme: nota y pie pasan a flujo normal al imprimir */
+    padding: 8px 10px 10px !important;
+    overflow: visible !important;
+  }
+  /* Evita el solape: en pantalla están absolute; en print van en columna. */
+  .gn-nota-com {
+    position: static !important;
+    left: auto !important;
+    right: auto !important;
+    bottom: auto !important;
+    margin: 14px 0 10px !important;
+    display: block !important;
+  }
+  .gn-pie-boxes {
+    position: static !important;
+    left: auto !important;
+    right: auto !important;
+    bottom: auto !important;
+    margin: 0 0 4px !important;
+    gap: 8px !important;
+    display: grid !important;
   }
   .gn-emisor, .gn-letra-box, .gn-docdatos { min-height: 0 !important; }
-  .gn-emisor img { max-width: 280px !important; }
-  .gn-marca { opacity: 0.1 !important; }
-  .gn-qr, .gn-qr svg, .gn-qr img { width: 72px !important; height: 72px !important; }
-  .gn-top { margin-bottom: 4px !important; gap: 5px !important; }
-  .gn-cli { margin-bottom: 4px !important; }
-  .gn-foot { margin-top: 2px !important; }
-  .gn-pie-boxes { gap: 5px !important; }
-  .gn-mini { min-height: 58px !important; padding: 4px 6px !important; font-size: 10px !important; }
-  .gn-nota-com { bottom: 90px !important; }
+  .gn-emisor img { max-width: 260px !important; }
+  .gn-marca {
+    opacity: 0.08 !important;
+    top: 28% !important;
+    bottom: 8% !important;
+  }
+  .gn-qr, .gn-qr svg, .gn-qr img { width: 78px !important; height: 78px !important; }
+  .gn-top { margin-bottom: 8px !important; gap: 6px !important; }
+  .gn-cli { margin-bottom: 8px !important; }
+  .gn-foot {
+    margin-top: 10px !important;
+    page-break-inside: avoid !important;
+  }
+  .gn-mini { min-height: 64px !important; padding: 6px 8px !important; font-size: 10.5px !important; }
+  .gn-items td { padding: 3px 4px 5px !important; }
   .salto-pagina { break-after: page; page-break-after: always; }
 }
 
