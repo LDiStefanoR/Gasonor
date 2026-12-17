@@ -7996,7 +7996,7 @@ async function vistaOrdenServicioImprimir(id) {
       medio: o.venta_id ? "efectivo" : "",
     })}
     <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF».</p>`;
-  $("#btn-print-os").onclick = () => window.print();
+  $("#btn-print-os").onclick = () => imprimirDocumentoGn();
   $("#btn-dl-os").onclick = () => descargarArticuloPrint("#art-os-print", nomArchivo);
   $("#btn-volver-os").onclick = () => {
     location.hash = "#/ordenes-servicio?vista=historial";
@@ -11382,7 +11382,7 @@ async function vistaImprimirLote(params) {
       <button type="button" class="btn ghost" id="btn-volver-lote">← Volver</button>
     </div>
     ${bloques.join(`<div class="salto-pagina"></div>`)}`;
-  $("#btn-print-lote").onclick = () => window.print();
+  $("#btn-print-lote").onclick = () => imprimirDocumentoGn();
   $("#btn-volver-lote").onclick = () => volverPantallaAnterior("#/ventas");
 }
 
@@ -11981,6 +11981,19 @@ function htmlPlantillaComprobante(opts) {
     modo: opts.tipo === "orden_pago" ? "op" : opts.tipo === "recibo" ? "recibo" : "factura",
     medio: opts.medio || "",
   });
+}
+
+/** Imprime el comprobante respetando @page (márgenes A4) sin recortar el preview. */
+function imprimirDocumentoGn() {
+  document.body.classList.add("imprimiendo");
+  const limpiar = () => {
+    document.body.classList.remove("imprimiendo");
+    window.removeEventListener("afterprint", limpiar);
+  };
+  window.addEventListener("afterprint", limpiar);
+  // Fallback si afterprint no dispara (algunos Chromium).
+  setTimeout(limpiar, 1500);
+  window.print();
 }
 
 let _pdfLibsReady = null;
@@ -13107,7 +13120,7 @@ async function vistaVentaImprimir(id, params) {
       modo: esSalida ? "op" : "factura",
     })}
     <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF».</p>`;
-  $("#btn-print-v").onclick = () => window.print();
+  $("#btn-print-v").onclick = () => imprimirDocumentoGn();
   $("#btn-dl-v").onclick = () => descargarArticuloPrint("#art-venta-print", nomArchivo);
   $("#btn-volver-v").onclick = () => volverPantallaAnterior("#/ventas");
 }
@@ -13173,8 +13186,8 @@ async function vistaComprobanteImprimir(id) {
       medio: Number(c.saldo) > 0.009 ? "" : "efectivo",
       modo: String(c.tipo || "").startsWith("recibo") ? "recibo" : "factura",
     })}
-    <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF». El QR del CAE es el de AFIP (RG 4892).</p>`;
-  $("#btn-print-comp").onclick = () => window.print();
+    <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF». En el diálogo dejá márgenes en <b>Predeterminados</b> (no «Ninguno»). El QR del CAE es el de AFIP (RG 4892).</p>`;
+  $("#btn-print-comp").onclick = () => imprimirDocumentoGn();
   $("#btn-dl-comp").onclick = () => descargarArticuloPrint("#art-comp-print", nomArchivo);
   $("#btn-volver-comp").onclick = () => volverPantallaAnterior("#/ventas");
   $("#btn-nc")?.addEventListener("click", () => {
@@ -13228,7 +13241,7 @@ async function vistaReciboCliente(id) {
       },
     })}
     <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF».</p>`;
-  $("#btn-print-rc").onclick = () => window.print();
+  $("#btn-print-rc").onclick = () => imprimirDocumentoGn();
   $("#btn-dl-rc").onclick = () => descargarArticuloPrint("#art-recibo-print", nomArchivo);
 }
 
@@ -13272,7 +13285,7 @@ async function vistaReciboPago(id) {
         <div>Recibió<br>${esc(pago.proveedor_nombre || "")}</div>
       </div>
     </article>`;
-  $("#btn-print-recibo").onclick = () => window.print();
+  $("#btn-print-recibo").onclick = () => imprimirDocumentoGn();
 }
 
 async function vistaEmpleados(params) {
