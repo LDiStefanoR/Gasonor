@@ -11813,11 +11813,11 @@ function htmlDocGn(opts) {
   const cuitEmp = fmtCuit("30586832596");
   const iibb = "021-080347-7";
   const inicio = "20/04/1980";
-  const tel = "(0341) 464-9500/04";
-  const dir = "Dr. Riva 1215";
-  const loc = "Rosario";
-  const mail = "info@gasonorsrl.com.ar";
-  const web = "www.gasonorsrl.com.ar";
+  const tel = String(cfg.telefono || cfg.whatsapp || "3415989500").trim() || "3415989500";
+  const dir = String(cfg.direccion || "Dr. Riva 1215").trim() || "Dr. Riva 1215";
+  const loc = String(cfg.localidad || "Rosario").trim() || "Rosario";
+  const mail = String(cfg.email || "gasonor1@gmail.com").trim() || "gasonor1@gmail.com";
+  const web = String(cfg.web || "gasonorsrl.com").trim().replace(/^https?:\/\//i, "") || "gasonorsrl.com";
   const nro = fmtNroCbte(opts.numero);
   const locCli = [cliente.cp, cliente.localidad, cliente.provincia].filter(Boolean).join(" - ");
   const codigoCliArchivo = codigoClienteArchivo(cliente);
@@ -11903,7 +11903,7 @@ function htmlDocGn(opts) {
             <img src="/interno/img/membrete-logo.png" alt="GASO'NOR S.R.L." onerror="this.style.display='none';var t=this.nextElementSibling;if(t)t.hidden=false;">
             <div class="gn-logo-txt" hidden>GASO'NOR S.R.L.</div>
             <div class="gn-serv">Adecuaciones · Reparaciones · Cilindros nuevos y usados<br>Insumos para soldaduras · Venta y service de reductores de presión</div>
-            <div class="gn-contacto">Teléfonos: ${esc(tel)} · Adm. y Planta: ${esc(dir)} - ${esc(loc)}<br>E-mail: ${esc(mail)} · ${esc(web)}</div>
+            <div class="gn-contacto">Tel. / WhatsApp: ${esc(tel)} · Adm. y Planta: ${esc(dir)} - ${esc(loc)}<br>E-mail: ${esc(mail)} · ${esc(web)}</div>
             <div class="gn-iva-emp">I.V.A. RESPONSABLE INSCRIPTO</div>
           </div>
           <div class="gn-box gn-letra-box">

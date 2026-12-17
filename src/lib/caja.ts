@@ -139,6 +139,18 @@ export async function ensureCaja() {
   try {
     await run("INSERT OR IGNORE INTO comprobante_series (tipo, siguiente) VALUES ('presupuesto', 1)");
   } catch { /* ok */ }
+  for (const [k, v] of [
+    ["web", "gasonorsrl.com"],
+    ["email", "gasonor1@gmail.com"],
+    ["telefono", "3415989500"],
+  ] as const) {
+    try {
+      await run(
+        "INSERT INTO config (clave, valor) VALUES (?, ?) ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor",
+        [k, v],
+      );
+    } catch { /* tabla config aún no existe */ }
+  }
   try {
     const row = await one("SELECT valor FROM config WHERE clave=?", ["caja_schema_ver"]);
     if (String(row?.valor || "") === CAJA_SCHEMA_VER) {
@@ -395,11 +407,22 @@ export async function ensureCaja() {
   for (const [k, v] of [
     ["iibb", "021-080347-7"],
     ["inicio_actividades", "1980-04-20"],
-    ["web", "www.gasonorsrl.com.ar"],
-    ["email", "info@gasonorsrl.com.ar"],
-    ["telefono", "(0341) 464-9500/04"],
+    ["web", "gasonorsrl.com"],
+    ["email", "gasonor1@gmail.com"],
+    ["telefono", "3415989500"],
   ] as const) {
     await run("INSERT OR IGNORE INTO config (clave, valor) VALUES (?, ?)", [k, v]);
+  }
+  // Actualiza datos de contacto del membrete (aunque ya existieran valores viejos).
+  for (const [k, v] of [
+    ["web", "gasonorsrl.com"],
+    ["email", "gasonor1@gmail.com"],
+    ["telefono", "3415989500"],
+  ] as const) {
+    await run(
+      "INSERT INTO config (clave, valor) VALUES (?, ?) ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor",
+      [k, v],
+    );
   }
   await run(
     "INSERT INTO config (clave, valor) VALUES ('caja_schema_ver', ?) ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor",
