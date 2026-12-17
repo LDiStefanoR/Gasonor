@@ -137,6 +137,9 @@ export async function ensureCaja() {
     } catch { /* ok */ }
   }
   try {
+    await run("INSERT OR IGNORE INTO comprobante_series (tipo, siguiente) VALUES ('presupuesto', 1)");
+  } catch { /* ok */ }
+  try {
     const row = await one("SELECT valor FROM config WHERE clave=?", ["caja_schema_ver"]);
     if (String(row?.valor || "") === CAJA_SCHEMA_VER) {
       cajaReady = true;
@@ -340,7 +343,7 @@ export async function ensureCaja() {
     }
   }
   for (const tipo of [
-    "factura_a", "factura_b", "factura_c", "factura_x", "recibo", "remito_interno",
+    "factura_a", "factura_b", "factura_c", "factura_x", "recibo", "remito_interno", "presupuesto",
     "nota_credito_a", "nota_credito_b", "nota_credito_c",
     "nota_debito_a", "nota_debito_b", "nota_debito_c",
   ]) {
@@ -409,7 +412,7 @@ const LABELS_CBTE: Record<string, string> = {
   factura_a: "Factura A", factura_b: "Factura B", factura_c: "Factura C", factura_x: "Factura X",
   nota_credito_a: "Nota de crédito A", nota_credito_b: "Nota de crédito B", nota_credito_c: "Nota de crédito C",
   nota_debito_a: "Nota de débito A", nota_debito_b: "Nota de débito B", nota_debito_c: "Nota de débito C",
-  recibo: "Recibo", remito_interno: "Remito interno",
+  recibo: "Recibo", remito_interno: "Remito interno", presupuesto: "Presupuesto",
 };
 
 async function cfgEmpresa() {
@@ -607,7 +610,7 @@ async function aplicarTubosFactura(opts: {
 
 async function insertarComprobanteVenta(opts: {
   tipo: string;
-  vid: number;
+  vid: number | null;
   fecha: string;
   clienteId: number | null;
   clienteNombre: string;
@@ -636,6 +639,9 @@ async function insertarComprobanteVenta(opts: {
   let numero = opts.afip?.numero || 0;
   let numeroTxt = opts.afip?.numero_txt || "";
   if (!numeroTxt) {
+    try {
+      await run("INSERT OR IGNORE INTO comprobante_series (tipo, siguiente) VALUES (?, 1)", [opts.tipo]);
+    } catch { /* ok */ }
     const n = await siguienteNumeroInterno(opts.tipo);
     numero = n.numero;
     numeroTxt = n.numeroTxt;
@@ -645,6 +651,7 @@ async function insertarComprobanteVenta(opts: {
   const alic = opts.afip?.alicuota ?? (opts.tipo === "factura_a" || opts.tipo === "factura_b" ? 21 : 0);
   const condId = opts.condicionPagoId != null ? Number(opts.condicionPagoId) || null : null;
   const fechaVto = opts.fechaVencimiento || opts.fecha;
+  const ventaId = opts.vid != null && Number(opts.vid) > 0 ? Number(opts.vid) : null;
   const ins = await run(
     `INSERT INTO comprobantes (
       tipo, numero, numero_txt, fecha, cliente_id, cliente_nombre, cliente_cuit,
@@ -656,7 +663,7 @@ async function insertarComprobanteVenta(opts: {
     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [
       opts.tipo, numero, numeroTxt, opts.fecha, opts.clienteId, opts.clienteNombre, opts.clienteCuit || null,
-      opts.estado, opts.total, opts.saldo, opts.obs, opts.vid,
+      opts.estado, opts.total, opts.saldo, opts.obs, ventaId,
       opts.afip?.cae || null, opts.afip?.cae_vto || null, opts.afip?.punto_venta || null, opts.afip?.tipo_afip || null,
       opts.usuarioId, t, t,
       fechaVto, condId, 0, 0, opts.total,
@@ -1654,6 +1661,66 @@ export async function handleCaja(
     }
     await run("DELETE FROM medios_pago WHERE clave=?", [clave]);
     return json({ ok: true, borrado: true, medios: await mediosLista(true) });
+  }
+
+  if (key === "POST /api/caja/presupuesto") {
+    if (!puede(u, "admin", "cobrador")) return err("No tiene permiso para esta acción.", 403);
+    const data = (await ctx.request.json().catch(() => ({}))) as Record<string, unknown>;
+    const itemsIn = Array.isArray(data.items) ? data.items as Array<Record<string, unknown>> : [];
+    if (!itemsIn.length) return err("Sumá al menos un ítem al ticket para armar el presupuesto.");
+    const items: Array<{ descripcion: string; cantidad: number; precio: number; total: number; precio_clave?: string }> = [];
+    let total = 0;
+    for (const raw of itemsIn) {
+      const desc = String(raw.descripcion || "").trim();
+      const cant = Number(String(raw.cantidad ?? 1).toString().replace(",", "."));
+      let pu = Number(String(raw.precio ?? raw.precio_unitario ?? 0).toString().replace(",", "."));
+      let sub = Number(String(raw.total ?? raw.subtotal ?? 0).toString().replace(",", "."));
+      if (!desc) return err("Cada línea necesita descripción.");
+      if (!(cant > 0) || !Number.isFinite(cant)) return err("Cantidad inválida en una línea.");
+      if (!Number.isFinite(pu) || pu < 0) pu = 0;
+      if (!Number.isFinite(sub) || sub <= 0) sub = Math.round(cant * pu * 100) / 100;
+      if (!(sub > 0) && !(pu > 0)) return err("Indicá precio en las líneas del presupuesto.");
+      if (!(pu > 0) && sub > 0) pu = Math.round((sub / cant) * 100) / 100;
+      total += sub;
+      items.push({
+        descripcion: desc,
+        cantidad: cant,
+        precio: pu,
+        total: sub,
+        precio_clave: String(raw.precio_caja_clave || raw.precio_clave || ""),
+      });
+    }
+    total = Math.round(total * 100) / 100;
+    if (!(total > 0)) return err("El presupuesto necesita un total mayor a cero.");
+    let clienteId: number | null = data.cliente_id != null ? Number(data.cliente_id) || null : null;
+    let clienteNombre = String(data.cliente_nombre || "").trim();
+    let clienteCuit = String(data.cliente_cuit || "").trim();
+    if (clienteId) {
+      const cli = await one("SELECT * FROM clientes WHERE id=? AND activo=1", [clienteId]);
+      if (!cli) return err("Cliente inválido.");
+      clienteNombre = String(cli.nombre || clienteNombre || "");
+      clienteCuit = String(cli.cuit || clienteCuit || "");
+    }
+    if (!clienteNombre) clienteNombre = "A confirmar";
+    const obs = String(data.observaciones || data.descripcion || "Presupuesto").trim() || "Presupuesto";
+    const comp = await insertarComprobanteVenta({
+      tipo: "presupuesto",
+      vid: null,
+      fecha: hoy(),
+      clienteId,
+      clienteNombre,
+      clienteCuit,
+      total,
+      saldo: 0,
+      estado: "presupuesto",
+      obs,
+      usuarioId: Number(u.id),
+      condicionPagoId: null,
+      items,
+      afip: null,
+    });
+    if (!comp) return err("No se pudo crear el presupuesto.");
+    return json({ ok: true, comprobante: conLabel(comp) });
   }
 
   if (key === "POST /api/caja/ventas") {

@@ -1222,17 +1222,39 @@ body.es-celular .sidebar nav a[data-solo-pc="1"] { display: none !important; }
 }
 .btn-caja-fact { min-height: 40px; padding: 8px 12px; font-weight: 700; white-space: nowrap; }
 .caja-modos, .cant-rapida, .gas-grid { display: grid; gap: 8px; }
-.caja-modos { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 8px; gap: 6px; }
+.caja-modos { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 6px; gap: 6px; }
 .caja-modos .btn { min-height: 44px; font-size: .95rem; padding: 8px 6px; }
-.caja-modos .btn-os {
-  grid-column: 1 / -1;
+.caja-modos-extra {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  margin-bottom: 8px;
+  align-items: stretch;
+}
+.caja-modos-extra .btn-os {
   min-height: 44px;
   font-weight: 800;
   background: #e86a12;
   color: #fff;
   border: 0;
 }
-.caja-modos .btn-os:hover { filter: brightness(1.06); }
+.caja-modos-extra .btn-os:hover { filter: brightness(1.06); }
+.caja-modos-extra .btn-presupuesto {
+  min-height: 36px;
+  align-self: center;
+  padding: 6px 10px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  white-space: nowrap;
+  color: var(--muted);
+  border-color: var(--line);
+  background: #f7f2ea;
+}
+.caja-modos-extra .btn-presupuesto:hover {
+  color: var(--ink);
+  border-color: var(--copper);
+  background: #fff3e8;
+}
 .os-cli-row {
   display: flex;
   gap: 8px;

@@ -8319,7 +8319,10 @@ function pintarCobrar() {
         ${(c.precios || []).some((p) => Number(p.precio) > 0) ? "" : `<div class="banner-fact">Faltan los precios. Pedile al administrador que los cargue en Facturación.</div>`}
         <div class="caja-modos" id="caja-root-modos">
           ${modos.map(([id, nom]) => `<button type="button" class="btn big-soft ${c.modo === id ? "active" : ""}" data-act="modo" data-modo="${id}">${nom}</button>`).join("")}
+        </div>
+        <div class="caja-modos-extra">
           <button type="button" class="btn btn-os" data-act="orden-servicio">Orden de servicio</button>
+          <button type="button" class="btn ghost btn-presupuesto" data-act="presupuesto" title="Armar presupuesto con el ticket actual">Presupuesto</button>
         </div>
         <div class="card caja-venta" id="caja-root">
           ${htmlPanelCaja()}
@@ -8574,6 +8577,8 @@ function onCajaClick(e) {
     else confirmarClienteCajaParaCae(c.cliente).catch((e) => toast(e.message, true));
   } else if (act === "orden-servicio") {
     abrirModalOrdenServicio();
+  } else if (act === "presupuesto") {
+    crearPresupuestoCaja().catch((e) => toast(e.message, true));
   } else if (act === "gas") {
     const gas = btn.dataset.gas;
     if (gas === "acetileno" && c.modo === "gas") {
@@ -8648,6 +8653,83 @@ async function cargarChequesSalida() {
     state.caja.chequesCartera = r.cheques || [];
     if (state.caja.modo === "salida" && state.caja.medioPago === "cheque") pintarCobrar();
   } catch (err) { toast(err.message, true); }
+}
+
+async function crearPresupuestoCaja() {
+  leerCajaDom();
+  const c = state.caja;
+  if (c.modo === "salida") {
+    toast("El presupuesto se arma desde un cobro (gases / ítems), no desde una salida", true);
+    return;
+  }
+  if (c.modo === "gas" || c.modo === "regulador") {
+    const extra = lineaDesdeSeleccion();
+    if (extra) {
+      c.items = c.items || [];
+      c.items.push(extra);
+      c.gas = null;
+      c.cantidad = 1;
+      c.totalOverride = null;
+    }
+  } else if (c.modo === "general") {
+    const desc = String(c.descripcion || "").trim();
+    const tot = parseMonto(c.monto);
+    if (desc && Number.isFinite(tot) && tot > 0) {
+      c.items = c.items || [];
+      c.items.push({
+        tipo: "general",
+        gas: "",
+        descripcion: desc,
+        cantidad: 1,
+        precio: tot,
+        total: tot,
+      });
+      c.descripcion = "";
+      c.monto = "";
+    }
+  }
+  const items = c.items || [];
+  if (!items.length) {
+    toast("Sumá ítems al ticket y después tocá Presupuesto", true);
+    return;
+  }
+  const total = Math.round(items.reduce((s, it) => s + Number(it.total || 0), 0) * 100) / 100;
+  if (!(total > 0)) {
+    toast("El presupuesto necesita un total mayor a cero", true);
+    return;
+  }
+  const body = {
+    items: items.map((it) => ({
+      tipo: it.tipo || "gas",
+      gas: it.gas || "",
+      cantidad: it.cantidad,
+      descripcion: it.descripcion,
+      total: it.total,
+      precio: it.precio,
+    })),
+    total,
+    observaciones: "Presupuesto",
+  };
+  if (c.cliente?.id) {
+    body.cliente_id = c.cliente.id;
+    body.cliente_nombre = c.cliente.nombre || "";
+    body.cliente_cuit = c.cliente.cuit || "";
+  }
+  try {
+    mostrarCarga("Presupuesto", "Generando documento…", 20);
+    const r = await api("/api/caja/presupuesto", { method: "POST", body, label: "Creando presupuesto…" });
+    toast("Presupuesto " + (r.comprobante?.numero_txt || "") + " listo");
+    c.items = [];
+    c.gas = null;
+    c.cantidad = 1;
+    c.totalOverride = null;
+    pintarCobrar();
+    if (r.comprobante?.id) location.hash = "#/comprobante/" + r.comprobante.id + "/imprimir";
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    ocultarCarga();
+  }
 }
 
 async function grabarCaja() {
@@ -11547,7 +11629,7 @@ function codAfipTipo(tipo) {
     factura_a: "01", factura_b: "06", factura_c: "11", factura_x: "99",
     nota_debito_a: "02", nota_debito_b: "07", nota_debito_c: "12",
     nota_credito_a: "03", nota_credito_b: "08", nota_credito_c: "13",
-    recibo: "15", remito_interno: "91", orden_pago: "99",
+    recibo: "15", remito_interno: "91", presupuesto: "", orden_pago: "99",
   })[tipo] || "00";
 }
 
@@ -11556,7 +11638,7 @@ function letraDocTipo(tipo) {
     factura_a: "A", factura_b: "B", factura_c: "C", factura_x: "X",
     nota_debito_a: "A", nota_debito_b: "B", nota_debito_c: "C",
     nota_credito_a: "A", nota_credito_b: "B", nota_credito_c: "C",
-    recibo: "I", remito_interno: "R", orden_pago: "OP", orden_servicio: "OS",
+    recibo: "I", remito_interno: "R", presupuesto: "P", orden_pago: "OP", orden_servicio: "OS",
   })[tipo] || "X";
 }
 
@@ -11695,6 +11777,7 @@ function labelDocTipo(tipo) {
     nota_debito_c: "NOTA DE DÉBITO C",
     recibo: "RECIBO",
     remito_interno: "REMITO",
+    presupuesto: "PRESUPUESTO",
     orden_pago: "ORDEN DE PAGO",
     orden_servicio: "ORDEN DE SERVICIO",
   })[tipo] || "COMPROBANTE";
@@ -11752,8 +11835,9 @@ function htmlDocGn(opts) {
   const titulo = String(opts.titulo || labelDocTipo(tipo))
     .replace(/^FACTURA [ABCX]$/i, "FACTURA")
     .replace(/^REMITO.*/i, "REMITO")
+    .replace(/^PRESUPUESTO.*/i, "PRESUPUESTO")
     .replace(/^RECIBO.*/i, "RECIBO");
-  const copia = opts.copia || "ORIGINAL";
+  const copia = opts.copia || (tipo === "presupuesto" ? "PRESUPUESTO" : "ORIGINAL");
   let qrHtml = "";
   if (opts.cae && modo === "factura") {
     const pto = Number(String(opts.puntoVenta || nro.split("-")[0] || "").replace(/\D/g, "") || 0);
@@ -11807,7 +11891,9 @@ function htmlDocGn(opts) {
   const claseDoc = esMedicinal ? "gn-doc gn-doc--medicinal" : "gn-doc";
   const notaPie = tipo === "orden_servicio"
     ? (opts.obs || "Orden de servicio · Prueba hidráulica, cambio de gas y robinete.")
-    : "Los cilindros en comodato se entregan por 30 días corridos. Pasado dicho término se factura un nuevo cargo por cada 30 días.";
+    : tipo === "presupuesto"
+      ? "Documento no fiscal. Este presupuesto no implica compromiso de compra ni genera deuda."
+      : "Los cilindros en comodato se entregan por 30 días corridos. Pasado dicho término se factura un nuevo cargo por cada 30 días.";
   return `
     <article class="${claseDoc}" id="${esc(opts.artId || "art-comp-print")}">
       <div class="gn-marca"><img src="/interno/img/membrete-marca.png" alt=""></div>
