@@ -6756,10 +6756,11 @@ function htmlGases(tipo) {
     const minHtml = tipo === "gas" && min > 0
       ? `<button type="button" class="gas-minima" data-act="minima" data-gas="${esc(p.gas)}" title="Sumar carga mínima al ticket (${money(min)})">mín.</button>`
       : "";
+    const cod = String(p.codigo || "").trim();
     return `<div class="gas-card ${sel}" role="button" tabindex="0" data-act="gas" data-gas="${esc(p.gas)}">
       <span class="gn">${esc(nombre)}</span>
       <span class="precio">${esc(precio)}</span>
-      <small>${sub}</small>
+      <small>${cod ? `<span class="mono">${esc(cod)}</span> · ` : ""}${sub}</small>
       ${minHtml}
     </div>`;
   }).join("")}</div>`;
@@ -6780,6 +6781,8 @@ function lineaCargaMinima(gas) {
     cantidad: 1,
     precio: min,
     total: Math.round(min * 100) / 100,
+    codigo: String(p.codigo || "").trim(),
+    precio_caja_clave: p.clave || ("gas:" + gas),
   };
 }
 
@@ -7995,7 +7998,7 @@ async function vistaOrdenServicioImprimir(id) {
       modo: "factura",
       medio: o.venta_id ? "efectivo" : "",
     })}
-    <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF».</p>`;
+    <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF». Márgenes: <b>Predeterminados</b>.</p>`;
   $("#btn-print-os").onclick = () => imprimirDocumentoGn();
   $("#btn-dl-os").onclick = () => descargarArticuloPrint("#art-os-print", nomArchivo);
   $("#btn-volver-os").onclick = () => {
@@ -8197,6 +8200,8 @@ function lineaDesdeSeleccion() {
     cantidad: cant,
     precio: pu,
     total,
+    codigo: String(p.codigo || "").trim(),
+    precio_caja_clave: p.clave || ((c.modo === "regulador" ? "reg:" : "gas:") + c.gas),
   };
 }
 
@@ -8287,7 +8292,10 @@ function etiquetaMov(v) {
   if (esNcFila(v)) return `<span class="badge badge-fact">Nota de crédito</span>`;
   const cae = v.comprobante_cae || v.afip_cae || v.cae;
   const nro = v.comprobante_numero || v.afip_numero || v.numero_txt || "";
-  const ct = String(v.comprobante_tipo || "");
+  const ct = String(v.comprobante_tipo || v.tipo || "");
+  if (ct === "presupuesto" || v.estado_factura === "presupuesto") {
+    return `<span class="badge badge-presu">Presupuesto${nro ? " " + esc(nro) : ""}</span>`;
+  }
   const letra = { factura_a: "A", factura_b: "B", factura_c: "C" }[ct];
   if (cae || letra) return `<span class="badge badge-okfact">Factura ${letra || ""}${nro ? " " + esc(nro) : ""}</span>`;
   if (ct === "remito_interno") return `<span class="badge">Remito R</span>`;
@@ -8706,6 +8714,9 @@ async function crearPresupuestoCaja() {
       descripcion: it.descripcion,
       total: it.total,
       precio: it.precio,
+      precio_caja_clave: it.precio_caja_clave
+        || ((it.tipo === "regulador" ? "reg:" : it.tipo === "gas" ? "gas:" : "") + (it.gas || "")),
+      codigo: it.codigo || "",
     })),
     total,
     observaciones: "Presupuesto",
@@ -8767,6 +8778,9 @@ async function grabarCaja() {
       descripcion: it.descripcion,
       total: it.total,
       precio: it.precio,
+      precio_caja_clave: it.precio_caja_clave
+        || ((it.tipo === "regulador" ? "reg:" : it.tipo === "gas" ? "gas:" : "") + (it.gas || "")),
+      codigo: it.codigo || "",
     }));
     body.total = totalCaja();
     if (body.total <= 0) {
@@ -9675,11 +9689,12 @@ function abrirBuscadorArticulosFacturar() {
           hit: { kind: "tubo", raw: t, id: t.id, numero: t.numero },
         }));
       } else if (modo === "nombre") {
-        const gases = (f.precios || []).filter((p) => p.tipo === "gas" && String(p.nombre || "").toLowerCase().includes(q.toLowerCase()));
+        const gases = (f.precios || []).filter((p) => (p.tipo === "gas" || p.tipo === "regulador")
+          && String(p.nombre || "").toLowerCase().includes(q.toLowerCase()));
         const arts = await api("/api/articulos?modo=nombre&tipo=generico&q=" + encodeURIComponent(q));
         lista = [
           ...gases.slice(0, 8).map((g) => ({
-            badge: "Gas",
+            badge: g.tipo === "regulador" ? "Reg" : "Gas",
             label: g.nombre || g.gas,
             sub: g.codigo ? `Código ${g.codigo}` : "Precio de caja",
             rol: "lleno",
@@ -9694,14 +9709,14 @@ function abrirBuscadorArticulosFacturar() {
           })),
         ];
       } else {
-        const gases = (f.precios || []).filter((p) => p.tipo === "gas" && (
+        const gases = (f.precios || []).filter((p) => (p.tipo === "gas" || p.tipo === "regulador") && (
           String(p.codigo || "").toLowerCase().startsWith(q.toLowerCase())
           || String(p.gas || "").toLowerCase().startsWith(q.toLowerCase())
         ));
         const arts = await api("/api/articulos?modo=codigo&tipo=generico&q=" + encodeURIComponent(q));
         lista = [
           ...gases.slice(0, 8).map((g) => ({
-            badge: "Gas",
+            badge: g.tipo === "regulador" ? "Reg" : "Gas",
             label: g.codigo || g.gas,
             sub: g.nombre || "",
             rol: "lleno",
@@ -9813,7 +9828,8 @@ async function aplicarHitFacturar(hit, rol) {
   }
   if (hit.kind === "gas") {
     const g = hit.raw;
-    const u = String(g.unidad || "m3").toLowerCase() === "kg" ? "kg" : "m³";
+    const esReg = g.tipo === "regulador" || String(g.clave || "").startsWith("reg:");
+    const u = esReg ? "u" : (String(g.unidad || "m3").toLowerCase() === "kg" ? "kg" : "m³");
     const lista = Number(g.precio) || 0;
     const { rec } = factorCondicionFacturar(f);
     prepararLineaFacturar({
@@ -9822,6 +9838,7 @@ async function aplicarHitFacturar(hit, rol) {
       precio_lista: lista,
       precio_unitario: precioConCondicion(lista, f),
       precio_caja_clave: g.clave,
+      codigo: g.codigo || "",
       gas_slug: g.gas,
       es_tubo: false,
       nota_precio: rec
@@ -10806,7 +10823,66 @@ function nroCbteMini(v) {
   else if (t === "factura_c") lab = "FC";
   else if (t === "remito_interno") lab = "R";
   else if (t === "factura_x") lab = "FX";
+  else if (t === "presupuesto") lab = "P";
   return `<small class="cbte-mini">${esc(lab ? lab + " " + nro : nro)}</small>`;
+}
+
+/** Descarga filas de ventas como Excel (.xls legible por Excel / LibreOffice). */
+function descargarExcelVentas(filas, nombreArchivo) {
+  const cols = ["Fecha", "Hora", "Tipo", "Detalle", "Cliente", "CUIT", "Pago", "Total", "Estado", "Número", "Usuario"];
+  const escXml = (v) => String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+  const celda = (v) => {
+    if (v == null || v === "") return `<Cell><Data ss:Type="String"></Data></Cell>`;
+    if (typeof v === "number" || /^-?\d+(\.\d+)?$/.test(String(v))) {
+      return `<Cell><Data ss:Type="Number">${escXml(v)}</Data></Cell>`;
+    }
+    return `<Cell><Data ss:Type="String">${escXml(v)}</Data></Cell>`;
+  };
+  const fila = (vals) => `<Row>${vals.map(celda).join("")}</Row>`;
+  const rows = (filas || []).map((v) => {
+    const ct = String(v.comprobante_tipo || v.tipo || "");
+    const estado = ct === "presupuesto" || v.estado_factura === "presupuesto"
+      ? "Presupuesto"
+      : (v.tipo === "salida" ? "Salida" : (v.comprobante_cae || v.cae ? "Facturado" : (v.estado_factura || "Contado")));
+    return [
+      v.fecha || "",
+      v.hora || "",
+      ct || v.tipo || "",
+      v.descripcion || "",
+      v.cliente_nombre || "",
+      v.cliente_cuit || "",
+      etiquetaMedio(v.medio_pago) || "",
+      Number(v.total || 0),
+      estado,
+      v.comprobante_numero || v.numero_txt || "",
+      v.usuario_nombre || "",
+    ];
+  });
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ <Worksheet ss:Name="Ventas">
+  <Table>
+   ${fila(cols)}
+   ${rows.map(fila).join("\n   ")}
+  </Table>
+ </Worksheet>
+</Workbook>`;
+  const blob = new Blob([xml], { type: "application/vnd.ms-excel;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = nombreArchivo || `ventas-${hoyInput()}.xls`;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(a.href);
+    a.remove();
+  }, 800);
 }
 
 function volverPantallaAnterior(fallback) {
@@ -11078,12 +11154,14 @@ async function vistaFacturacion(params) {
   else if (estadosSel.includes("facturado") && !estadosSel.includes("nc") && !estadosSel.includes("caja")) comprobantes = comprobantes.filter((c) => c.cae);
   else if (estadosSel.includes("nc") && estadosSel.length === 1) comprobantes = comprobantes.filter((c) => String(c.tipo || "").startsWith("nota_credito"));
   else if (estadosSel.includes("contado") && estadosSel.length === 1) comprobantes = comprobantes.filter((c) => !c.cae && (c.tipo === "factura_x" || c.tipo === "remito_interno"));
+  else if (estadosSel.includes("presupuesto") && estadosSel.length === 1) comprobantes = comprobantes.filter((c) => c.tipo === "presupuesto");
   const mesAnt = mesAnteriorRango();
   const baseHash = { desde, hasta, estado, q: qTxt, medio, cliente: clienteF, gas: gasF, ver, prod: prodQ };
   const filtrosEstado = [
     ["caja", "Ventas de caja"],
     ["facturado", "Facturadas (con CAE)"],
     ["comprobantes", "Comprobantes"],
+    ["presupuesto", "Presupuestos"],
     ["nc", "Notas de crédito"],
     ["contado", "Contado / remito"],
     ["salida", "Salidas"],
@@ -11094,10 +11172,11 @@ async function vistaFacturacion(params) {
   const ayer = fechaOffset(-1);
   const d7 = fechaOffset(-6);
   const gasLabel = gasF === "general" ? "Otros / general" : ((gases.find((g) => g.gas === gasF) || {}).nombre || gasF);
-  const listasCsv = [
-    ["", "Todas las ventas del período", "Exporta el historial filtrado actual."],
+  const listasExp = [
+    ["", "Todo el período", "Ventas y presupuestos del rango de fechas."],
     ["facturado", "Facturadas (CAE)", "Solo comprobantes con CAE."],
     ["caja", "Ventas de caja", "Cobros sin factura electrónica."],
+    ["presupuesto", "Presupuestos", "Solo presupuestos guardados."],
     ["contado", "Contado / remito", "Ventas cobradas en negro o remito X."],
   ];
   app().innerHTML = `
@@ -11109,10 +11188,17 @@ async function vistaFacturacion(params) {
       <div class="dl-menu">
         <button type="button" class="btn secondary" id="btn-listados">⬇ Exportar ▾</button>
         <div class="dl-panel" id="dl-ventas" hidden>
-          ${listasCsv.map(([est, nom, tip]) => {
+          <div class="dl-grupo">Excel</div>
+          ${listasExp.map(([est, nom, tip]) => {
             const qq = new URLSearchParams({ desde, hasta });
             if (est) qq.set("estado", est);
-            return `<a class="dl-item" href="/api/caja/ventas.csv?${qq}" title="${esc(tip)}"><strong>${esc(nom)}</strong><small>${esc(tip)}</small></a>`;
+            return `<a class="dl-item" href="/api/caja/ventas.xlsx?${qq}" title="${esc(tip)}"><strong>${esc(nom)}</strong><small>${esc(tip)}</small></a>`;
+          }).join("")}
+          <div class="dl-grupo">CSV</div>
+          ${listasExp.map(([est, nom, tip]) => {
+            const qq = new URLSearchParams({ desde, hasta });
+            if (est) qq.set("estado", est);
+            return `<a class="dl-item" href="/api/caja/ventas.csv?${qq}" title="${esc(tip)}"><strong>${esc(nom)} · CSV</strong><small>${esc(tip)}</small></a>`;
           }).join("")}
         </div>
       </div>
@@ -11198,6 +11284,7 @@ async function vistaFacturacion(params) {
     <div class="toolbar" style="margin:8px 0">
       <button type="button" class="btn ghost" id="btn-sel-todas">Seleccionar / deseleccionar todo</button>
       <button type="button" class="btn secondary" id="btn-pdf-sel">⬇ PDF de seleccionados</button>
+      <button type="button" class="btn secondary" id="btn-excel-sel">⬇ Excel de seleccionados</button>
     </div>
     <div class="card table-wrap">
       <table>
@@ -11265,6 +11352,20 @@ async function vistaFacturacion(params) {
     if (!cids.length) { toast("Las líneas seleccionadas no tienen comprobante para PDF", true); return; }
     location.hash = "#/ventas/lote?c=" + encodeURIComponent(cids.join(","));
   });
+  $("#btn-excel-sel")?.addEventListener("click", () => {
+    const chks = [...document.querySelectorAll(".hist-chk:checked")];
+    if (!chks.length) { toast("Seleccioná al menos una línea", true); return; }
+    const porVid = Object.fromEntries((data.ventas || []).filter((v) => v.id != null).map((v) => [String(v.id), v]));
+    const porCid = Object.fromEntries((data.ventas || []).filter((v) => v.comprobante_id).map((v) => [String(v.comprobante_id), v]));
+    const filas = chks.map((chk) => {
+      const vid = chk.dataset.vid;
+      const cid = chk.dataset.cid;
+      return (vid && porVid[vid]) || (cid && porCid[cid]) || null;
+    }).filter(Boolean);
+    if (!filas.length) { toast("No se pudieron armar las filas para Excel", true); return; }
+    descargarExcelVentas(filas, `ventas-${desde}_${hasta}.xls`);
+    toast(`Excel: ${filas.length} registro(s)`);
+  });
   const dl = $("#dl-ventas");
   $("#btn-listados").onclick = (e) => {
     e.preventDefault();
@@ -11273,7 +11374,7 @@ async function vistaFacturacion(params) {
   };
   dl.addEventListener("click", (e) => e.stopPropagation());
   setTimeout(() => document.addEventListener("click", () => { dl.hidden = true; }, { once: true }), 0);
-  const porId = Object.fromEntries((data.ventas || []).map((v) => [v.id, v]));
+  const porId = Object.fromEntries((data.ventas || []).filter((v) => v.id != null).map((v) => [v.id, v]));
   document.querySelectorAll("[data-edit-v]").forEach((b) => {
     b.onclick = () => abrirEdicionVenta(porId[b.dataset.editV]);
   });
@@ -11735,9 +11836,21 @@ function htmlQrCae(url) {
 }
 
 function codigoDeItem(it) {
-  if (it.codigo) return String(it.codigo);
-  const k = String(it.precio_caja_clave || it.precio_clave || it.gas || "");
-  const part = k.includes(":") ? k.split(":")[1] : k;
+  const propio = String(it.codigo || "").trim();
+  if (propio) return propio;
+  const k = String(it.precio_caja_clave || it.precio_clave || "").trim();
+  if (k) {
+    const precios = state.caja?.precios || state.facturar?.precios || [];
+    const p = precios.find((x) => x.clave === k);
+    if (p?.codigo) return String(p.codigo).trim();
+  }
+  if (it.gas && it.tipo) {
+    const pref = it.tipo === "regulador" ? "reg:" : "gas:";
+    const precios = state.caja?.precios || state.facturar?.precios || [];
+    const p = precios.find((x) => x.clave === pref + it.gas);
+    if (p?.codigo) return String(p.codigo).trim();
+  }
+  const part = k.includes(":") ? k.split(":")[1] : (it.gas || k);
   return String(part || "").replace(/_/g, " ").toUpperCase();
 }
 
@@ -12799,14 +12912,14 @@ async function vistaConfigCaja() {
 
     <section class="card cfg-caja-sec" id="cfg-gases">
       <h2>1. Gases y precios</h2>
-      <p class="lead">Código corto para Facturar. <b>Carga mínima</b>: cantidades menores a 1 se cobran ese importe; el botón «mín.» en Cobrar suma esa línea al ticket.</p>
+      <p class="lead">Gas y regulador son productos distintos: cada uno tiene su código (ej. OXIG / REGO2). <b>Carga mínima</b>: cantidades menores a 1 se cobran ese importe; el botón «mín.» en Cobrar suma esa línea al ticket.</p>
       <form id="form-precios-caja">
         <div class="cfg-table-wrap">
           <table class="cfg-tabla">
-            <thead><tr><th>Gas</th><th>Código</th><th>Unidad</th><th>Precio</th><th>Mínima</th><th>Regulador</th><th></th></tr></thead>
+            <thead><tr><th>Gas</th><th>Cód. gas</th><th>Unidad</th><th>Precio</th><th>Mínima</th><th>Cód. reg</th><th>Precio reg</th><th></th></tr></thead>
             <tbody>
               ${gases.map((g) => {
-                const reg = precios.find((p) => p.clave === "reg:" + g.gas) || { precio: 0 };
+                const reg = precios.find((p) => p.clave === "reg:" + g.gas) || { precio: 0, codigo: "", clave: "reg:" + g.gas };
                 const u = unidadGasCaja(g) === "kg" ? "kg" : "m3";
                 return `<tr>
                   <td><strong>${esc(g.nombre)}</strong><br><small class="mono">${esc(g.gas)}</small></td>
@@ -12817,10 +12930,11 @@ async function vistaConfigCaja() {
                   </select></td>
                   <td><input name="${esc(g.clave)}" inputmode="decimal" value="${esc(g.precio)}"></td>
                   <td><input name="minimo:${esc(g.clave)}" inputmode="decimal" value="${esc(g.precio_minimo || 0)}"></td>
+                  <td><input name="codigo:${esc(reg.clave || ("reg:" + g.gas))}" value="${esc(reg.codigo || "")}" placeholder="REGO2" autocomplete="off"></td>
                   <td><input name="reg:${esc(g.gas)}" inputmode="decimal" value="${esc(reg.precio)}"></td>
                   <td><button type="button" class="btn ghost danger" data-del-gas="${esc(g.gas)}">Quitar</button></td>
                 </tr>`;
-              }).join("") || `<tr><td colspan="7" class="empty">No hay gases.</td></tr>`}
+              }).join("") || `<tr><td colspan="8" class="empty">No hay gases.</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -12829,13 +12943,14 @@ async function vistaConfigCaja() {
       <form id="form-gas-nuevo" class="grid form cfg-caja-alta">
         <h3>Agregar gas</h3>
         <div class="field"><label>Nombre</label><input name="nombre" required placeholder="Ej. Acetileno" autocomplete="off"></div>
-        <div class="field"><label>Código</label><input name="codigo" placeholder="ACET" autocomplete="off"></div>
+        <div class="field"><label>Código gas</label><input name="codigo" placeholder="ACET" autocomplete="off"></div>
+        <div class="field"><label>Código regulador</label><input name="codigo_regulador" placeholder="REGACE" autocomplete="off"></div>
         <div class="field"><label>Unidad</label>
           <select name="unidad"><option value="m3">por m³</option><option value="kg">por kg</option></select>
         </div>
         <div class="field"><label>Precio</label><input name="precio" inputmode="decimal" value="0"></div>
         <div class="field"><label>Carga mínima</label><input name="precio_minimo" inputmode="decimal" value="0"></div>
-        <div class="field"><label>Regulador</label><input name="precio_regulador" inputmode="decimal" value="0"></div>
+        <div class="field"><label>Precio regulador</label><input name="precio_regulador" inputmode="decimal" value="0"></div>
         <div class="field full"><button class="btn copper" type="submit">Agregar gas</button></div>
       </form>
     </section>
@@ -13119,7 +13234,7 @@ async function vistaVentaImprimir(id, params) {
       obs: v.descripcion || "",
       modo: esSalida ? "op" : "factura",
     })}
-    <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF».</p>`;
+    <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF». Márgenes: <b>Predeterminados</b>.</p>`;
   $("#btn-print-v").onclick = () => imprimirDocumentoGn();
   $("#btn-dl-v").onclick = () => descargarArticuloPrint("#art-venta-print", nomArchivo);
   $("#btn-volver-v").onclick = () => volverPantallaAnterior("#/ventas");
@@ -13158,7 +13273,7 @@ async function vistaComprobanteImprimir(id) {
       tipo: c.tipo,
       titulo: String(c.tipo_label || "").toUpperCase().replace(/ FACTURA/, "").replace(/^NOTA.*/, (x) => x),
       numero: c.numero_txt,
-      fechaTxt: fmtFecha(c.fecha),
+      fechaTxt: `${fmtFecha(c.fecha)}${c.creado_en && String(c.creado_en).length > 10 ? " " + String(c.creado_en).slice(11, 16) : ""}`,
       fechaIso: c.fecha,
       cliente: {
         nombre: c.cliente_nombre,
@@ -13186,7 +13301,7 @@ async function vistaComprobanteImprimir(id) {
       medio: Number(c.saldo) > 0.009 ? "" : "efectivo",
       modo: String(c.tipo || "").startsWith("recibo") ? "recibo" : "factura",
     })}
-    <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF». En el diálogo dejá márgenes en <b>Predeterminados</b> (no «Ninguno»). El QR del CAE es el de AFIP (RG 4892).</p>`;
+    <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF». Márgenes: <b>Predeterminados</b>. El QR del CAE es el de AFIP (RG 4892).</p>`;
   $("#btn-print-comp").onclick = () => imprimirDocumentoGn();
   $("#btn-dl-comp").onclick = () => descargarArticuloPrint("#art-comp-print", nomArchivo);
   $("#btn-volver-comp").onclick = () => volverPantallaAnterior("#/ventas");
@@ -13240,7 +13355,7 @@ async function vistaReciboCliente(id) {
         obs: cobro.observaciones || "",
       },
     })}
-    <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF».</p>`;
+    <p class="lead no-print">Para PDF: <b>Imprimir</b> → «Guardar como PDF». Márgenes: <b>Predeterminados</b>.</p>`;
   $("#btn-print-rc").onclick = () => imprimirDocumentoGn();
   $("#btn-dl-rc").onclick = () => descargarArticuloPrint("#art-recibo-print", nomArchivo);
 }

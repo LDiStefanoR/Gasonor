@@ -1,6 +1,7 @@
 import type { APIContext } from "astro";
 import { all, one, run } from "./db";
 import { puede, puedePermiso, type Usuario } from "./auth";
+import { ahora, hoy } from "./tiempo";
 
 function puedeOs(u: Usuario | null | undefined) {
   return puede(u, "admin", "cobrador", "despacho", "reparto") || puedePermiso(u, "cajas.ordenes_servicio");
@@ -25,16 +26,6 @@ function slugGas(nombre: string): string {
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_|_$/g, "")
     .slice(0, 40);
-}
-
-function ahora() {
-  const d = new Date();
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
-
-function hoy() {
-  return ahora().slice(0, 10);
 }
 
 function parseFecha(valor?: string | null) {
@@ -150,6 +141,24 @@ export async function ensureCaja() {
         [k, v],
       );
     } catch { /* tabla config aún no existe */ }
+  }
+  const codigosRegSeed: Record<string, string> = {
+    oxigeno: "REGO2",
+    oxigeno_medicinal: "REGOMED",
+    co2: "REGCO2",
+    nitrogeno: "REGN2",
+    argon: "REGAR",
+    athal: "REGATH",
+    helio: "REGHE",
+    acetileno: "REGACE",
+  };
+  for (const [gas, codigo] of Object.entries(codigosRegSeed)) {
+    try {
+      await run(
+        "UPDATE precios_caja SET codigo=? WHERE clave=? AND IFNULL(TRIM(codigo),'')=''",
+        [codigo, `reg:${gas}`],
+      );
+    } catch { /* ok */ }
   }
   try {
     const row = await one("SELECT valor FROM config WHERE clave=?", ["caja_schema_ver"]);
@@ -278,10 +287,26 @@ export async function ensureCaja() {
     helio: "HELIO",
     acetileno: "ACET",
   };
+  const codigosReg: Record<string, string> = {
+    oxigeno: "REGO2",
+    oxigeno_medicinal: "REGOMED",
+    co2: "REGCO2",
+    nitrogeno: "REGN2",
+    argon: "REGAR",
+    athal: "REGATH",
+    helio: "REGHE",
+    acetileno: "REGACE",
+  };
   for (const [gas, codigo] of Object.entries(codigosGas)) {
     await run(
       "UPDATE precios_caja SET codigo=? WHERE clave=? AND IFNULL(TRIM(codigo),'')=''",
       [codigo, `gas:${gas}`],
+    );
+  }
+  for (const [gas, codigo] of Object.entries(codigosReg)) {
+    await run(
+      "UPDATE precios_caja SET codigo=? WHERE clave=? AND IFNULL(TRIM(codigo),'')=''",
+      [codigo, `reg:${gas}`],
     );
   }
   await run(`CREATE TABLE IF NOT EXISTS comprobantes (
@@ -1279,6 +1304,7 @@ export async function handleCaja(
         else if (e === "comprobantes") parts.push("c.id IS NOT NULL");
         else if (e === "nc") parts.push("v.tipo LIKE 'nota_credito%'");
         else if (e === "salida") parts.push("v.tipo='salida'");
+        else if (e === "presupuesto") parts.push("1=0"); /* solo vienen de comprobantes */
       }
       if (parts.length) sql += " AND (" + parts.join(" OR ") + ")";
     }
@@ -1353,6 +1379,60 @@ export async function handleCaja(
       }
       ventas.sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)) || Number(b.id || 0) - Number(a.id || 0));
     } catch { /* ok */ }
+    try {
+      const incluirPresu = !estados.length
+        || estados.includes("presupuesto")
+        || estados.includes("comprobantes");
+      if (incluirPresu) {
+        const prefs = await all(
+          `SELECT c.id, c.tipo, c.numero_txt, c.fecha, c.creado_en, c.cliente_id, c.cliente_nombre,
+                  c.cliente_cuit, c.total, c.saldo, c.estado, c.observaciones, c.usuario_id,
+                  u.nombre AS usuario_nombre
+           FROM comprobantes c
+           LEFT JOIN usuarios u ON u.id=c.usuario_id
+           WHERE c.tipo='presupuesto' AND c.fecha>=? AND c.fecha<=?
+           ORDER BY c.fecha DESC, c.id DESC LIMIT 400`,
+          [desde, hasta],
+        );
+        for (const p of prefs) {
+          if (medioF || gasF) continue;
+          if (qTxt) {
+            const hay = `${p.numero_txt || ""} ${p.cliente_nombre || ""} ${p.observaciones || ""}`
+              .toLowerCase()
+              .includes(qTxt.toLowerCase());
+            if (!hay) continue;
+          }
+          if (cliF) {
+            const hay = `${p.cliente_nombre || ""} ${p.cliente_cuit || ""}`
+              .toLowerCase()
+              .includes(cliF.toLowerCase());
+            if (!hay) continue;
+          }
+          ventas.push({
+            id: null,
+            fecha: p.fecha,
+            hora: String(p.creado_en || "").length > 10 ? String(p.creado_en).slice(11, 16) : "",
+            tipo: "presupuesto",
+            descripcion: p.observaciones || `Presupuesto ${p.numero_txt || ""}`,
+            total: p.total,
+            medio_pago: "",
+            cliente_id: p.cliente_id,
+            cliente_nombre: p.cliente_nombre,
+            cliente_cuit: p.cliente_cuit,
+            estado_factura: "presupuesto",
+            usuario_nombre: p.usuario_nombre || "",
+            comprobante_id: p.id,
+            comprobante_tipo: "presupuesto",
+            comprobante_cae: "",
+            comprobante_numero: p.numero_txt,
+            comprobante_estado: p.estado,
+            comprobante_saldo: p.saldo,
+            nc_count: 0,
+          });
+        }
+        ventas.sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)) || Number(b.comprobante_id || b.id || 0) - Number(a.comprobante_id || a.id || 0));
+      }
+    } catch { /* ok */ }
     let porProducto: unknown[] = [];
     try {
       porProducto = await all(
@@ -1412,28 +1492,107 @@ export async function handleCaja(
     return json({ ok: true, desde, hasta, q: term, movimientos: rows });
   }
 
-  if (key === "GET /api/caja/ventas.csv") {
-    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+  if (key === "GET /api/caja/ventas.csv" || key === "GET /api/caja/ventas.xlsx") {
+    if (!puede(u, "admin", "cobrador")) return err("No tiene permiso para esta acción.", 403);
     let desde = parseFecha(q.get("desde") || q.get("fecha") || hoy());
     let hasta = parseFecha(q.get("hasta") || q.get("fecha") || desde);
     if (hasta < desde) [desde, hasta] = [hasta, desde];
-    const rows = await all(
-      `SELECT v.fecha, v.hora, v.tipo, v.descripcion, v.cantidad, v.precio_unitario, v.total,
-              IFNULL(v.medio_pago,'') AS medio_pago, v.estado_factura,
-              IFNULL(v.cliente_nombre,'') AS cliente_nombre, IFNULL(v.cliente_cuit,'') AS cliente_cuit,
-              IFNULL(u.nombre,'') AS usuario_nombre
-       FROM ventas_caja v LEFT JOIN usuarios u ON u.id=v.usuario_id
-       WHERE v.fecha>=? AND v.fecha<=? ORDER BY v.fecha, v.id`,
-      [desde, hasta],
-    );
+    const estadoExp = String(q.get("estado") || "").trim();
+    const estadosExp = estadoExp.split(",").map((s) => s.trim()).filter(Boolean);
+    const soloPresu = estadosExp.length === 1 && estadosExp.includes("presupuesto");
+    const rows: Array<Record<string, unknown>> = [];
+    if (!soloPresu) {
+      const ventasRows = await all(
+        `SELECT v.fecha, v.hora, v.tipo, v.descripcion, v.cantidad, v.precio_unitario, v.total,
+                IFNULL(v.medio_pago,'') AS medio_pago, v.estado_factura,
+                IFNULL(v.cliente_nombre,'') AS cliente_nombre, IFNULL(v.cliente_cuit,'') AS cliente_cuit,
+                IFNULL(u.nombre,'') AS usuario_nombre,
+                IFNULL(c.numero_txt,'') AS numero_txt, IFNULL(c.tipo,'') AS comprobante_tipo
+         FROM ventas_caja v
+         LEFT JOIN usuarios u ON u.id=v.usuario_id
+         LEFT JOIN comprobantes c ON c.id=(
+           SELECT MAX(x.id) FROM comprobantes x WHERE x.venta_caja_id=v.id AND x.tipo NOT LIKE 'nota_credito%'
+         )
+         WHERE v.fecha>=? AND v.fecha<=? ORDER BY v.fecha, v.id`,
+        [desde, hasta],
+      );
+      for (const r of ventasRows) {
+        if (estadosExp.includes("salida") && estadosExp.length === 1 && r.tipo !== "salida") continue;
+        if (estadosExp.includes("caja") && !estadosExp.includes("salida") && r.tipo === "salida") continue;
+        if (estadosExp.includes("facturado") && estadosExp.length === 1 && !String(r.comprobante_tipo || "").startsWith("factura_")) continue;
+        if (estadosExp.includes("contado") && estadosExp.length === 1 && r.tipo === "salida") continue;
+        rows.push(r);
+      }
+    }
+    const incluirPresu = !estadosExp.length
+      || estadosExp.includes("presupuesto")
+      || estadosExp.includes("comprobantes");
+    if (incluirPresu) {
+      const prefs = await all(
+        `SELECT c.fecha, substr(IFNULL(c.creado_en,''),12,5) AS hora, c.tipo, IFNULL(c.observaciones,'Presupuesto') AS descripcion,
+                1 AS cantidad, c.total AS precio_unitario, c.total,
+                '' AS medio_pago, 'presupuesto' AS estado_factura,
+                IFNULL(c.cliente_nombre,'') AS cliente_nombre, IFNULL(c.cliente_cuit,'') AS cliente_cuit,
+                IFNULL(u.nombre,'') AS usuario_nombre,
+                IFNULL(c.numero_txt,'') AS numero_txt, c.tipo AS comprobante_tipo
+         FROM comprobantes c
+         LEFT JOIN usuarios u ON u.id=c.usuario_id
+         WHERE c.tipo='presupuesto' AND c.fecha>=? AND c.fecha<=?
+         ORDER BY c.fecha, c.id`,
+        [desde, hasta],
+      );
+      rows.push(...prefs);
+      rows.sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
+    }
+    const cols = [
+      "fecha", "hora", "tipo", "descripcion", "cantidad", "precio_unitario", "total",
+      "medio_pago", "estado_factura", "cliente", "cuit", "numero", "usuario",
+    ];
+    const cell = (r: Record<string, unknown>) => [
+      r.fecha, r.hora, r.comprobante_tipo || r.tipo, r.descripcion, r.cantidad, r.precio_unitario, r.total,
+      r.medio_pago, r.estado_factura, r.cliente_nombre, r.cliente_cuit, r.numero_txt, r.usuario_nombre,
+    ];
+    if (key.endsWith(".xlsx")) {
+      const escXml = (v: unknown) => String(v ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+      const tipoCelda = (v: unknown) => {
+        if (v == null || v === "") return { t: "String", v: "" };
+        if (typeof v === "number" || /^-?\d+(\.\d+)?$/.test(String(v))) return { t: "Number", v: String(v) };
+        return { t: "String", v: String(v) };
+      };
+      const filaXml = (vals: unknown[]) =>
+        `<Row>${vals.map((v) => {
+          const c = tipoCelda(v);
+          return `<Cell><Data ss:Type="${c.t}">${escXml(c.v)}</Data></Cell>`;
+        }).join("")}</Row>`;
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:o="urn:schemas-microsoft-com:office:office"
+ xmlns:x="urn:schemas-microsoft-com:office:excel"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ <Worksheet ss:Name="Ventas">
+  <Table>
+   ${filaXml(cols)}
+   ${rows.map((r) => filaXml(cell(r))).join("\n   ")}
+  </Table>
+ </Worksheet>
+</Workbook>`;
+      return new Response(xml, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/vnd.ms-excel; charset=utf-8",
+          "Content-Disposition": `attachment; filename=ventas-${desde}_${hasta}.xls`,
+        },
+      });
+    }
     const escCsv = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
     const lines = [
-      ["fecha", "hora", "tipo", "descripcion", "cantidad", "precio_unitario", "total", "medio_pago", "estado_factura", "cliente", "cuit", "usuario"].join(";"),
-      ...rows.map((r) =>
-        [r.fecha, r.hora, r.tipo, r.descripcion, r.cantidad, r.precio_unitario, r.total, r.medio_pago, r.estado_factura, r.cliente_nombre, r.cliente_cuit, r.usuario_nombre]
-          .map(escCsv)
-          .join(";"),
-      ),
+      cols.join(";"),
+      ...rows.map((r) => cell(r).map(escCsv).join(";")),
     ];
     const body = "\ufeff" + lines.join("\n");
     return new Response(body, {
@@ -1484,6 +1643,16 @@ export async function handleCaja(
         }
       }
     }
+    const codigos = (data.codigos || {}) as Record<string, unknown>;
+    if (codigos && typeof codigos === "object") {
+      for (const [clave, valor] of Object.entries(codigos)) {
+        if (!clave.startsWith("gas:") && !clave.startsWith("reg:")) continue;
+        const exists = await one("SELECT 1 AS n FROM precios_caja WHERE clave=?", [clave]);
+        if (!exists) continue;
+        const codigo = String(valor || "").trim().toUpperCase().slice(0, 24);
+        await run("UPDATE precios_caja SET codigo=? WHERE clave=?", [codigo || null, clave]);
+      }
+    }
     for (const [claveRaw, precio] of pares) {
       const clave = String(claveRaw || "");
       if (clave.startsWith("unidad:") || clave.startsWith("minimo:") || clave.startsWith("codigo:")) continue;
@@ -1530,13 +1699,17 @@ export async function handleCaja(
     if (existe) return err(`Ya existe el gas «${clave}».`);
     const maxOrd = await one("SELECT COALESCE(MAX(orden),0) AS m FROM precios_caja WHERE tipo='gas'");
     const orden = Number(maxOrd?.m || 0) + 1;
+    const codigoGas = String(data.codigo || "").trim().toUpperCase().slice(0, 24)
+      || clave.replace(/_/g, "").slice(0, 8).toUpperCase();
+    const codigoReg = String(data.codigo_regulador || "").trim().toUpperCase().slice(0, 24)
+      || (`REG${clave.replace(/[^a-z0-9]/gi, "").slice(0, 6)}`).toUpperCase();
     await run(
-      "INSERT INTO precios_caja (clave, nombre, tipo, precio, unidad, orden, precio_minimo) VALUES (?,?,?,?,?,?,?)",
-      [`gas:${clave}`, nombre, "gas", precio, unidad, orden, precioMin],
+      "INSERT INTO precios_caja (clave, nombre, tipo, precio, unidad, orden, precio_minimo, codigo) VALUES (?,?,?,?,?,?,?,?)",
+      [`gas:${clave}`, nombre, "gas", precio, unidad, orden, precioMin, codigoGas],
     );
     await run(
-      "INSERT INTO precios_caja (clave, nombre, tipo, precio, unidad, orden) VALUES (?,?,?,?,?,?)",
-      [`reg:${clave}`, `Regulador ${nombre}`, "regulador", precioReg, "u", orden],
+      "INSERT INTO precios_caja (clave, nombre, tipo, precio, unidad, orden, codigo) VALUES (?,?,?,?,?,?,?)",
+      [`reg:${clave}`, `Regulador ${nombre}`, "regulador", precioReg, "u", orden, codigoReg],
     );
     return json({ ok: true, clave, precios: await preciosLista() });
   }
@@ -1705,12 +1878,20 @@ export async function handleCaja(
       if (!(sub > 0) && !(pu > 0)) return err("Indicá precio en las líneas del presupuesto.");
       if (!(pu > 0) && sub > 0) pu = Math.round((sub / cant) * 100) / 100;
       total += sub;
+      let precioClave = String(raw.precio_caja_clave || raw.precio_clave || "").trim();
+      if (!precioClave) {
+        const tipoIt = String(raw.tipo || "").trim();
+        const g = String(raw.gas || "").trim().toLowerCase();
+        if (g && (tipoIt === "gas" || tipoIt === "regulador")) {
+          precioClave = `${tipoIt === "regulador" ? "reg" : "gas"}:${g}`;
+        }
+      }
       items.push({
         descripcion: desc,
         cantidad: cant,
         precio: pu,
         total: sub,
-        precio_clave: String(raw.precio_caja_clave || raw.precio_clave || ""),
+        precio_clave: precioClave,
       });
     }
     total = Math.round(total * 100) / 100;

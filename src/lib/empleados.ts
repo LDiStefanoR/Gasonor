@@ -1,16 +1,7 @@
 import type { APIContext } from "astro";
 import { all, one, run } from "./db";
 import { puede, type Usuario } from "./auth";
-
-function ahora() {
-  const d = new Date();
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
-
-function hoy() {
-  return ahora().slice(0, 10);
-}
+import { ahora, hoy } from "./tiempo";
 
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {

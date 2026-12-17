@@ -1,6 +1,7 @@
 import { all, count, one, run } from "./db";
 import { hashPassword } from "./auth";
 import { permisosPorPerfil, serializarPermisos } from "./permisos";
+import { ahora } from "./tiempo";
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS config (
@@ -140,12 +141,6 @@ CREATE INDEX IF NOT EXISTS idx_mov_fecha ON movimientos(fecha);
 
 const SCHEMA_VER = "18";
 let ready = false;
-
-function ahora() {
-  const d = new Date();
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
 
 export async function ensureSchema() {
   if (ready) return;

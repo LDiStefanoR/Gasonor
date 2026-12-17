@@ -1761,6 +1761,7 @@ body.es-celular .sidebar nav a[data-solo-pc="1"] { display: none !important; }
 .badge-ultima { background: #8a5a12; color: #fff; }
 .badge-fact { background: #f6e4b8; color: #7a5200; }
 .badge-okfact { background: #d8eedf; color: #21553a; }
+.badge-presu { background: #e4ecf8; color: #1d4a72; }
 .badge-warn-rep { background: #fde8c8; color: #8a4b00; font-weight: 700; }
 .badge-salida { background: #f8d6d6; color: #7a1f1f; }
 tr.fila-facturar { background: #fff4d6; }
@@ -2078,6 +2079,14 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
 .dl-item:hover { background: #f4efe6; }
 .dl-item strong { display: block; }
 .dl-item small { color: var(--muted); line-height: 1.35; }
+.dl-grupo {
+  padding: 8px 12px 4px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
 .cal-grid {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
@@ -2137,10 +2146,13 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
 .fiscal-switch .on { background: #1a3a32; color: #fff; }
 
 @media print {
-  /* Márgenes de hoja: el diálogo de impresión debe usar «Márgenes: Predeterminados». */
+  /*
+   * Márgenes de hoja vía @page. En el diálogo: «Predeterminados»
+   * (así Chrome usa estos valores; «Ninguno» los anula).
+   */
   @page {
     size: A4 portrait;
-    margin: 12mm 14mm;
+    margin: 10mm 12mm;
   }
 
   .sidebar, .topbar, .toolbar, .tabs, .no-print, .btn-menu, .quick-row,
@@ -2185,15 +2197,17 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
   }
 
   /*
-   * No forzar «una sola hoja» con page-break-inside:avoid en todo el documento:
-   * Chrome comprime/recorta el preview y se pierden márgenes.
+   * Una hoja A4 completa: el cuerpo crece y el pie (nota + firmas + total)
+   * queda abajo, sin blancos raros ni recortes.
    */
   .gn-doc {
     position: relative !important;
-    display: block !important;
+    display: flex !important;
+    flex-direction: column !important;
     max-width: none !important;
     width: auto !important;
-    min-height: 0 !important;
+    /* 297mm − 10mm − 10mm de @page */
+    min-height: 277mm !important;
     height: auto !important;
     margin: 0 !important;
     padding: 0 !important;
@@ -2214,10 +2228,11 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
   }
 
   .gn-front {
-    display: block !important;
+    display: flex !important;
+    flex-direction: column !important;
     position: relative !important;
     z-index: 1 !important;
-    flex: none !important;
+    flex: 1 1 auto !important;
     min-height: 0 !important;
     height: auto !important;
     overflow: visible !important;
@@ -2228,10 +2243,12 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
     grid-template-columns: 1.35fr 52px 1fr !important;
     gap: 6px !important;
     margin-bottom: 6px !important;
+    flex: 0 0 auto !important;
     page-break-inside: avoid !important;
   }
   .gn-cli {
     margin-bottom: 6px !important;
+    flex: 0 0 auto !important;
     page-break-inside: avoid !important;
   }
   .gn-emisor, .gn-letra-box, .gn-docdatos { min-height: 0 !important; }
@@ -2239,8 +2256,9 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
 
   .gn-items-wrap {
     position: relative !important;
-    display: block !important;
-    flex: none !important;
+    display: flex !important;
+    flex-direction: column !important;
+    flex: 1 1 auto !important;
     min-height: 0 !important;
     height: auto !important;
     padding: 6px 8px 8px !important;
@@ -2248,13 +2266,13 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
     page-break-inside: auto !important;
   }
 
-  /* Pie y nota en flujo normal (evita solape y recortes). */
+  /* Nota + cajas de firma al pie del área de ítems. */
   .gn-nota-com {
     position: static !important;
     left: auto !important;
     right: auto !important;
     bottom: auto !important;
-    margin: 10px 0 8px !important;
+    margin: auto 0 6px !important;
     display: block !important;
   }
   .gn-pie-boxes {
@@ -2262,10 +2280,11 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
     left: auto !important;
     right: auto !important;
     bottom: auto !important;
-    margin: 0 0 6px !important;
+    margin: 0 !important;
     gap: 6px !important;
     display: grid !important;
     grid-template-columns: 1fr 1.1fr 1.15fr !important;
+    flex: 0 0 auto !important;
     page-break-inside: avoid !important;
   }
   .gn-mini {
@@ -2275,7 +2294,8 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
   }
   .gn-foot {
     display: grid !important;
-    margin-top: 8px !important;
+    margin-top: 6px !important;
+    flex: 0 0 auto !important;
     page-break-inside: avoid !important;
   }
   .gn-marca {

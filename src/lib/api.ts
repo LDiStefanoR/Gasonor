@@ -20,6 +20,7 @@ import { ensureProspeccion, handleProspeccion } from "./prospeccion";
 import { ensureEmpleo, handleEmpleo } from "./empleo";
 import { ensureEmpleados, handleEmpleados } from "./empleados";
 import { ensureWebAnalytics, handleWebAnalytics } from "./webAnalytics";
+import { ahora, hoy } from "./tiempo";
 
 const ESTADOS = ["vacio", "en_planta", "cargado", "en_cliente"] as const;
 const CAMPOS_REPARTO = ["direccion", "telefono", "localidad", "tubos"] as const;
@@ -59,16 +60,6 @@ function claseProveedor(v: unknown): string | null {
   const s = texto(v).toLowerCase();
   if (s === "planta" || s === "generico") return s;
   return null;
-}
-
-function ahora() {
-  const d = new Date();
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
-
-function hoy() {
-  return ahora().slice(0, 10);
 }
 
 function parseFecha(valor?: string | null) {

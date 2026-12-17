@@ -2,18 +2,9 @@ import type { APIContext } from "astro";
 import { all, one, run } from "./db";
 import { puede, puedePermiso, type Usuario } from "./auth";
 import { mensajeLead } from "../data/site";
+import { ahora as ahoraIso, hoy as hoyFecha } from "./tiempo";
 
 const WA_CLAVE = "web_wa_mensaje";
-
-function ahoraIso() {
-  const d = new Date();
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
-
-function hoyFecha() {
-  return ahoraIso().slice(0, 10);
-}
 
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {

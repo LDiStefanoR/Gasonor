@@ -10,6 +10,7 @@ import { open, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import forge from "node-forge";
 import { all, one, run } from "./db";
+import { ahora } from "./tiempo";
 
 try {
   dns.setDefaultResultOrder("ipv4first");
@@ -289,7 +290,12 @@ function postSoap(url: string, body: string, soapAction: string): Promise<string
 }
 
 function arNow() {
-  return new Date(Date.now() - 3 * 60 * 60 * 1000);
+  // Fecha “local AR” como UTC components para armar el ticket AFIP.
+  const s = ahora(); // YYYY-MM-DD HH:MM:SS
+  const [fd, fh] = s.split(" ");
+  const [y, m, d] = fd.split("-").map(Number);
+  const [hh, mm, ss] = fh.split(":").map(Number);
+  return new Date(Date.UTC(y, m - 1, d, hh, mm, ss));
 }
 
 function fmtIsoAr(d: Date) {
