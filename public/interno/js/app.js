@@ -10885,9 +10885,17 @@ function descargarExcelVentas(filas, nombreArchivo) {
   }, 800);
 }
 
+let ultimaPantallaNoImpresion = "";
+function registrarPantallaParaVolver() {
+  const h = location.hash || "";
+  if (!h || /\/imprimir(\?|$)/.test(h)) return;
+  ultimaPantallaNoImpresion = h;
+}
+
 function volverPantallaAnterior(fallback) {
-  if (window.history.length > 1) window.history.back();
-  else location.hash = fallback || "#/ventas";
+  const destino = ultimaPantallaNoImpresion || fallback || "#/ventas";
+  if (location.hash === destino) route();
+  else location.hash = destino;
 }
 
 function hashVentas(f) {
@@ -12009,11 +12017,11 @@ function htmlDocGn(opts) {
       : "Los cilindros en comodato se entregan por 30 días corridos. Pasado dicho término se factura un nuevo cargo por cada 30 días.";
   return `
     <article class="${claseDoc}" id="${esc(opts.artId || "art-comp-print")}">
-      <div class="gn-marca"><img src="/interno/img/membrete-marca.png" alt=""></div>
+      <div class="gn-marca"><img src="/interno/img/membrete-marca${esMedicinal ? "-medicinal" : ""}.png" alt=""></div>
       <div class="gn-front">
         <div class="gn-top">
           <div class="gn-box gn-emisor">
-            <img src="/interno/img/membrete-logo.png" alt="GASO'NOR S.R.L." onerror="this.style.display='none';var t=this.nextElementSibling;if(t)t.hidden=false;">
+            <img src="/interno/img/membrete-logo${esMedicinal ? "-medicinal" : ""}.png" alt="GASO'NOR S.R.L." onerror="this.style.display='none';var t=this.nextElementSibling;if(t)t.hidden=false;">
             <div class="gn-logo-txt" hidden>GASO'NOR S.R.L.</div>
             <div class="gn-serv">Adecuaciones · Reparaciones · Cilindros nuevos y usados<br>Insumos para soldaduras · Venta y service de reductores de presión</div>
             <div class="gn-contacto">Tel. / WhatsApp: ${esc(tel)} · Adm. y Planta: ${esc(dir)} - ${esc(loc)}<br>E-mail: ${esc(mail)} · ${esc(web)}</div>
@@ -13170,7 +13178,7 @@ async function vistaVentaImprimir(id, params) {
   const data = await api("/api/caja/ventas/" + id + "/imprimir");
   const v = data.venta || {};
   if (data.comprobante && data.comprobante.id && params.get("forzar") !== "1") {
-    location.hash = "#/comprobante/" + data.comprobante.id + "/imprimir";
+    location.replace("#/comprobante/" + data.comprobante.id + "/imprimir");
     return;
   }
   const esSalida = v.tipo === "salida" || data.doc === "orden_pago";
@@ -13181,7 +13189,7 @@ async function vistaVentaImprimir(id, params) {
         body: { tipo: "factura_x", fiscal: "interno" },
       });
       if (r2.comprobante?.id) {
-        location.hash = "#/comprobante/" + r2.comprobante.id + "/imprimir";
+        location.replace("#/comprobante/" + r2.comprobante.id + "/imprimir");
         return;
       }
     } catch (e) { /* sigue plantilla local */ }
@@ -14179,6 +14187,7 @@ async function vistaTrabajoCandidato(id) {
 let routeGen = 0;
 
 async function route() {
+  registrarPantallaParaVolver();
   const my = ++routeGen;
   const { path: pathHash } = parseHash();
   const seccionHash = (pathHash.split("/").filter(Boolean)[0] || "inicio");

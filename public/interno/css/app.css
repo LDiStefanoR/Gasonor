@@ -2220,12 +2220,6 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
     print-color-adjust: exact !important;
   }
   .gn-doc--medicinal { padding: 0 !important; }
-  .gn-doc--medicinal .gn-emisor img,
-  .gn-doc--medicinal .gn-marca img {
-    filter: hue-rotate(95deg) saturate(1.15) brightness(0.98) contrast(1.05) !important;
-    -webkit-print-color-adjust: exact !important;
-    print-color-adjust: exact !important;
-  }
 
   .gn-front {
     display: flex !important;
@@ -2251,6 +2245,7 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
     flex: 0 0 auto !important;
     page-break-inside: avoid !important;
   }
+  .gn-box { padding: 10px 12px !important; }
   .gn-emisor, .gn-letra-box, .gn-docdatos { min-height: 0 !important; }
   .gn-emisor img { max-width: 240px !important; width: 88% !important; height: auto !important; }
 
@@ -2261,7 +2256,7 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
     flex: 1 1 auto !important;
     min-height: 0 !important;
     height: auto !important;
-    padding: 6px 8px 8px !important;
+    padding: 10px 12px 10px !important;
     overflow: visible !important;
     page-break-inside: auto !important;
   }
@@ -2289,7 +2284,7 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
   }
   .gn-mini {
     min-height: 52px !important;
-    padding: 5px 6px !important;
+    padding: 7px 9px !important;
     font-size: 10px !important;
   }
   .gn-foot {
@@ -2333,14 +2328,6 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
   font-size: 13px;
   /* Antes laterales quedaban en 12px (solo subió el top). Ahora abren a 22px. */
   padding: 22px 22px 16px;
-}
-/* Logo/cruz y marca de agua: azul del PNG → verde medicinal */
-.gn-doc--medicinal .gn-emisor img,
-.gn-doc--medicinal .gn-marca img {
-  filter: hue-rotate(95deg) saturate(1.15) brightness(0.98) contrast(1.05);
-  -webkit-print-color-adjust: exact;
-  print-color-adjust: exact;
-  color-adjust: exact;
 }
 .gn-doc--medicinal .gn-serv,
 .gn-doc--medicinal .gn-contacto { font-size: 9px; }
@@ -2408,7 +2395,7 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
 .gn-box {
   border: 2px solid var(--gn);
   border-radius: 16px;
-  padding: 8px 10px;
+  padding: 12px 14px;
 }
 .gn-emisor {
   display: flex;
@@ -2495,7 +2482,7 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
   border: 2px solid var(--gn);
   border-radius: 16px;
   min-height: 390px;
-  padding: 10px 12px 120px;
+  padding: 14px 16px 124px;
   position: relative;
   margin-bottom: 8px;
   flex: 1 1 auto;
@@ -2561,7 +2548,7 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
   border: 2px solid var(--gn);
   border-radius: 8px;
   min-height: 78px;
-  padding: 6px 8px;
+  padding: 9px 11px;
   color: var(--gn);
   font-size: 11px;
   font-weight: 700;
