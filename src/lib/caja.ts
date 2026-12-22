@@ -2,6 +2,7 @@ import type { APIContext } from "astro";
 import { all, one, run } from "./db";
 import { puede, puedePermiso, type Usuario } from "./auth";
 import { ahora, hoy } from "./tiempo";
+import { armarLibroIva, armarLibroIvaDigitalArca, nombreLibroIva } from "./libroIva";
 
 function puedeOs(u: Usuario | null | undefined) {
   return puede(u, "admin", "cobrador", "despacho", "reparto") || puedePermiso(u, "cajas.ordenes_servicio");
@@ -475,6 +476,35 @@ async function cfgEmpresa() {
 function conLabel(row: Record<string, unknown> | null) {
   if (!row) return row;
   return { ...row, tipo_label: LABELS_CBTE[String(row.tipo || "")] || String(row.tipo || "") };
+}
+
+function claveFacturaTipo(facturaTipo: string) {
+  const t = String(facturaTipo || "").trim().toLowerCase();
+  if (t === "ri" || t === "a" || t === "responsable_inscripto" || t === "responsable inscripto") return "ri";
+  if (t === "exento") return "exento";
+  if (t === "c" || t === "monotributo") return "c";
+  if (t === "b") return "b";
+  if (t === "x") return "x";
+  return t;
+}
+
+function rubroCliente(valor: unknown) {
+  return String(valor || "").trim().toLowerCase() === "medicinal" ? "medicinal" : "industrial";
+}
+
+async function puntoVentaDeRubro(rubro: string) {
+  const rows = await all("SELECT clave, valor FROM config");
+  const map: Record<string, string> = {};
+  for (const r of rows) map[String(r.clave)] = String(r.valor ?? "");
+  if (rubro === "medicinal") {
+    const n = parseInt(String(map.afip_pto_vta_medicinal || "").trim(), 10);
+    if (!Number.isFinite(n) || n < 1) {
+      return { error: "Falta el punto de venta medicinal en Datos de la empresa. Se da de alta en ARCA como factura electrónica por web service." };
+    }
+    return { pto: n };
+  }
+  const n = parseInt(String(map.afip_pto_vta || "1").trim(), 10);
+  return { pto: Number.isFinite(n) && n > 0 ? n : 1 };
 }
 
 function tipoCbteDeFicha(facturaTipo: string, fiscalBlanco: boolean, doc: string) {
@@ -1604,6 +1634,40 @@ export async function handleCaja(
     });
   }
 
+  if (key === "GET /api/caja/libro-iva") {
+    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    let desde = parseFecha(q.get("desde") || `${hoy().slice(0, 8)}01`);
+    let hasta = parseFecha(q.get("hasta") || hoy());
+    if (hasta < desde) [desde, hasta] = [hasta, desde];
+    const cuerpo = await armarLibroIva(desde, hasta);
+    if (!cuerpo) return err("No hay facturas con CAE en ese período.");
+    const nombre = nombreLibroIva(desde, hasta);
+    return new Response(cuerpo, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${nombre}"`,
+      },
+    });
+  }
+
+  if (key === "GET /api/caja/libro-iva-arca") {
+    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    let desde = parseFecha(q.get("desde") || `${hoy().slice(0, 8)}01`);
+    let hasta = parseFecha(q.get("hasta") || hoy());
+    if (hasta < desde) [desde, hasta] = [hasta, desde];
+    const pack = await armarLibroIvaDigitalArca(desde, hasta);
+    if (!pack.resumen.ventas && !pack.resumen.compras) {
+      return err("No hay comprobantes de ventas con CAE ni compras en ese período.");
+    }
+    return json({
+      ok: true,
+      desde,
+      hasta,
+      ...pack,
+    });
+  }
+
   if (key === "PUT /api/caja/precios") {
     if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
     const data = (await ctx.request.json().catch(() => ({}))) as Record<string, unknown>;
@@ -2131,6 +2195,7 @@ export async function handleCaja(
 
     let estado = "no";
     let clienteFacturaTipo = "";
+    let clienteRubro = "industrial";
     const nuevo = data.cliente_nuevo && typeof data.cliente_nuevo === "object"
       ? (data.cliente_nuevo as Record<string, unknown>)
       : null;
@@ -2142,6 +2207,7 @@ export async function handleCaja(
       cliente_nombre = String(cli!.nombre || "");
       cliente_cuit = String(cli!.cuit || "");
       clienteFacturaTipo = String(cli!.factura_tipo || "");
+      clienteRubro = rubroCliente(cli!.rubro);
     } else if (data.cliente_id) {
       const cid = Number(data.cliente_id);
       if (Number.isFinite(cid)) {
@@ -2151,6 +2217,7 @@ export async function handleCaja(
         cliente_nombre = String(cli.nombre || "");
         cliente_cuit = String(cli.cuit || "");
         clienteFacturaTipo = String(cli.factura_tipo || "");
+        clienteRubro = rubroCliente(cli.rubro);
       }
     }
     // Override de letra A/B/C confirmada en el popup de Caja
@@ -2199,9 +2266,12 @@ export async function handleCaja(
     } | null = null;
     if (quiereAfip) {
       try {
+        const pv = await puntoVentaDeRubro(clienteRubro);
+        if (pv.error || !pv.pto) return err(pv.error || "Falta el punto de venta.");
         const { emitirAfip } = await import("./afip");
         afipComp = await emitirAfip({
           tipo: cbte,
+          pto: pv.pto,
           cliente: { cuit: cliente_cuit, nombre: cliente_nombre, factura_tipo: clienteFacturaTipo },
           fecha: hoy(),
           total,
@@ -2783,9 +2853,12 @@ export async function handleCaja(
 
     if (quiereAfip && ["factura_a", "factura_b", "factura_c"].includes(tipo)) {
       try {
+        const pv = await puntoVentaDeRubro(rubroCliente(cli.rubro));
+        if (pv.error || !pv.pto) return err(pv.error || "Falta el punto de venta.");
         const { emitirAfip, AfipError } = await import("./afip");
         const af = await emitirAfip({
           tipo,
+          pto: pv.pto,
           cliente: {
             cuit: String(cli.cuit || ""),
             nombre: String(cli.nombre || ""),
@@ -3074,8 +3147,10 @@ export async function handleCaja(
     const fecha = hoy();
     if (fiscal === "afip") {
       try {
+        const ptoNc = parseInt(String(orig.punto_venta_afip || "").trim(), 10);
         const af = await emitirAfip({
           tipo: tipoNc,
+          pto: Number.isFinite(ptoNc) && ptoNc > 0 ? ptoNc : undefined,
           cliente: {
             cuit: String(orig.cliente_cuit || ""),
             nombre: String(orig.cliente_nombre || ""),
