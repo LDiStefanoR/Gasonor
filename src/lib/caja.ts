@@ -1318,9 +1318,11 @@ export async function handleCaja(
         c.id AS comprobante_id, c.tipo AS comprobante_tipo, c.cae AS comprobante_cae,
         c.numero_txt AS comprobante_numero, c.estado AS comprobante_estado,
         c.saldo AS comprobante_saldo, c.asoc_id AS comprobante_asoc,
+        c.punto_venta_afip AS comprobante_pto, cl.rubro AS cliente_rubro,
         (SELECT COUNT(*) FROM comprobantes n WHERE n.asoc_id=c.id AND n.tipo LIKE 'nota_credito%') AS nc_count
       FROM ventas_caja v
       LEFT JOIN usuarios u ON u.id=v.usuario_id
+      LEFT JOIN clientes cl ON cl.id=v.cliente_id
       LEFT JOIN comprobantes c ON c.id=(
         SELECT MAX(x.id) FROM comprobantes x
         WHERE x.venta_caja_id=v.id
@@ -1340,6 +1342,8 @@ export async function handleCaja(
         else if (e === "nc") parts.push("v.tipo LIKE 'nota_credito%'");
         else if (e === "salida") parts.push("v.tipo='salida'");
         else if (e === "presupuesto") parts.push("1=0"); /* solo vienen de comprobantes */
+        else if (e === "cuenta") parts.push("(IFNULL(v.medio_pago,'')='cuenta_corriente' OR IFNULL(c.saldo,0)>0.009)");
+        else if (e === "recibo") parts.push("1=0"); /* vienen de cobros */
       }
       if (parts.length) sql += " AND (" + parts.join(" OR ") + ")";
     }
@@ -1367,12 +1371,17 @@ export async function handleCaja(
     } else if (gasF === "general") {
       sql += " AND (v.gas IS NULL OR TRIM(v.gas)='')";
     }
+    const ptoF = parseInt(String(q.get("pto") || "").replace(/\D/g, ""), 10) || 0;
+    if (ptoF) {
+      sql += " AND CAST(IFNULL(c.punto_venta_afip,'0') AS INTEGER)=?";
+      args.push(ptoF);
+    }
     sql += " ORDER BY v.fecha DESC, v.id DESC LIMIT 400";
     const ventas = await all(sql, args);
     try {
       const huerfanas = await all(
         `SELECT c.id, c.tipo, c.numero_txt, c.fecha, c.cliente_id, c.cliente_nombre, c.cliente_cuit,
-                c.total, c.saldo, c.cae, c.estado, c.asoc_id, c.venta_caja_id
+                c.total, c.saldo, c.cae, c.estado, c.asoc_id, c.venta_caja_id, c.punto_venta_afip
          FROM comprobantes c
          WHERE c.tipo LIKE 'nota_credito%' AND c.fecha>=? AND c.fecha<=?
            AND NOT EXISTS (
@@ -1381,6 +1390,7 @@ export async function handleCaja(
         [desde, hasta],
       );
       for (const n of huerfanas) {
+        if (ptoF && Number(n.punto_venta_afip || 0) !== ptoF) continue;
         if (estados.length) {
           const quiereNc = estados.includes("nc") || estados.includes("comprobantes");
           const quiereFac = estados.includes("facturado") && n.cae;
@@ -1409,6 +1419,7 @@ export async function handleCaja(
           comprobante_estado: n.estado,
           comprobante_saldo: n.saldo,
           comprobante_asoc: n.asoc_id,
+          comprobante_pto: n.punto_venta_afip,
           nc_count: 0,
         });
       }
@@ -1430,7 +1441,7 @@ export async function handleCaja(
           [desde, hasta],
         );
         for (const p of prefs) {
-          if (medioF || gasF) continue;
+          if (medioF || gasF || ptoF) continue;
           if (qTxt) {
             const hay = `${p.numero_txt || ""} ${p.cliente_nombre || ""} ${p.observaciones || ""}`
               .toLowerCase()
@@ -1466,6 +1477,46 @@ export async function handleCaja(
           });
         }
         ventas.sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)) || Number(b.comprobante_id || b.id || 0) - Number(a.comprobante_id || a.id || 0));
+      }
+    } catch { /* ok */ }
+    try {
+      const incluirRecibos = (!estados.length || estados.includes("recibo")) && !gasF && !ptoF;
+      if (incluirRecibos) {
+        const recibos = await all(
+          `SELECT r.*, us.nombre AS usuario_nombre
+           FROM cobros r
+           LEFT JOIN usuarios us ON us.id=r.usuario_id
+           WHERE r.fecha>=? AND r.fecha<=?
+           ORDER BY r.fecha DESC, r.id DESC LIMIT 400`,
+          [desde, hasta],
+        );
+        for (const r of recibos) {
+          if (medioF && String(r.medio_pago || "efectivo").toLowerCase() !== medioF) continue;
+          const texto = `${r.numero_txt || ""} ${r.cliente_nombre || ""} ${r.cliente_cuit || ""} ${r.observaciones || ""}`.toLowerCase();
+          if (qTxt && !texto.includes(qTxt.toLowerCase())) continue;
+          if (cliF && !texto.includes(cliF.toLowerCase())) continue;
+          ventas.push({
+            id: null,
+            cobro_id: r.id,
+            fecha: r.fecha,
+            hora: r.hora || "",
+            tipo: "recibo",
+            descripcion: `Recibo ${r.numero_txt || ""}${r.observaciones ? " · " + r.observaciones : ""}`,
+            total: r.total,
+            medio_pago: r.medio_pago,
+            cliente_id: r.cliente_id,
+            cliente_nombre: r.cliente_nombre,
+            cliente_cuit: r.cliente_cuit,
+            estado_factura: "recibo",
+            usuario_nombre: r.usuario_nombre || "",
+            comprobante_id: null,
+            comprobante_tipo: "recibo",
+            comprobante_numero: r.numero_txt,
+            nc_count: 0,
+          });
+        }
+        ventas.sort((a, b) => String(b.fecha).localeCompare(String(a.fecha))
+          || String(b.hora || "").localeCompare(String(a.hora || "")));
       }
     } catch { /* ok */ }
     let porProducto: unknown[] = [];

@@ -1672,6 +1672,18 @@ body.es-celular .sidebar nav a[data-solo-pc="1"] { display: none !important; }
   margin: 4px 0;
 }
 .cae-mini input { width: 1rem; height: 1rem; }
+.doc-opciones { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0; }
+.doc-opciones .cae-mini { margin: 0; }
+.doc-opt {
+  font-size: .85rem;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink, #1d2a24);
+}
+.doc-opt.on { background: #e7f6ee; border-color: #1a7a3c; color: #0f5a2a; }
 .cae-aviso { font-size: .88rem; }
 .os-alta { margin: 12px 0; padding: 14px 16px; }
 .os-alta h3 { margin: 0 0 10px; font-size: 1.08rem; color: var(--forest); }
@@ -1766,6 +1778,11 @@ body.es-celular .sidebar nav a[data-solo-pc="1"] { display: none !important; }
 .badge-salida { background: #f8d6d6; color: #7a1f1f; }
 tr.fila-facturar { background: #fff4d6; }
 tr.fila-facturado { background: #e7f6ee; }
+tr.fila-medicinal { background: #cfeed8; }
+tr.fila-medicinal td:first-child { box-shadow: inset 4px 0 0 #1a7a3c; }
+tr.fila-recibo { background: #8fd6a2; }
+tr.fila-recibo td:first-child { box-shadow: inset 4px 0 0 #0f5a2a; }
+.badge-recibo { background: #0f5a2a; color: #fff; }
 tr.fila-salida { background: #fdecec; }
 tr.fila-nc, tr.fila-anulado { background: #fff3b0; }
 .menu-3p { position: relative; display: inline-block; }

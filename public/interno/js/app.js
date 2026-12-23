@@ -7166,11 +7166,16 @@ function htmlFacturarCaja() {
   if (state.caja.modo === "salida") return "";
   const f = state.caja.fiscal || "negro";
   const cli = state.caja.cliente;
+  const remitoCli = f !== "blanco" && !!cli;
   return `
-    <label class="cae-mini">
-      <input type="checkbox" id="caja-cae" ${f === "blanco" ? "checked" : ""}>
-      Factura con CAE
-    </label>
+    <div class="doc-opciones">
+      <label class="cae-mini">
+        <input type="checkbox" id="caja-cae" ${f === "blanco" ? "checked" : ""}>
+        Factura con CAE
+      </label>
+      <button type="button" class="btn doc-opt ${remitoCli ? "on" : ""}" data-act="remito-cli">Remito a cliente</button>
+      <button type="button" class="btn doc-opt" data-act="presupuesto-cli">Presupuesto a cliente</button>
+    </div>
     ${f === "blanco" ? `
       <div class="fiscal-blanco-row">
         ${htmlClienteResumen()}
@@ -7188,8 +7193,8 @@ function htmlFacturarCaja() {
           </div>
           <button type="button" class="btn ghost" data-act="abrir-cli">Cambiar</button>
           <button type="button" class="btn ghost" data-act="quitar-cli">Quitar</button>
-        </div>` : `<button type="button" class="btn secondary btn-cli-popup" data-act="abrir-cli">Elegir cliente (opcional)</button>`}
-        <p class="lead" style="margin:0">Sale <b>Remito</b>${cli ? ` a nombre de <b>${esc(cli.nombre)}</b>` : " (venta en negro)"}. Con el botón <b>Presupuesto</b> sale un presupuesto${cli ? " con este cliente" : ""}.</p>
+        </div>` : ""}
+        <p class="lead" style="margin:0">Sale <b>Remito</b>${cli ? ` a nombre de <b>${esc(cli.nombre)}</b>` : " sin cliente (venta en negro)"}. Con <b>Presupuesto a cliente</b> sale un presupuesto${cli ? " con este cliente" : " con el cliente que elijas"}.</p>
       </div>`}
   `;
 }
@@ -8304,6 +8309,7 @@ function esNcFila(v) {
 
 function etiquetaMov(v) {
   if (v.tipo === "salida") return `<span class="badge badge-salida">Salida</span>`;
+  if (v.tipo === "recibo") return `<span class="badge badge-recibo">Recibo ${esc(v.comprobante_numero || "")}</span>`;
   if (Number(v.anulada) || v.comprobante_estado === "anulado" || Number(v.nc_count)) return `<span class="badge badge-fact">Anulada</span>`;
   if (esNcFila(v)) return `<span class="badge badge-fact">Nota de crédito</span>`;
   const cae = v.comprobante_cae || v.afip_cae || v.cae;
@@ -8608,6 +8614,28 @@ function onCajaClick(e) {
     abrirModalOrdenServicio();
   } else if (act === "presupuesto") {
     crearPresupuestoCaja().catch((e) => toast(e.message, true));
+  } else if (act === "remito-cli" || act === "presupuesto-cli") {
+    leerCajaDom();
+    c.fiscal = "negro";
+    c.facturar = false;
+    c.doc = "remito_interno";
+    c.tipo_cbte = "";
+    pintarCobrar();
+    const esPresu = act === "presupuesto-cli";
+    abrirModalClienteCobrar({
+      titulo: esPresu ? "Presupuesto · elegir cliente" : "Remito · elegir cliente",
+      confirmarFactura: false,
+      onPick: (cli) => {
+        aplicarClienteCaja(cli);
+        cerrarModal();
+        pintarCobrar();
+        if (esPresu) {
+          crearPresupuestoCaja().catch((e) => toast(e.message, true));
+        } else {
+          toast(`Remito a nombre de ${cli.nombre}: cargá el ticket y tocá Cobrar`);
+        }
+      },
+    });
   } else if (act === "gas") {
     const gas = btn.dataset.gas;
     if (gas === "acetileno" && c.modo === "gas") {
@@ -10814,14 +10842,33 @@ function abrirEndoso(id) {
   };
 }
 
+function esFilaMedicinal(v) {
+  const ptoMed = Number(String(state.config?.afip_pto_vta_medicinal || "").replace(/\D/g, "") || 0);
+  const pto = Number(String(v.comprobante_pto || "").replace(/\D/g, "") || 0);
+  if (pto) return ptoMed > 0 && pto === ptoMed;
+  return String(v.cliente_rubro || "").toLowerCase() === "medicinal";
+}
+
 function claseFilaVenta(v) {
   if (v.tipo === "salida") return "fila-salida";
+  if (v.tipo === "recibo") return "fila-recibo";
   if (esNcFila(v) || Number(v.anulada) || v.comprobante_estado === "anulado" || Number(v.nc_count)) return "fila-nc";
+  if (esFilaMedicinal(v)) return "fila-medicinal";
   if (v.comprobante_cae || v.afip_cae || v.cae) return "fila-facturado";
   return "";
 }
 
 function htmlMenuVenta(v) {
+  if (v.tipo === "recibo") {
+    return `
+    <details class="menu-3p">
+      <summary title="Más opciones">⋯</summary>
+      <div class="menu-3p-panel">
+        <a href="#/recibo-cliente/${v.cobro_id}">📄 Recibo</a>
+        ${v.cliente_id ? `<a href="#/deudas?cliente_id=${v.cliente_id}">Cuenta corriente</a>` : ""}
+      </div>
+    </details>`;
+  }
   const cid = v.comprobante_id || v.id_comprobante;
   const tipoFc = String(v.comprobante_tipo || v.tipo || "");
   const fiscal = ["factura_a", "factura_b", "factura_c"].includes(tipoFc) && (v.comprobante_cae || v.cae);
@@ -10941,6 +10988,7 @@ function hashVentas(f) {
   if (f.panel) p.set("panel", f.panel);
   if (f.ver) p.set("ver", f.ver);
   if (f.prod) p.set("prod", f.prod);
+  if (f.pto) p.set("pto", f.pto);
   return "#/ventas?" + p.toString();
 }
 const hashFacturacion = hashVentas;
@@ -11168,8 +11216,12 @@ async function vistaFacturacion(params) {
   const panel = params.get("panel") || "";
   const ver = params.get("ver") || "todo";
   const prodQ = params.get("prod") || "";
+  const ptoF = params.get("pto") || "";
+  const ptoInd = String(state.config?.afip_pto_vta || "").replace(/\D/g, "");
+  const ptoMed = String(state.config?.afip_pto_vta_medicinal || "").replace(/\D/g, "");
   const q = new URLSearchParams({ desde, hasta });
   if (estado) q.set("estado", estado);
+  if (ptoF) q.set("pto", ptoF);
   if (qTxt) q.set("q", qTxt);
   if (medio) q.set("medio", medio);
   if (clienteF) q.set("cliente", clienteF);
@@ -11193,10 +11245,12 @@ async function vistaFacturacion(params) {
   else if (estadosSel.includes("contado") && estadosSel.length === 1) comprobantes = comprobantes.filter((c) => !c.cae && (c.tipo === "factura_x" || c.tipo === "remito_interno"));
   else if (estadosSel.includes("presupuesto") && estadosSel.length === 1) comprobantes = comprobantes.filter((c) => c.tipo === "presupuesto");
   const mesAnt = mesAnteriorRango();
-  const baseHash = { desde, hasta, estado, q: qTxt, medio, cliente: clienteF, gas: gasF, ver, prod: prodQ };
+  const baseHash = { desde, hasta, estado, q: qTxt, medio, cliente: clienteF, gas: gasF, ver, prod: prodQ, pto: ptoF };
   const filtrosEstado = [
     ["caja", "Ventas de caja"],
     ["facturado", "Facturadas (con CAE)"],
+    ["cuenta", "Cuenta corriente"],
+    ["recibo", "Recibos (pagos)"],
     ["comprobantes", "Comprobantes"],
     ["presupuesto", "Presupuestos"],
     ["nc", "Notas de crédito"],
@@ -11308,8 +11362,15 @@ async function vistaFacturacion(params) {
       <div class="field"><label>Pago</label>
         <select name="medio">
           <option value="">Todos</option>
-          ${[["efectivo","Efectivo"],["transferencia","Transfer."],["tarjeta","Tarjeta"],["cheque","Cheque"],["echeq","ECHEQ"]].map(([k,n]) =>
+          ${[["efectivo","Efectivo"],["transferencia","Transfer."],["tarjeta","Tarjeta"],["cheque","Cheque"],["echeq","ECHEQ"],["cuenta_corriente","Cuenta corriente"]].map(([k,n]) =>
             `<option value="${k}" ${medio === k ? "selected" : ""}>${n}</option>`).join("")}
+        </select>
+      </div>
+      <div class="field"><label>Punto de venta</label>
+        <select name="pto">
+          <option value="">Todos</option>
+          ${ptoInd ? `<option value="${esc(ptoInd)}" ${ptoF === ptoInd ? "selected" : ""}>${esc(ptoInd)} · Industrial</option>` : ""}
+          ${ptoMed ? `<option value="${esc(ptoMed)}" ${ptoF === ptoMed ? "selected" : ""}>${esc(ptoMed)} · Medicinal</option>` : ""}
         </select>
       </div>
       <input type="hidden" name="gas" value="${esc(gasF)}">
@@ -11332,7 +11393,7 @@ async function vistaFacturacion(params) {
         <tbody>
           ${(data.ventas || []).map((v) => `
             <tr class="${claseFilaVenta(v)}">
-              <td><input type="checkbox" class="hist-chk" checked data-total="${v.tipo === "salida" ? -Number(v.total || 0) : Number(v.total || 0)}" data-cid="${v.comprobante_id || ""}" data-vid="${v.id || ""}"></td>
+              <td><input type="checkbox" class="hist-chk" ${v.tipo === "recibo" ? "" : "checked"} data-total="${v.tipo === "salida" ? -Number(v.total || 0) : Number(v.total || 0)}" data-cid="${v.comprobante_id || ""}" data-vid="${v.id || ""}"></td>
               <td class="mono">${fmtFecha(v.fecha)} ${esc(v.hora || "")}</td>
               <td>${esc(v.descripcion)}</td>
               <td>${esc(v.cliente_nombre || "—")}</td>
