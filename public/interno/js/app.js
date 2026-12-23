@@ -6605,6 +6605,7 @@ function mediosPagoDisponibles(modo) {
 function htmlMedioPago() {
   const c = state.caja;
   const medios = mediosPagoDisponibles(c.modo);
+  if (c.modo !== "salida" && c.cliente?.id) medios.push(["cuenta_corriente", "Cuenta corriente"]);
   return `
     <div class="caja-medios-inline">
       ${medios.map(([id, nom]) => `
@@ -7049,6 +7050,10 @@ function aplicarClienteCaja(cli, extras = {}) {
     : (cli.condicion_pago_id || state.caja.condicion_pago_id || "");
   if (cbte) state.caja.cbte = cbte;
   state.caja.tipo_cbte = cbte || state.caja.tipo_cbte || "";
+  const condId = state.caja.condicion_pago_id;
+  const cond = condId ? (state.caja.condiciones || []).find((x) => String(x.id) === String(condId)) : null;
+  if (cond && esGeneraDeudaCond(cond)) state.caja.medioPago = "cuenta_corriente";
+  else if (state.caja.medioPago === "cuenta_corriente") state.caja.medioPago = "efectivo";
 }
 
 /** Popup: confirmar condición de pago y letra A/B/C al facturar con CAE desde Caja. */
@@ -7174,7 +7179,18 @@ function htmlFacturarCaja() {
           : `Elegí el cliente: se abre un popup para confirmar condición y Factura A / B / C.`}</p>
         ${!cli ? `<button type="button" class="btn ghost btn-cli-popup" data-act="abrir-cli">Elegir cliente</button>` : ""}
       </div>
-    ` : `<p class="lead" style="margin:0">Sale <b>Remito X</b> (venta en negro).</p>`}
+    ` : `
+      <div class="fiscal-blanco-row">
+        ${cli ? `<div class="cliente-elegido">
+          <div>
+            <strong>${cli.codigo ? esc(cli.codigo) + " · " : ""}${esc(cli.nombre)}</strong>
+            <br><small>${esc(cli.cuit || "")}</small>
+          </div>
+          <button type="button" class="btn ghost" data-act="abrir-cli">Cambiar</button>
+          <button type="button" class="btn ghost" data-act="quitar-cli">Quitar</button>
+        </div>` : `<button type="button" class="btn secondary btn-cli-popup" data-act="abrir-cli">Elegir cliente (opcional)</button>`}
+        <p class="lead" style="margin:0">Sale <b>Remito</b>${cli ? ` a nombre de <b>${esc(cli.nombre)}</b>` : " (venta en negro)"}. Con el botón <b>Presupuesto</b> sale un presupuesto${cli ? " con este cliente" : ""}.</p>
+      </div>`}
   `;
 }
 
@@ -8580,6 +8596,11 @@ function onCajaClick(e) {
     abrirModalClienteCobrar({
       confirmarFactura: c.fiscal === "blanco" || c.facturar,
     });
+  } else if (act === "quitar-cli") {
+    c.cliente = null;
+    c.condicion_pago_id = "";
+    if (c.medioPago === "cuenta_corriente") c.medioPago = "efectivo";
+    pintarCobrar();
   } else if (act === "confirmar-cae") {
     if (!c.cliente) abrirModalClienteCobrar({ confirmarFactura: true });
     else confirmarClienteCajaParaCae(c.cliente).catch((e) => toast(e.message, true));
@@ -8809,6 +8830,10 @@ async function grabarCaja() {
     body.total = tot;
   }
   if (c.cliente) body.cliente_id = c.cliente.id;
+  if (!body.facturar && c.cliente) {
+    if (c.condicion_pago_id) body.condicion_pago_id = Number(c.condicion_pago_id);
+    else if (c.cliente.condicion_pago_id) body.condicion_pago_id = Number(c.cliente.condicion_pago_id);
+  }
   if (body.facturar) {
     if (!c.cliente) {
       if (!confirm("No hay cliente cargado. La factura con CAE se emitirá a consumidor final. ¿Continuar?")) return;
@@ -8839,9 +8864,11 @@ async function grabarCaja() {
     const ventasPrev = c.ventas || [];
     const preciosPrev = c.precios || [];
     const mediosPrev = c.medios || [];
+    const condsPrev = c.condiciones || [];
     state.caja = cajaInicial();
     state.caja.modo = modo;
-    state.caja.medioPago = medio || "efectivo";
+    state.caja.medioPago = medio && medio !== "cuenta_corriente" ? medio : "efectivo";
+    state.caja.condiciones = condsPrev;
     state.caja.ultimaId = r.venta?.id || null;
     state.caja.precios = preciosPrev;
     state.caja.medios = mediosPrev;
@@ -8867,9 +8894,10 @@ async function vistaCobrar() {
   setNav("cobrar");
   const prev = state.caja || cajaInicial();
   const hastaHoy = hoyInput();
-  const [data, alertas] = await Promise.all([
+  const [data, alertas, condsRes] = await Promise.all([
     api("/api/caja/ventas?desde=" + hastaHoy + "&hasta=" + hastaHoy, { label: "Cargando cobros de hoy…" }),
     api("/api/caja/alertas", { silent: true }).catch(() => ({ alertas: [] })),
+    api("/api/caja/condiciones", { silent: true }).catch(() => ({ condiciones: [] })),
   ]);
   state.caja = {
     ...cajaInicial(),
@@ -8884,6 +8912,7 @@ async function vistaCobrar() {
     resumen: data.resumen || {},
     recientes: data.recientes || [],
     alertas: alertas.alertas || [],
+    condiciones: condsRes.condiciones || [],
   };
   pintarCobrar();
 }

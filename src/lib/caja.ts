@@ -56,7 +56,7 @@ function parseGeneraDeuda(v: unknown): boolean {
   return s === "true" || s === "si" || s === "sí" || s === "cuenta";
 }
 
-const CAJA_SCHEMA_VER = "11";
+const CAJA_SCHEMA_VER = "12";
 let cajaReady = false;
 
 /** Precio de carga mínima (cantidades < 1 m³/kg). */
@@ -366,6 +366,7 @@ export async function ensureCaja() {
     activo INTEGER NOT NULL DEFAULT 1,
     creado_en TEXT
   )`);
+  try { await run("ALTER TABLE condiciones_pago ADD COLUMN borrado INTEGER NOT NULL DEFAULT 0"); } catch { /* ok */ }
   const nCond = await one("SELECT COUNT(*) AS n FROM condiciones_pago");
   if (!Number(nCond?.n || 0)) {
     const t = ahora();
@@ -375,8 +376,9 @@ export async function ensureCaja() {
       ["Cuenta corriente con recargo 5%", 1, 30, 5, 0],
     ] as const) {
       await run(
-        "INSERT INTO condiciones_pago (nombre, genera_deuda, plazo_dias, recargo_pct, descuento_pct, activo, creado_en) VALUES (?,?,?,?,?,1,?)",
-        [...row, t],
+        `INSERT INTO condiciones_pago (nombre, genera_deuda, plazo_dias, recargo_pct, descuento_pct, activo, creado_en)
+         SELECT ?,?,?,?,?,1,? WHERE NOT EXISTS (SELECT 1 FROM condiciones_pago WHERE nombre=?)`,
+        [...row, t, row[0]],
       );
     }
   }
@@ -863,6 +865,7 @@ async function resumenCaja(desde: string, hasta: string) {
   let facturado = 0;
   let nPara = 0;
   const porMedio = { efectivo: 0, transferencia: 0, tarjeta: 0, cheque: 0, echeq: 0 };
+  let aCuenta = 0;
   for (const r of grupos) {
     const s = Number(r.s || 0);
     if (String(r.tipo) === "salida") {
@@ -873,7 +876,8 @@ async function resumenCaja(desde: string, hasta: string) {
     const signed = esNotaCreditoTipo(String(r.tipo)) ? -Math.abs(s) : s;
     ventas += signed;
     const medio = String(r.medio || "efectivo");
-    if (medio in porMedio) porMedio[medio as keyof typeof porMedio] += signed;
+    if (medio === "cuenta_corriente") aCuenta += signed;
+    else if (medio in porMedio) porMedio[medio as keyof typeof porMedio] += signed;
   }
   const facRow = await one(
     `SELECT COALESCE(SUM(v.total),0) AS s
@@ -892,7 +896,8 @@ async function resumenCaja(desde: string, hasta: string) {
   return {
     ventas: Math.round(ventas * 100) / 100,
     salidas: Math.round(salidas * 100) / 100,
-    en_caja: Math.round((ventas - salidas) * 100) / 100,
+    en_caja: Math.round((ventas - aCuenta - salidas) * 100) / 100,
+    a_cuenta: Math.round(aCuenta * 100) / 100,
     efectivo: Math.round(porMedio.efectivo * 100) / 100,
     transferencia: Math.round(porMedio.transferencia * 100) / 100,
     tarjeta: Math.round(porMedio.tarjeta * 100) / 100,
@@ -2199,6 +2204,7 @@ export async function handleCaja(
     const nuevo = data.cliente_nuevo && typeof data.cliente_nuevo === "object"
       ? (data.cliente_nuevo as Record<string, unknown>)
       : null;
+    const clienteElegido = Boolean(nuevo || Number(data.cliente_id));
     if (nuevo) {
       const created = await crearClienteCaja(nuevo);
       if (created.error) return err(created.error);
@@ -2384,12 +2390,9 @@ export async function handleCaja(
         condId = cliRow?.condicion_pago_id != null ? Number(cliRow.condicion_pago_id) || null : null;
       }
       const cond = condId ? await one("SELECT * FROM condiciones_pago WHERE id=?", [condId]) : null;
-      // Si ya se cobró con efectivo/transf/tarjeta/cheque, no genera deuda aunque la condición diga cta. cte.
-      const medioContado = !["cuenta_corriente", "cuenta", "cc"].includes(String(medio_pago || "").toLowerCase());
-      const esCuenta = fiscalBlanco
-        && !!cond
-        && parseGeneraDeuda(cond.genera_deuda)
-        && !medioContado;
+      // Deuda solo con un cliente real y el medio "Cuenta corriente"; efectivo/transf/etc. = cobrado.
+      const medioCuenta = ["cuenta_corriente", "cuenta", "cc"].includes(String(medio_pago || "").toLowerCase());
+      const esCuenta = clienteElegido && medioCuenta;
       let fechaVto = hoy();
       if (esCuenta) {
         const plazo = Number(cond?.plazo_dias || 0);
@@ -2685,7 +2688,7 @@ export async function handleCaja(
       `SELECT c.cliente_id, MAX(c.cliente_nombre) AS cliente_nombre,
               COALESCE(SUM(c.saldo),0) AS saldo, MIN(c.fecha) AS desde
        FROM comprobantes c
-       WHERE c.saldo > 0.009 AND c.tipo LIKE 'factura%'
+       WHERE c.saldo > 0.009 AND (c.tipo LIKE 'factura%' OR c.tipo='remito_interno')
        GROUP BY c.cliente_id
        ORDER BY saldo DESC LIMIT 20`,
     );
@@ -2707,7 +2710,7 @@ export async function handleCaja(
               COALESCE(SUM(c.saldo),0) AS saldo, MIN(c.fecha) AS desde,
               COUNT(*) AS n_comprobantes
        FROM comprobantes c
-       WHERE c.saldo > 0.009 AND c.tipo LIKE 'factura%'
+       WHERE c.saldo > 0.009 AND (c.tipo LIKE 'factura%' OR c.tipo='remito_interno')
        GROUP BY c.cliente_id
        ORDER BY saldo DESC`,
     );
@@ -3288,8 +3291,8 @@ export async function handleCaja(
     const todos = ctx.url.searchParams.get("todos") === "1";
     const rows = await all(
       todos
-        ? "SELECT * FROM condiciones_pago ORDER BY id"
-        : "SELECT * FROM condiciones_pago WHERE activo=1 ORDER BY id",
+        ? "SELECT * FROM condiciones_pago WHERE IFNULL(borrado,0)=0 ORDER BY id"
+        : "SELECT * FROM condiciones_pago WHERE activo=1 AND IFNULL(borrado,0)=0 ORDER BY id",
     );
     return json({ ok: true, condiciones: rows });
   }
@@ -3299,6 +3302,11 @@ export async function handleCaja(
     const data = (await ctx.request.json().catch(() => ({}))) as Record<string, unknown>;
     const nombre = String(data.nombre || "").trim();
     if (!nombre) return err("Poné el nombre de la condición (sale en la factura).");
+    const repetida = await one(
+      "SELECT id FROM condiciones_pago WHERE LOWER(TRIM(nombre))=LOWER(?) AND IFNULL(borrado,0)=0",
+      [nombre],
+    );
+    if (repetida) return err("Ya existe una condición con ese nombre.");
     const genera = parseGeneraDeuda(data.genera_deuda);
     const plazo = Math.max(0, Math.round(Number(data.plazo_dias) || 0));
     const recargo = Math.max(0, Number(String(data.recargo_pct ?? 0).replace(",", ".")) || 0);
@@ -3362,14 +3370,13 @@ export async function handleCaja(
       "SELECT COUNT(*) AS n FROM clientes WHERE condicion_pago_id=?",
       [id],
     );
-    if (Number(enUso?.n || 0) > 0 || Number(enClientes?.n || 0) > 0) {
-      await run("UPDATE condiciones_pago SET activo=0 WHERE id=?", [id]);
-      return json({
-        ok: true,
-        condicion: await one("SELECT * FROM condiciones_pago WHERE id=?", [id]),
-        desactivada: true,
-        mensaje: "Está en uso: se desactivó en lugar de borrarla.",
-      });
+    if (Number(enClientes?.n || 0) > 0) {
+      await run("UPDATE clientes SET condicion_pago_id=NULL WHERE condicion_pago_id=?", [id]);
+    }
+    if (Number(enUso?.n || 0) > 0) {
+      // Las facturas viejas siguen mostrando el nombre; deja de aparecer en listas y al facturar.
+      await run("UPDATE condiciones_pago SET activo=0, borrado=1 WHERE id=?", [id]);
+      return json({ ok: true, borrada: true });
     }
     await run("DELETE FROM condiciones_pago WHERE id=?", [id]);
     return json({ ok: true, borrada: true });

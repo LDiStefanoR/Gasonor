@@ -840,7 +840,7 @@ async function handleApiInner(ctx: APIContext) {
     );
     const deudas = await all(
       `SELECT * FROM comprobantes
-       WHERE cliente_id=? AND saldo>0.009 AND tipo LIKE 'factura%'
+       WHERE cliente_id=? AND saldo>0.009 AND (tipo LIKE 'factura%' OR tipo='remito_interno')
        ORDER BY fecha DESC, id DESC`,
       [cid],
     );
