@@ -1102,11 +1102,6 @@ async function vistaTubos(params) {
   return vistaCatalogo(params);
 }
 
-async function vistaArticulos(params) {
-  if (!params.get("tipo")) params.set("tipo", params.get("tipo") || "");
-  return vistaCatalogo(params);
-}
-
 function codProvItem(it) {
   if (it.kind === "generico") return it.codigo_proveedor || "—";
   return it.codigo_proveedor || it.articulo_codigo_proveedor || "—";
@@ -1304,9 +1299,23 @@ function modalEditarCatalogoItem(it, onSaved) {
       <div class="field full toolbar">
         <button class="btn copper" type="submit">Guardar cambios</button>
         ${!esGen ? `<a class="btn ghost" href="#/tubo/${it.id}">Ver ficha completa</a>` : ""}
+        <button type="button" class="btn danger" id="btn-del-item">${esGen ? "Eliminar artículo" : "Dar de baja el tubo"}</button>
       </div>
     </form>
     <div id="aviso-cambio-estado" class="aviso-salida-planta" hidden></div>`);
+  $("#btn-del-item").onclick = async () => {
+    const pregunta = esGen
+      ? `¿Eliminar el artículo ${it.codigo}? Ya no se va a poder usar. Lo facturado queda igual.`
+      : `¿Dar de baja el tubo ${it.numero}? Sale de circulación; su historial se conserva.`;
+    if (!confirm(pregunta)) return;
+    try {
+      if (esGen) await api("/api/articulos/" + it.id, { method: "DELETE" });
+      else await api("/api/tubos/" + it.id, { method: "PUT", body: { activo: 0 } });
+      cerrarModal();
+      toast(esGen ? "Artículo eliminado" : "Tubo dado de baja");
+      if (onSaved) await onSaved();
+    } catch (err) { toast(err.message, true); }
+  };
 
   let listaProveedores = [];
   const syncPlanta = () => {
@@ -1587,8 +1596,156 @@ async function vistaCatalogoResumen() {
     </div>
     <div class="toolbar" style="margin-top:14px">
       <a class="btn copper" href="#/catalogo?lista=1&tipo=tubo">Ver listado de tubos</a>
-      <a class="btn secondary" href="#/catalogo?lista=1&tipo=generico">Ver artículos</a>
+      <a class="btn secondary" href="#/articulos">Ver artículos (códigos)</a>
     </div>`;
+}
+
+function tipoArticuloInfo(a) {
+  if (String(a.uso || "venta") === "compra") return { clase: "art-prov", txt: "Artículo proveedor" };
+  if (Number(a.es_tubo)) return { clase: "art-tubo", txt: "Tubo con trazabilidad" };
+  return { clase: "art-simple", txt: "Artículo" };
+}
+
+function modalArticulo(a, usoNuevo, onSaved) {
+  const nuevo = !a;
+  a = a || { uso: usoNuevo || "venta", es_tubo: 0 };
+  const esCompra = String(a.uso || "venta") === "compra";
+  const tubos = Number(a.tubos || 0);
+  abrirModal(`
+    <h2 style="margin-top:0">${nuevo ? (esCompra ? "Nuevo artículo proveedor" : "Nuevo artículo") : `Editar ${esc(a.codigo)}`}</h2>
+    <p class="lead">${esCompra
+      ? "Solo aparece al cargar facturas de compra. No se puede vender ni facturar."
+      : "El código es el que se usa para facturar. Si es un tubo, cada cilindro se carga aparte con su número de trazabilidad."}</p>
+    <form id="form-art" class="grid form">
+      <div class="field"><label>Código *</label><input name="codigo" required class="mono" style="text-transform:uppercase" value="${esc(a.codigo || "")}" autocomplete="off"></div>
+      <div class="field"><label>Cód. proveedor / barras</label><input name="codigo_proveedor" value="${esc(a.codigo_proveedor && a.codigo_proveedor !== a.codigo ? a.codigo_proveedor : "")}" autocomplete="off"></div>
+      <div class="field full"><label>Descripción *</label><input name="descripcion" required value="${esc(a.descripcion || "")}" autocomplete="off"></div>
+      ${esCompra ? "" : `
+      <div class="field full"><label>Tipo</label>
+        <div class="seg" id="art-tipo">
+          <button type="button" data-tubo="0" class="${Number(a.es_tubo) ? "" : "on"}">📦 Artículo simple</button>
+          <button type="button" data-tubo="1" class="${Number(a.es_tubo) ? "on" : ""}">🟢 Tubo con trazabilidad</button>
+        </div>
+        <input type="hidden" name="es_tubo" value="${Number(a.es_tubo) ? 1 : 0}">
+        ${tubos ? `<small class="hint">Tiene ${tubos} tubo(s) cargados con este código.</small>` : ""}
+      </div>
+      <div class="field" id="art-wrap-gas" ${Number(a.es_tubo) ? "" : "hidden"}><label>Gas</label><input name="grupo" value="${esc(a.grupo || "")}" placeholder="OXIGENO, ACETILENO…" style="text-transform:uppercase"></div>`}
+      <div class="field"><label>Capacidad</label><input name="capacidad" value="${esc(a.capacidad || "")}" placeholder="Ej. 6 (m³ o kg)"></div>
+      ${htmlSelectIvaArticulo("iva_alicuota", a.iva_alicuota)}
+      <div class="field full toolbar">
+        <button class="btn copper" type="submit">${nuevo ? "Crear artículo" : "Guardar cambios"}</button>
+        ${nuevo ? "" : `<button type="button" class="btn danger" id="art-del">Eliminar artículo</button>`}
+      </div>
+    </form>`);
+  $$("#art-tipo [data-tubo]").forEach((b) => {
+    b.onclick = () => {
+      $$("#art-tipo [data-tubo]").forEach((x) => x.classList.toggle("on", x === b));
+      $("#form-art [name=es_tubo]").value = b.dataset.tubo;
+      $("#art-wrap-gas").hidden = b.dataset.tubo !== "1";
+    };
+  });
+  $("#form-art").onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = Object.fromEntries(new FormData(e.target).entries());
+    const body = {
+      codigo: String(fd.codigo || "").trim().toUpperCase(),
+      descripcion: fd.descripcion,
+      codigo_proveedor: String(fd.codigo_proveedor || "").trim() || String(fd.codigo || "").trim().toUpperCase(),
+      capacidad: fd.capacidad || "",
+      iva_alicuota: fd.iva_alicuota || "",
+      uso: esCompra ? "compra" : "venta",
+      es_tubo: esCompra ? 0 : Number(fd.es_tubo || 0),
+      activo: 1,
+    };
+    if (!esCompra) body.grupo = String(fd.grupo || "").trim().toUpperCase();
+    try {
+      if (nuevo) await api("/api/articulos", { method: "POST", body });
+      else await api("/api/articulos/" + a.id, { method: "PUT", body });
+      cerrarModal();
+      toast(nuevo ? "Artículo creado" : "Artículo guardado");
+      cargarCatalogos().catch(() => {});
+      if (onSaved) onSaved();
+    } catch (err) { toast(err.message, true); }
+  };
+  if ($("#art-del")) $("#art-del").onclick = async () => {
+    if (!confirm(`¿Eliminar el artículo ${a.codigo} · ${a.descripcion}? Ya no se va a poder usar. Lo facturado queda igual.`)) return;
+    try {
+      await api("/api/articulos/" + a.id, { method: "DELETE" });
+      cerrarModal();
+      toast("Artículo eliminado");
+      cargarCatalogos().catch(() => {});
+      if (onSaved) onSaved();
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
+async function vistaArticulos(params) {
+  const uso = params.get("uso") === "compra" ? "compra" : "venta";
+  setNav(uso === "compra" ? "catalogo-art-prov" : "catalogo-art");
+  let lista = [];
+  let total = 0;
+  const titulo = uso === "compra" ? "Artículos proveedor" : "Artículos";
+  app().innerHTML = `
+    ${htmlMigasCatalogo(titulo)}
+    <h1>${titulo}</h1>
+    <div class="tabs prov-tabs no-print">
+      <a class="${uso === "venta" ? "active" : ""}" href="#/articulos">📦 Artículos de venta</a>
+      <a class="${uso === "compra" ? "active" : ""}" href="#/articulos?uso=compra">🧾 Artículos proveedor</a>
+    </div>
+    <p class="lead">${uso === "compra"
+      ? "Lo que se le compra a los proveedores (insumos, repuestos, servicios). <b>Solo se usan al cargar una factura de compra</b>; no aparecen en ventas."
+      : "Cada artículo tiene su <b>código para facturar</b>. Los marcados como <b>tubo con trazabilidad</b> siguen siendo artículos, pero además cada cilindro se carga con su número en <a href=\"#/catalogo\">Tubos</a>."}</p>
+    <div class="toolbar no-print">
+      <div class="field" style="flex:1;min-width:240px"><label>Buscar</label>
+        <input id="art-q" type="search" placeholder="Código, descripción o gas…" autocomplete="off"></div>
+      ${uso === "venta" ? `<div class="field"><label>Tipo</label>
+        <select id="art-f-tipo"><option value="generico">Artículos simples</option><option value="tubo">Tubos con trazabilidad</option><option value="">Todos</option></select></div>` : ""}
+      <button type="button" class="btn copper" id="art-nuevo">+ ${uso === "compra" ? "Nuevo artículo proveedor" : "Nuevo artículo"}</button>
+    </div>
+    <div class="card" id="art-lista" style="margin-top:12px"></div>`;
+  const pintar = () => {
+    const vis = lista;
+    $("#art-lista").innerHTML = vis.length ? `
+      <p class="lead" style="margin:0 0 8px">${total > vis.length ? `Mostrando ${vis.length} de ${total.toLocaleString("es-AR")}: usá el buscador para encontrar el resto.` : `${vis.length} artículo(s)`}</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Código</th><th>Descripción</th><th>Tipo</th>${uso === "venta" ? "<th>Gas</th>" : ""}<th>Cap.</th><th>IVA</th>${uso === "venta" ? "<th class=\"num\">Tubos</th>" : ""}<th></th></tr></thead>
+        <tbody>${vis.map((a) => {
+          const ti = tipoArticuloInfo(a);
+          return `<tr>
+            <td class="mono"><b>${esc(a.codigo)}</b>${a.codigo_proveedor && a.codigo_proveedor !== a.codigo ? `<br><small>${esc(a.codigo_proveedor)}</small>` : ""}</td>
+            <td>${esc(a.descripcion)}</td>
+            <td><span class="art-badge ${ti.clase}">${ti.txt}</span></td>
+            ${uso === "venta" ? `<td>${esc(Number(a.es_tubo) ? (a.grupo || "—") : "—")}</td>` : ""}
+            <td>${esc(a.capacidad || "—")}</td>
+            <td class="mono">${a.iva_alicuota != null && a.iva_alicuota !== "" ? fmtAlic(a.iva_alicuota) : "<small>general</small>"}</td>
+            ${uso === "venta" ? `<td class="mono num">${Number(a.es_tubo) ? `<a href="#/catalogo?lista=1&tipo=tubo&q=${encodeURIComponent(a.codigo)}">${Number(a.tubos || 0)}</a>` : "—"}</td>` : ""}
+            <td><button type="button" class="btn secondary" data-art="${a.id}">Editar</button></td>
+          </tr>`;
+        }).join("")}</tbody>
+      </table></div>` : `<p class="empty">${($("#art-q").value || "").trim() ? "Sin coincidencias." : "Todavía no hay artículos. Creá el primero con el botón de arriba."}</p>`;
+    $$("[data-art]").forEach((b) => {
+      b.onclick = () => modalArticulo(lista.find((x) => String(x.id) === b.dataset.art), uso, cargar);
+    });
+  };
+  const cargar = async () => {
+    const u = new URLSearchParams({ uso, limit: "300", contar: "1" });
+    const tipo = $("#art-f-tipo")?.value || "";
+    if (tipo) u.set("tipo", tipo);
+    const qv = ($("#art-q").value || "").trim();
+    if (qv) u.set("q", qv);
+    try {
+      const data = await api("/api/articulos?" + u.toString());
+      lista = data.articulos || [];
+      total = Number(data.total || lista.length);
+      pintar();
+    } catch (err) { toast(err.message, true); }
+  };
+  let tq;
+  $("#art-q").oninput = () => { clearTimeout(tq); tq = setTimeout(cargar, 250); };
+  if ($("#art-f-tipo")) $("#art-f-tipo").onchange = cargar;
+  $("#art-nuevo").onclick = () => modalArticulo(null, uso, cargar);
+  $("#art-lista").innerHTML = `<p class="empty">Cargando…</p>`;
+  await cargar();
 }
 
 function htmlMigasCatalogo(actual, medio) {
@@ -1616,7 +1773,8 @@ async function vistaCatalogoInicio() {
     <h2 class="cat-hub-titulo">Productos</h2>
     <div class="cat-hub">
       ${tarjeta("#/catalogo", "🟢", "Tubos", n(r.tubos), "Cilindros que rotan entre empresa, planta y clientes.")}
-      ${tarjeta("#/catalogo?lista=1&tipo=generico", "📦", "Artículos", n(r.articulos), "Insumos y productos sin circuito de tubos. Precio e IVA propio.")}
+      ${tarjeta("#/articulos", "📦", "Artículos", n(r.articulos), "Códigos para facturar, incluidos los tipos de tubo. IVA propio.")}
+      ${tarjeta("#/articulos?uso=compra", "🧾", "Artículos proveedor", n(r.articulos_compra), "Solo para cargar facturas de compra.")}
     </div>
     <h2 class="cat-hub-titulo">Clientes y proveedores</h2>
     <div class="cat-hub">
@@ -1630,10 +1788,12 @@ async function vistaCatalogoInicio() {
       ${tarjeta("#/catalogo/mantenimiento", "⚙️", "Condiciones de pago", n(r.condiciones), "Contado, cuenta corriente y plazos que se usan al facturar.")}
     </div>
     <div class="toolbar no-print" style="margin-top:18px">
-      <button class="btn copper" type="button" id="hub-alta-art">+ Cargar tubo o artículo</button>
+      <button class="btn copper" type="button" id="hub-alta-art">+ Nuevo artículo</button>
+      <button class="btn secondary" type="button" id="hub-alta-tubo">+ Nuevo tubo</button>
       <a class="btn secondary" href="#/proveedores/nuevo">+ Cargar proveedor</a>
     </div>`;
-  $("#hub-alta-art").onclick = modalAltaCatalogo;
+  $("#hub-alta-art").onclick = () => modalArticulo(null, "venta", () => { location.hash = "#/articulos"; });
+  $("#hub-alta-tubo").onclick = modalAltaCatalogo;
 }
 
 async function vistaCatalogo(params) {
@@ -1641,38 +1801,30 @@ async function vistaCatalogo(params) {
   let aviso0 = params.get("aviso") || "";
   const tieneLista = params.get("lista") === "1" || aviso0 || params.get("q") || params.get("estado") || params.get("propiedad") || params.get("cliente") || params.get("cliente_id") || params.get("tipo");
   if (!tieneLista) return vistaCatalogoResumen();
+  if (params.get("tipo") === "generico") {
+    history.replaceState(null, "", "#/articulos");
+    return vistaArticulos(new URLSearchParams());
+  }
   const soloPlanta = false;
-  // Por defecto solo tubos: cargar genéricos junto hace más lenta la pantalla.
-  const tipo0 = soloPlanta ? "tubo" : (params.get("tipo") || "tubo");
+  const tipo0 = "tubo";
   const estado0 = soloPlanta ? "en_planta" : (params.get("estado") || "");
   const prop0 = soloPlanta ? "" : (params.get("propiedad") || "");
   const q0 = params.get("q") || "";
   const cliente0 = params.get("cliente") || params.get("cliente_id") || "";
-  const soloArt = tipo0 === "generico";
-  setNav(soloArt ? "catalogo-art" : "catalogo");
 
   app().innerHTML = `
-    ${htmlMigasCatalogo(soloArt ? "Artículos" : "Tubos", soloArt ? null : ["#/catalogo", "Resumen de tubos"])}
-    <h1>${soloArt ? "Artículos" : "Tubos"}</h1>
+    ${htmlMigasCatalogo("Listado", ["#/catalogo", "Tubos"])}
+    <h1>Tubos</h1>
     ${aviso0 ? `<p class="lead"><b>${esc(AVISOS_TUBO[aviso0] || "Filtro")}</b>. En la columna Cliente se ve dónde está cada tubo.</p>` : ""}
-    <p class="lead">${soloArt
-      ? "Insumos y productos que se venden o compran sin entrar en el circuito de tubos (reguladores, accesorios, etc.). Tocá <b>Editar</b> en una fila para cambiar precio, IVA o código."
-      : "Cilindros que rotan entre la empresa, la planta y los clientes. Tocá <b>Editar</b> en una fila para el editor individual. Marcá 2 o más para edición masiva."}</p>
+    <p class="lead">Cada cilindro con su número de trazabilidad. El código de artículo (para facturar) se administra en <a href="#/articulos">Artículos</a>. Tocá <b>Editar</b> en una fila para el editor individual; marcá 2 o más para edición masiva.</p>
     <div class="toolbar" id="cat-filtros">
-      ${soloPlanta ? "" : `<div class="field"><label>Ver</label>
-        <select id="f-tipo">
-          <option value="" ${!tipo0 ? "selected" : ""}>Tubos y artículos</option>
-          <option value="tubo" ${tipo0 === "tubo" ? "selected" : ""}>Solo tubos</option>
-          <option value="generico" ${tipo0 === "generico" ? "selected" : ""}>Solo artículos</option>
-        </select>
-      </div>
-      <div class="field" ${soloArt ? "hidden" : ""}><label>Estado</label>
+      ${soloPlanta ? "" : `<div class="field"><label>Estado</label>
         <select id="f-estado">
           <option value="">Todos</option>
           ${Object.entries(ESTADOS).map(([k, v]) => `<option value="${k}" ${estado0 === k ? "selected" : ""}>${v}</option>`).join("")}
         </select>
       </div>
-      <div class="field" ${soloArt ? "hidden" : ""}><label>Propiedad</label>
+      <div class="field"><label>Propiedad</label>
         <select id="f-prop">
           <option value="">Todas</option>
           <option value="empresa" ${prop0 === "empresa" ? "selected" : ""}>GN (Gasonor)</option>
@@ -1682,7 +1834,7 @@ async function vistaCatalogo(params) {
       <div class="field" style="flex:1;min-width:220px"><label>Buscar en tiempo real</label>
         <input id="f-q" value="${esc(q0)}" placeholder="Código, número, gas, cliente…" autocomplete="off">
       </div>
-      ${soloPlanta ? "" : `<button class="btn copper" type="button" id="btn-alta">Cargar</button>`}
+      ${soloPlanta ? "" : `<button class="btn copper" type="button" id="btn-alta">+ Nuevo tubo</button>`}
     </div>
     <div class="cat-sel-bar" id="cat-sel-bar">
       <label class="sel-all-label"><input type="checkbox" class="sel-box" id="sel-todo"> Seleccionar todo lo visible</label>
@@ -1815,12 +1967,6 @@ async function vistaCatalogo(params) {
     const el = $("#" + id);
     if (el) el.onchange = () => {
       aviso0 = "";
-      if (id === "f-tipo" && (el.value === "generico") !== soloArt) {
-        const u = recoger();
-        if (el.value === "generico") { u.delete("estado"); u.delete("propiedad"); }
-        location.hash = "#/catalogo?" + u.toString();
-        return;
-      }
       pintar().catch((e) => toast(e.message, true));
     };
   });
@@ -3231,16 +3377,8 @@ function resumenLibroIva(rows) {
   const porTipo = TIPOS_IVA_INFORME
     .map(([k, nom]) => ({ clave: k, nombre: nom, ...sumarIva(rows.filter((r) => r.tipo === k)) }))
     .filter((g) => g.n);
-  const condVenta = ["Contado", "Cuenta corriente"];
-  const condFiscal = ["Consumidor Final", "IVA Exento", "Responsable Inscripto", "Responsable Monotributo"];
-  const porCondicion = condVenta.map((cv) => {
-    const deCv = rows.filter((r) => r.condicion_venta === cv);
-    return {
-      nombre: cv,
-      filas: condFiscal.map((cf) => ({ nombre: cf, ...sumarIva(deCv.filter((r) => r.condicion_fiscal === cf)) })),
-      ...sumarIva(deCv),
-    };
-  });
+  const condFiscal = ["Responsable Inscripto", "Responsable Monotributo", "IVA Exento", "Consumidor Final"];
+  const porCondicion = condFiscal.map((cf) => ({ nombre: cf, ...sumarIva(rows.filter((r) => r.condicion_fiscal === cf)) }));
   const alics = new Map();
   for (const r of rows) {
     for (const g of r.iva_detalle || []) {
@@ -3293,9 +3431,6 @@ function htmlTablaResumenIva(titulo, filas, opts = {}) {
 
 function htmlResumenLibroIva(rows) {
   const r = resumenLibroIva(rows);
-  const condFilas = r.porCondicion.flatMap((cv) => [
-    ...cv.filas.map((f) => ({ ...f, nombre: `${cv.nombre} · ${f.nombre}` })),
-  ]).filter((f) => f.n);
   return `
     <div class="iva-kpis">
       <div class="iva-kpi"><small>Facturas y ND</small><b>${numIva(r.facturas.total)}</b><span>${r.facturas.n} comprobantes · IVA ${numIva(r.facturas.iva)}</span></div>
@@ -3304,7 +3439,7 @@ function htmlResumenLibroIva(rows) {
     </div>
     <div class="iva-res-grid">
       ${htmlTablaResumenIva("Por tipo de comprobante", r.porTipo, { col: "Comprobante" })}
-      ${htmlTablaResumenIva("Por condición de venta y condición fiscal", condFilas, { col: "Condición" })}
+      ${htmlTablaResumenIva("Por condición frente al IVA", r.porCondicion, { col: "Condición" })}
       ${htmlTablaResumenIva("Por alícuota de IVA", r.porAlicuota.map((a) => ({ nombre: fmtAlic(a.alicuota), neto: a.neto, iva: a.iva, total: a.neto + a.iva, n: 0 })), { col: "Alícuota", sinCant: true })}
       ${htmlTablaResumenIva("Por punto de venta", r.porPunto, { col: "Punto de venta" })}
     </div>`;
@@ -3315,7 +3450,7 @@ function htmlDetalleLibroIva(rows) {
   return `
     <div class="card table-wrap">
       <table class="iva-tabla iva-detalle">
-        <thead><tr><th>Fecha</th><th>Cbte</th><th>Número</th><th>Cliente</th><th>CUIT</th><th>Cond. IVA</th><th>Venta</th><th class="der">Neto</th><th class="der">IVA</th><th class="der">Total</th></tr></thead>
+        <thead><tr><th>Fecha</th><th>Cbte</th><th>Número</th><th>Cliente</th><th>CUIT</th><th>Cond. IVA</th><th class="der">Neto</th><th class="der">IVA</th><th class="der">Total</th></tr></thead>
         <tbody>${rows.map((r) => `
           <tr class="${r.co === "NC" ? "iva-neg" : ""} ${r.rubro === "medicinal" ? "iva-med" : ""}">
             <td class="mono">${esc(fmtFecha(r.fecha))}</td>
@@ -3324,12 +3459,11 @@ function htmlDetalleLibroIva(rows) {
             <td>${esc(r.cliente)}</td>
             <td class="mono">${esc(r.cuit || "—")}</td>
             <td>${esc(r.condicion_fiscal)}</td>
-            <td>${esc(r.condicion_venta)}</td>
             <td class="der mono">${numIva(r.neto)}</td>
             <td class="der mono">${numIva(r.iva)}</td>
             <td class="der mono"><b>${numIva(r.total)}</b></td>
-          </tr>`).join("") || `<tr><td colspan="10" class="empty">No hay comprobantes con CAE para esos filtros.</td></tr>`}</tbody>
-        <tfoot><tr><td colspan="7">Total · ${tot.n} comprobantes</td><td class="der mono">${numIva(tot.neto)}</td><td class="der mono">${numIva(tot.iva)}</td><td class="der mono">${numIva(tot.total)}</td></tr></tfoot>
+          </tr>`).join("") || `<tr><td colspan="9" class="empty">No hay comprobantes con CAE para esos filtros.</td></tr>`}</tbody>
+        <tfoot><tr><td colspan="6">Total · ${tot.n} comprobantes</td><td class="der mono">${numIva(tot.neto)}</td><td class="der mono">${numIva(tot.iva)}</td><td class="der mono">${numIva(tot.total)}</td></tr></tfoot>
       </table>
     </div>`;
 }
@@ -3456,25 +3590,26 @@ async function pdfLibroIva(modo, rows, f) {
       pdf.autoTable({
         ...estiloTabla,
         startY: 28,
-        head: [["Fecha", "Cbte", "Número", "Cliente", "CUIT", "Cond. IVA", "Venta", "Neto", "IVA", "Total"]],
+        head: [["Fecha", "Cbte", "Número", "Cliente", "CUIT", "Cond. IVA", "Neto", "IVA", "Total"]],
         body: rows.map((r) => {
-          const fila = [fmtFecha(r.fecha), `${r.co} ${r.letra}`, r.numero_txt, String(r.cliente).slice(0, 34), cuitFmt(r.cuit),
-            r.condicion_fiscal, r.condicion_venta, numIva(r.neto), numIva(r.iva), numIva(r.total)];
+          const fila = [fmtFecha(r.fecha), `${r.co} ${r.letra}`, r.numero_txt, String(r.cliente).slice(0, 40), cuitFmt(r.cuit),
+            r.condicion_fiscal, numIva(r.neto), numIva(r.iva), numIva(r.total)];
           if (r.co === "NC") fila.__neg = true;
           return fila;
         }),
-        foot: [[{ content: `Total · ${tot.n} comprobantes`, colSpan: 7 }, numIva(tot.neto), numIva(tot.iva), numIva(tot.total)]],
-        columnStyles: { 0: { cellWidth: 17 }, 1: { cellWidth: 13 }, 2: { cellWidth: 25 }, 4: { cellWidth: 25 }, ...numCols(7, 9) },
+        foot: [[{ content: `Total · ${tot.n} comprobantes`, colSpan: 6 }, numIva(tot.neto), numIva(tot.iva), numIva(tot.total)]],
+        columnStyles: { 0: { cellWidth: 17 }, 1: { cellWidth: 13 }, 2: { cellWidth: 25 }, 4: { cellWidth: 25 }, ...numCols(6, 8) },
         didParseCell: (data) => {
           if (data.section === "foot") {
             if (data.column.index > 0) data.cell.styles.halign = "right";
             return;
           }
-          marcarNeg(7)(data);
+          marcarNeg(6)(data);
         },
         showFoot: "lastPage",
       });
       tablaRes("Resumen por tipo de comprobante", res.porTipo);
+      tablaRes("Resumen por condición frente al IVA", res.porCondicion);
     } else {
       const k = [
         ["Facturas y ND", res.facturas],
@@ -3501,9 +3636,7 @@ async function pdfLibroIva(modo, rows, f) {
       pdf.setTextColor(30, 30, 30);
       pdf.lastAutoTable = { finalY: 50 };
       tablaRes("Por tipo de comprobante", res.porTipo);
-      for (const cv of res.porCondicion) {
-        tablaRes(`Condición de venta: ${cv.nombre}`, cv.filas);
-      }
+      tablaRes("Por condición frente al IVA", res.porCondicion);
       tablaRes("Por alícuota de IVA", res.porAlicuota.map((a) => ({ nombre: "IVA " + fmtAlic(a.alicuota), neto: a.neto, iva: a.iva, total: a.neto + a.iva })), false);
       tablaRes("Por punto de venta", res.porPunto);
     }
@@ -13076,10 +13209,10 @@ async function vistaCompraFactura(params) {
   const [lista, provsData, artsData] = await Promise.all([
     api("/api/compras"),
     api("/api/proveedores"),
-    api("/api/articulos").catch(() => ({ articulos: [] })),
+    api("/api/articulos?uso=compra").catch(() => ({ articulos: [] })),
   ]);
   const provs = provsData.proveedores || [];
-  const arts = artsData.articulos || [];
+  let arts = artsData.articulos || [];
   const compras = (lista.compras || []).filter((c) => esComprobanteBaseCompra(c.tipo_comprobante)).slice(0, 40);
   const hoy = hoyInput();
   const cf = { prov: null, letra: "A", items: [], llenos: [], vacios: [] };
@@ -13142,7 +13275,8 @@ async function vistaCompraFactura(params) {
           </div>
           <button type="button" class="btn copper" id="cf-a-add">Agregar</button>
         </div>
-        <datalist id="cf-arts">${arts.filter((a) => !Number(a.es_tubo)).map((a) => `<option value="${esc(a.codigo)}">${esc(a.descripcion)}</option>`).join("")}</datalist>
+        <datalist id="cf-arts"></datalist>
+        <p class="hint" style="margin:6px 0 0">Los códigos salen de <a href="#/articulos?uso=compra">Artículos proveedor</a>. <a href="#" id="cf-art-nuevo">+ Crear uno ahora</a></p>
         <div id="cf-lineas"></div>
       </section>
 
@@ -13302,6 +13436,19 @@ async function vistaCompraFactura(params) {
     } catch (err) { toast(err.message, true); }
     pintarChips();
     inp.focus();
+  };
+
+  const pintarArts = () => {
+    $("#cf-arts").innerHTML = arts.map((a) => `<option value="${esc(a.codigo)}">${esc(a.descripcion)}</option>`).join("");
+  };
+  pintarArts();
+  $("#cf-art-nuevo").onclick = (ev) => {
+    ev.preventDefault();
+    modalArticulo(null, "compra", async () => {
+      arts = (await api("/api/articulos?uso=compra")).articulos || [];
+      pintarArts();
+      $("#cf-a-cod").focus();
+    });
   };
 
   const buscarArt = (cod) => {
@@ -15425,7 +15572,11 @@ async function route() {
       if (!puede("admin")) return vistaInicio();
       return vistaCatalogoMantenimiento();
     }
-    if (seccion === "catalogo" || seccion === "tubos" || seccion === "articulos") {
+    if (seccion === "articulos") {
+      if (!puede("admin")) return vistaInicio();
+      return vistaArticulos(params);
+    }
+    if (seccion === "catalogo" || seccion === "tubos") {
       if (!puede("admin")) return vistaInicio();
       return vistaCatalogo(params);
     }

@@ -139,7 +139,7 @@ CREATE INDEX IF NOT EXISTS idx_art_codprov ON articulos(codigo_proveedor);
 CREATE INDEX IF NOT EXISTS idx_mov_fecha ON movimientos(fecha);
 `;
 
-const SCHEMA_VER = "20";
+const SCHEMA_VER = "21";
 let ready = false;
 
 export async function ensureSchema() {
@@ -209,6 +209,7 @@ export async function ensureSchema() {
     "ALTER TABLE clientes ADD COLUMN rubro TEXT DEFAULT 'industrial'",
     "ALTER TABLE articulos ADD COLUMN iva_alicuota REAL",
     "ALTER TABLE proveedores ADD COLUMN codigo TEXT",
+    "ALTER TABLE articulos ADD COLUMN uso TEXT DEFAULT 'venta'",
   ]) {
     try {
       await run(col);

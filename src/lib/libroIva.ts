@@ -103,10 +103,11 @@ function parsePuntoNumero(numeroTxt: string, puntoAfip: string | null | undefine
   return { punto, nro };
 }
 
-function desagregarIva(total: number, alic: number, tipoN: number, netoIn?: number, ivaIn?: number) {
+function desagregarIva(total: number, alic: number, tipoN: number, netoIn?: unknown, ivaIn?: unknown) {
+  const vacio = (v: unknown) => v == null || v === "" || (typeof v === "number" && Number.isNaN(v));
   let neto = Number(netoIn);
   let iva = Number(ivaIn);
-  if (Number.isFinite(neto) && Number.isFinite(iva)) return { neto, iva, alic };
+  if (!vacio(netoIn) && !vacio(ivaIn) && Number.isFinite(neto) && Number.isFinite(iva)) return { neto, iva, alic };
   if (alic > 0 && tipoN !== 11 && tipoN !== 12 && tipoN !== 13) {
     neto = Math.round((Math.abs(total) / (1 + alic / 100)) * 100) / 100;
     iva = Math.round((Math.abs(total) - neto) * 100) / 100;
@@ -167,7 +168,7 @@ export async function armarLibroIva(desde: string, hasta: string) {
     const { punto, nro } = parsePuntoNumero(String(r.numero_txt || ""), r.punto_venta_afip as string, Number(r.numero || 0));
     if (!punto || !nro) continue;
     const alic = Number(r.iva_alicuota ?? 21);
-    const { neto, iva } = desagregarIva(Number(r.total || 0), alic, tipoN, Number(r.neto), Number(r.iva));
+    const { neto, iva } = desagregarIva(Number(r.total || 0), alic, tipoN, r.neto, r.iva);
     lineas.push(
       lineaLibroIva({
         tipo: tipoN,
@@ -345,7 +346,7 @@ export async function armarLibroIvaDigitalArca(desde: string, hasta: string): Pr
     const { punto, nro } = parsePuntoNumero(String(r.numero_txt || ""), r.punto_venta_afip as string, Number(r.numero || 0));
     if (!punto || !nro) continue;
     const alic = Number(r.iva_alicuota ?? 21);
-    const { neto, iva } = desagregarIva(Number(r.total || 0), alic, tipoN, Number(r.neto), Number(r.iva));
+    const { neto, iva } = desagregarIva(Number(r.total || 0), alic, tipoN, r.neto, r.iva);
     const detalle = detalleIva(r.iva_detalle);
     const multi = detalle.length > 1;
     const cant = cantAlicuotas(tipoN) > 0 && multi ? detalle.length : cantAlicuotas(tipoN);
@@ -511,7 +512,7 @@ export async function informeIvaVentas(desde: string, hasta: string) {
     const tipoN = Number(r.tipo_afip || 0) || TIPOS[tipo] || 0;
     const { punto, nro } = parsePuntoNumero(String(r.numero_txt || ""), r.punto_venta_afip as string, Number(r.numero || 0));
     const alic = Number(r.iva_alicuota ?? 21);
-    const { neto, iva } = desagregarIva(Number(r.total || 0), alic, tipoN, Number(r.neto), Number(r.iva));
+    const { neto, iva } = desagregarIva(Number(r.total || 0), alic, tipoN, r.neto, r.iva);
     const signo = tipo.startsWith("nota_credito") ? -1 : 1;
     const co = tipo.startsWith("nota_credito") ? "NC" : tipo.startsWith("nota_debito") ? "ND" : "FA";
     const letra = (tipo.match(/_([abc])$/)?.[1] || "").toUpperCase();

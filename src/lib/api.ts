@@ -639,7 +639,7 @@ async function handleApiInner(ctx: APIContext) {
       counts[String(r.estado)] = Number(r.n);
     }
     const total = Object.values(counts).reduce((a, b) => a + b, 0);
-    const genericos = await count("SELECT COUNT(*) AS n FROM articulos WHERE activo=1 AND IFNULL(es_tubo,0)=0");
+    const genericos = await count("SELECT COUNT(*) AS n FROM articulos WHERE activo=1 AND IFNULL(es_tubo,0)=0 AND IFNULL(uso,'venta')!='compra'");
     const tubos_empresa = await count(
       `SELECT COUNT(*) AS n FROM tubos t JOIN articulos a ON a.id=t.articulo_id
        WHERE t.activo=1 AND IFNULL(a.es_tubo,1)=1 AND t.propiedad='empresa'`,
@@ -681,6 +681,9 @@ async function handleApiInner(ctx: APIContext) {
     if (q.get("todos") !== "1") where.push("a.activo=1");
     if (q.get("tipo") === "tubo") where.push("IFNULL(a.es_tubo,0)=1");
     if (q.get("tipo") === "generico") where.push("IFNULL(a.es_tubo,0)=0");
+    const usoQ = q.get("uso") || "";
+    if (usoQ === "compra") where.push("IFNULL(a.uso,'venta')='compra'");
+    else if (usoQ !== "todos") where.push("IFNULL(a.uso,'venta')!='compra'");
     const qq = (q.get("q") || "").trim();
     const modoArt = (q.get("modo") || "").trim().toLowerCase();
     let orderArt = "a.es_tubo DESC, a.codigo";
@@ -700,10 +703,14 @@ async function handleApiInner(ctx: APIContext) {
       const like = `%${qq}%`;
       args.push(like, like, like, like);
     }
+    const limite = Math.min(Math.max(Number(q.get("limit")) || 500, 1), 1000);
+    const whereSql = where.length ? "WHERE " + where.join(" AND ") : "";
     const sql = `SELECT a.*, (SELECT COUNT(*) FROM tubos t WHERE t.articulo_id=a.id AND t.activo=1) AS tubos
-      FROM articulos a ${where.length ? "WHERE " + where.join(" AND ") : ""}
-      ORDER BY ${orderArt} LIMIT 500`;
-    return json({ ok: true, articulos: await all(sql, [...args, ...orderArtArgs]) });
+      FROM articulos a ${whereSql}
+      ORDER BY ${orderArt} LIMIT ${limite}`;
+    const articulos = await all(sql, [...args, ...orderArtArgs]);
+    const total = q.get("contar") === "1" ? await count(`SELECT COUNT(*) AS n FROM articulos a ${whereSql}`, args) : undefined;
+    return json({ ok: true, articulos, total });
   }
 
   if (key === "POST /api/articulos") {
@@ -712,12 +719,16 @@ async function handleApiInner(ctx: APIContext) {
     const codigo = String(data.codigo || "").trim();
     const descripcion = String(data.descripcion || "").trim().toUpperCase();
     if (!codigo || !descripcion) return err("El código y la descripción son obligatorios.");
-    const es_tubo = [1, true, "1", "true", "tubo"].includes(data.es_tubo as never) ? 1 : 0;
+    const uso = String(data.uso || "") === "compra" ? "compra" : "venta";
+    const es_tubo = uso === "venta" && [1, true, "1", "true", "tubo"].includes(data.es_tubo as never) ? 1 : 0;
     const propiedad = String(data.propiedad_default || "empresa") === "cliente" ? "cliente" : "empresa";
+    const previo = await one("SELECT id, activo FROM articulos WHERE codigo=?", [codigo]);
+    if (previo && Number(previo.activo)) return err("Ya existe un artículo con ese código.");
+    if (previo) await run("UPDATE articulos SET codigo=? WHERE id=?", [`${codigo}~baja${previo.id}`, Number(previo.id)]);
     try {
       const r = await run(
-        `INSERT INTO articulos (codigo, descripcion, activo, creado_en, es_tubo, grupo, capacidad, propiedad_default, codigo_proveedor, iva_alicuota)
-         VALUES (?,?,1,?,?,?,?,?,?,?)`,
+        `INSERT INTO articulos (codigo, descripcion, activo, creado_en, es_tubo, grupo, capacidad, propiedad_default, codigo_proveedor, iva_alicuota, uso)
+         VALUES (?,?,1,?,?,?,?,?,?,?,?)`,
         [
           codigo,
           descripcion,
@@ -728,6 +739,7 @@ async function handleApiInner(ctx: APIContext) {
           propiedad,
           String(data.codigo_proveedor || codigo).trim(),
           alicuotaArticulo(data.iva_alicuota),
+          uso,
         ],
       );
       const art = await one("SELECT * FROM articulos WHERE id=?", [Number(r.lastInsertRowid)]);
@@ -747,13 +759,19 @@ async function handleApiInner(ctx: APIContext) {
     const codigo = String(data.codigo ?? row.codigo).trim();
     const descripcion = String(data.descripcion ?? row.descripcion).trim().toUpperCase();
     const activo = data.activo === undefined ? row.activo : data.activo ? 1 : 0;
-    const es_tubo =
+    const uso = String(data.uso ?? row.uso ?? "venta") === "compra" ? "compra" : "venta";
+    let es_tubo =
       data.es_tubo === undefined ? row.es_tubo : [1, true, "1", "true", "tubo"].includes(data.es_tubo as never) ? 1 : 0;
+    if (uso === "compra") es_tubo = 0;
     let propiedad = String(data.propiedad_default ?? row.propiedad_default ?? "empresa");
     if (propiedad !== "cliente") propiedad = "empresa";
+    if (!Number(es_tubo) && Number(row.es_tubo)) {
+      const n = await count("SELECT COUNT(*) AS n FROM tubos WHERE articulo_id=? AND activo=1", [aid]);
+      if (n) return err(`Este artículo tiene ${n} tubo(s) con trazabilidad. Para que deje de ser tubo, primero pasalos a otro artículo o dalos de baja.`);
+    }
     try {
       await run(
-        `UPDATE articulos SET codigo=?, descripcion=?, activo=?, es_tubo=?, grupo=?, capacidad=?, propiedad_default=?, codigo_proveedor=?, iva_alicuota=? WHERE id=?`,
+        `UPDATE articulos SET codigo=?, descripcion=?, activo=?, es_tubo=?, grupo=?, capacidad=?, propiedad_default=?, codigo_proveedor=?, iva_alicuota=?, uso=? WHERE id=?`,
         [
           codigo,
           descripcion,
@@ -764,6 +782,7 @@ async function handleApiInner(ctx: APIContext) {
           propiedad,
           String(data.codigo_proveedor ?? row.codigo_proveedor ?? codigo).trim(),
           data.iva_alicuota === undefined ? (row.iva_alicuota ?? null) : alicuotaArticulo(data.iva_alicuota),
+          uso,
           aid,
         ],
       );
@@ -771,6 +790,17 @@ async function handleApiInner(ctx: APIContext) {
       return err("Ya existe un artículo con ese código.");
     }
     return json({ ok: true, articulo: await one("SELECT * FROM articulos WHERE id=?", [aid]) });
+  }
+
+  if (method === "DELETE" && artPut) {
+    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    const aid = Number(artPut[1]);
+    const row = await one("SELECT * FROM articulos WHERE id=?", [aid]);
+    if (!row) return err("Artículo no encontrado.", 404);
+    const n = await count("SELECT COUNT(*) AS n FROM tubos WHERE articulo_id=? AND activo=1", [aid]);
+    if (n) return err(`No se puede eliminar: tiene ${n} tubo(s) activos con trazabilidad. Dalos de baja o pasalos a otro artículo primero.`);
+    await run("UPDATE articulos SET activo=0, codigo=? WHERE id=?", [`${String(row.codigo)}~baja${aid}`, aid]);
+    return json({ ok: true });
   }
 
   if (key === "GET /api/clientes") {
@@ -1123,16 +1153,17 @@ async function handleApiInner(ctx: APIContext) {
 
   if (key === "GET /api/catalogo/inicio") {
     if (!puede(u!, "admin")) return err("No tiene permiso para esta acción.", 403);
-    const [tubos, articulos, clientes, plantas, compras, compras_sin_cuit, condiciones] = await Promise.all([
+    const [tubos, articulos, articulos_compra, clientes, plantas, compras, compras_sin_cuit, condiciones] = await Promise.all([
       count("SELECT COUNT(*) AS n FROM tubos t JOIN articulos a ON a.id=t.articulo_id WHERE t.activo=1 AND IFNULL(a.es_tubo,1)=1"),
-      count("SELECT COUNT(*) AS n FROM articulos WHERE activo=1 AND IFNULL(es_tubo,0)=0"),
+      count("SELECT COUNT(*) AS n FROM articulos WHERE activo=1 AND IFNULL(uso,'venta')!='compra'"),
+      count("SELECT COUNT(*) AS n FROM articulos WHERE activo=1 AND uso='compra'"),
       count("SELECT COUNT(*) AS n FROM clientes WHERE IFNULL(activo,1)=1"),
       count("SELECT COUNT(*) AS n FROM proveedores WHERE activo=1 AND IFNULL(clase,'planta')='planta'"),
       count("SELECT COUNT(*) AS n FROM proveedores WHERE activo=1 AND clase='generico'"),
       count("SELECT COUNT(*) AS n FROM proveedores WHERE activo=1 AND clase='generico' AND LENGTH(IFNULL(cuit,''))!=11"),
       count("SELECT COUNT(*) AS n FROM condiciones_pago WHERE IFNULL(activo,1)=1 AND IFNULL(borrado,0)=0").catch(() => 0),
     ]);
-    return json({ ok: true, tubos, articulos, clientes, plantas, compras, compras_sin_cuit, condiciones });
+    return json({ ok: true, tubos, articulos, articulos_compra, clientes, plantas, compras, compras_sin_cuit, condiciones });
   }
 
   if (key === "GET /api/catalogo/resumen") {
@@ -1236,7 +1267,7 @@ async function handleApiInner(ctx: APIContext) {
     }
     // Si filtran por estado de tubo o aviso, no mezclar genéricos (no tienen estado).
     if (tipo !== "tubo" && !estadoF && !aviso && u && puede(u, "admin", "despacho")) {
-      const w = ["a.activo=1", "IFNULL(a.es_tubo,0)=0"];
+      const w = ["a.activo=1", "IFNULL(a.es_tubo,0)=0", "IFNULL(a.uso,'venta')!='compra'"];
       const args: string[] = [];
       if (qq) {
         w.push("(a.codigo LIKE ? OR a.descripcion LIKE ? OR IFNULL(a.grupo,'') LIKE ? OR IFNULL(a.codigo_proveedor,'') LIKE ?)");
