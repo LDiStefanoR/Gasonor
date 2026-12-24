@@ -12835,6 +12835,68 @@ function filaAccionesCompra(c) {
     ${c.proveedor_id ? `<a class="btn ghost" href="#/compras/cuenta/${c.proveedor_id}">Cuenta</a>` : ""}`;
 }
 
+function fmtCuitProv(c) {
+  const d = String(c || "").replace(/\D/g, "");
+  return d.length === 11 ? `${d.slice(0, 2)}-${d.slice(2, 10)}-${d.slice(10)}` : "";
+}
+
+function htmlPickerProveedor() {
+  return `
+    <div class="field prov-picker"><label>Proveedor *</label>
+      <input class="prov-picker-q" type="search" autocomplete="off" placeholder="Buscá por nombre o CUIT…" required>
+      <input type="hidden" name="proveedor_id">
+      <ul class="prov-picker-lista" hidden></ul>
+      <small class="hint prov-picker-info"></small>
+    </div>`;
+}
+
+function bindPickerProveedor(form, provs) {
+  const box = form.querySelector(".prov-picker");
+  if (!box) return;
+  const q = box.querySelector(".prov-picker-q");
+  const hid = box.querySelector("input[name=proveedor_id]");
+  const ul = box.querySelector(".prov-picker-lista");
+  const info = box.querySelector(".prov-picker-info");
+  const elegir = (p) => {
+    hid.value = p.id;
+    q.value = p.nombre;
+    ul.hidden = true;
+    info.textContent = [fmtCuitProv(p.cuit) ? "CUIT " + fmtCuitProv(p.cuit) : "Sin CUIT cargado", p.condicion_iva ? etiquetaCondicionIva(p.condicion_iva) : ""]
+      .filter(Boolean).join(" · ");
+  };
+  const pintar = () => {
+    const t = sinAcentos(q.value.trim());
+    const dig = q.value.replace(/\D/g, "");
+    hid.value = "";
+    info.textContent = "";
+    if (!t) { ul.hidden = true; return; }
+    const hits = provs.filter((p) => sinAcentos(p.nombre).includes(t)
+      || (dig.length >= 3 && String(p.cuit || "").replace(/\D/g, "").includes(dig))).slice(0, 12);
+    ul.innerHTML = hits.map((p, i) => `<li data-i="${i}"><b>${esc(p.nombre)}</b><small>${esc(fmtCuitProv(p.cuit) || "sin CUIT")}</small></li>`).join("")
+      || `<li class="empty">Sin coincidencias</li>`;
+    ul.hidden = false;
+    ul.querySelectorAll("li[data-i]").forEach((li) => {
+      li.onmousedown = (ev) => { ev.preventDefault(); elegir(hits[Number(li.dataset.i)]); };
+    });
+  };
+  q.oninput = pintar;
+  q.onkeydown = (ev) => {
+    if (ev.key === "Enter" && !ul.hidden) {
+      const first = ul.querySelector("li[data-i]");
+      if (first) { ev.preventDefault(); first.dispatchEvent(new MouseEvent("mousedown")); }
+    }
+  };
+  q.onblur = () => setTimeout(() => { ul.hidden = true; }, 120);
+  form.addEventListener("submit", (ev) => {
+    if (!hid.value) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      toast("Elegí el proveedor de la lista", true);
+      q.focus();
+    }
+  }, true);
+}
+
 async function vistaCompraFactura() {
   if (!puede("admin")) { location.hash = "#/inicio"; return; }
   setNav("compras-factura");
@@ -12847,12 +12909,7 @@ async function vistaCompraFactura() {
     <p class="lead">Cargá la factura como una venta: proveedor, condición de pago e importe. Contado y transferencia registran el pago al guardar.</p>
     <div class="card">
       <form id="form-compra" class="grid form">
-        <div class="field"><label>Proveedor *</label>
-          <select name="proveedor_id" required>
-            <option value="">Elegir…</option>
-            ${(provs.proveedores || []).map((p) => `<option value="${p.id}">${esc(p.nombre)}${p.cuit ? " · " + esc(p.cuit) : ""}</option>`).join("")}
-          </select>
-        </div>
+        ${htmlPickerProveedor()}
         <div class="field"><label>Tipo</label>
           <select name="tipo_comprobante">
             <option value="factura">Factura</option>
@@ -12904,6 +12961,7 @@ async function vistaCompraFactura() {
   const syncVto = () => { if ($("#wrap-compra-vto")) $("#wrap-compra-vto").hidden = cond.value !== "cuenta"; };
   if (cond) { cond.onchange = syncVto; syncVto(); }
   bindNotasCompra(mapaComprasNotas(compras));
+  bindPickerProveedor($("#form-compra"), provs.proveedores || []);
   $("#form-compra").onsubmit = async (e) => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(e.target).entries());
@@ -12928,12 +12986,7 @@ async function vistaCompraOrdenes() {
     <p class="lead">Pedidos al proveedor. No suman a la deuda hasta que cargues la factura.</p>
     <div class="card">
       <form id="form-orden-compra" class="grid form">
-        <div class="field"><label>Proveedor *</label>
-          <select name="proveedor_id" required>
-            <option value="">Elegir…</option>
-            ${(provs.proveedores || []).map((p) => `<option value="${p.id}">${esc(p.nombre)}</option>`).join("")}
-          </select>
-        </div>
+        ${htmlPickerProveedor()}
         <div class="field"><label>Nº orden *</label><input name="numero" required placeholder="OC-0001" autocomplete="off"></div>
         <div class="field"><label>Fecha *</label><input name="fecha" type="date" value="${hoyInput()}" required></div>
         <div class="field"><label>Importe estimado</label><input name="importe" inputmode="decimal" placeholder="0,00" autocomplete="off"></div>
@@ -12957,6 +13010,7 @@ async function vistaCompraOrdenes() {
         </tbody>
       </table>
     </div>`;
+  bindPickerProveedor($("#form-orden-compra"), provs.proveedores || []);
   $("#form-orden-compra").onsubmit = async (e) => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(e.target).entries());

@@ -1783,6 +1783,12 @@ tr.fila-medicinal td:first-child { box-shadow: inset 4px 0 0 #1a7a3c; }
 tr.fila-recibo { background: #8fd6a2; }
 tr.fila-recibo td:first-child { box-shadow: inset 4px 0 0 #0f5a2a; }
 .badge-recibo { background: #0f5a2a; color: #fff; }
+.prov-picker { position: relative; }
+.prov-picker-lista { position: absolute; z-index: 30; left: 0; right: 0; top: 100%; margin: 2px 0 0; padding: 4px; list-style: none; background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.12); max-height: 320px; overflow: auto; }
+.prov-picker-lista li { display: flex; justify-content: space-between; gap: 10px; padding: 7px 9px; border-radius: 7px; cursor: pointer; }
+.prov-picker-lista li:hover { background: #e8f4ec; }
+.prov-picker-lista li small { color: var(--muted); font-family: ui-monospace, monospace; }
+.prov-picker-info { color: #0f5a2a; font-weight: 600; }
 .iva-filtros { flex-wrap: wrap; }
 .iva-acciones { display: flex; flex-wrap: wrap; gap: 14px; margin: 10px 0 16px; }
 .iva-acc-grupo { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
