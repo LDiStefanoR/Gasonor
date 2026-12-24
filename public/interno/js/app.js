@@ -2674,9 +2674,12 @@ async function vistaClientes(params) {
   const q = params.get("q") || "";
   const soloActivos = params.get("inactivos") !== "1";
   const conTubos = params.get("con_tubos") === "1";
+  const camposBusca = { codigo: "Código", nombre: "Nombre", cuit: "CUIT" };
+  const campo = camposBusca[params.get("campo")] ? params.get("campo") : "nombre";
+  const phCampo = { codigo: "Código del cliente…", nombre: "Nombre o razón social…", cuit: "CUIT (con o sin guiones)…" };
   const qs = new URLSearchParams();
   if (!soloActivos) qs.set("todos", "1");
-  if (q) qs.set("q", q);
+  if (q) { qs.set("q", q); qs.set("campo", campo); }
   if (conTubos) qs.set("con_tubos", "1");
   const data = await api("/api/clientes" + (qs.toString() ? "?" + qs.toString() : ""));
   const listas = [
@@ -2692,8 +2695,14 @@ async function vistaClientes(params) {
     <h1>Clientes</h1>
     <div class="card cli-busca-card">
       <form id="f-cli-q" class="toolbar cli-busca-bar">
-        <div class="field" style="flex:1.6"><label>Buscar cliente</label>
-          <input name="q" value="${esc(q)}" placeholder="Código, nombre, CUIT o dirección" autofocus>
+        <div class="field"><label>Buscar por</label>
+          <div class="seg" id="cli-campo">
+            ${Object.entries(camposBusca).map(([k, n]) => `<button type="button" data-campo="${k}" class="${k === campo ? "on" : ""}">${n}</button>`).join("")}
+          </div>
+          <input type="hidden" name="campo" value="${campo}">
+        </div>
+        <div class="field" style="flex:1.6"><label id="cli-q-label">${camposBusca[campo]}</label>
+          <input name="q" value="${esc(q)}" placeholder="${phCampo[campo]}" ${campo === "cuit" || campo === "codigo" ? 'class="mono"' : ""} autocomplete="off" autofocus>
         </div>
         <div class="field"><label>Filtro</label>
           <select name="con_tubos">
@@ -2739,7 +2748,7 @@ async function vistaClientes(params) {
                   <a class="btn ghost" href="#/clientes/${c.id}">Abrir</a>
                   ${c.activo ? `<button class="btn danger ghost" type="button" data-del-cli="${c.id}">Baja</button>` : ""}
                 </td>
-              </tr>`).join("") || `<tr><td colspan="6" class="empty">${q ? "No hay clientes con ese dato." : "Escribí para buscar o mirá los primeros de la lista."}</td></tr>`}
+              </tr>`).join("") || `<tr><td colspan="6" class="empty">${q ? `No hay clientes con ese ${camposBusca[campo].toLowerCase()}.` : "Escribí para buscar o mirá los primeros de la lista."}</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -2750,10 +2759,24 @@ async function vistaClientes(params) {
     const parts = [];
     const qq = fd.get("q") || "";
     if (qq) parts.push("q=" + encodeURIComponent(qq));
+    parts.push("campo=" + encodeURIComponent(fd.get("campo") || "nombre"));
     if (fd.get("con_tubos") === "1") parts.push("con_tubos=1");
     if (fd.get("inactivos") === "1") parts.push("inactivos=1");
     location.hash = "#/clientes" + (parts.length ? "?" + parts.join("&") : "");
   };
+  $$("#cli-campo [data-campo]").forEach((b) => {
+    b.onclick = () => {
+      const k = b.dataset.campo;
+      $$("#cli-campo [data-campo]").forEach((x) => x.classList.toggle("on", x === b));
+      const form = $("#f-cli-q");
+      form.campo.value = k;
+      $("#cli-q-label").textContent = camposBusca[k];
+      form.q.placeholder = phCampo[k];
+      form.q.classList.toggle("mono", k !== "nombre");
+      if (form.q.value.trim()) form.requestSubmit();
+      else form.q.focus();
+    };
+  });
   const panel = $("#dl-panel");
   $("#btn-dl-cli").onclick = (e) => {
     e.preventDefault();
