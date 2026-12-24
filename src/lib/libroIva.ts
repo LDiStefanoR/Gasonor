@@ -471,3 +471,76 @@ export async function armarLibroIvaDigitalArca(desde: string, hasta: string): Pr
     },
   };
 }
+
+function condicionFiscalCliente(facturaTipo: string, tipo: string) {
+  const t = String(facturaTipo || "").trim().toLowerCase();
+  if (t === "ri" || t === "a" || t.includes("inscripto")) return "Responsable Inscripto";
+  if (t === "exento" || t.includes("exent")) return "IVA Exento";
+  if (t === "c" || t.includes("mono")) return "Responsable Monotributo";
+  if (tipo.endsWith("_a")) return "Responsable Inscripto";
+  return "Consumidor Final";
+}
+
+/** Ventas con CAE para el informe en pantalla / PDF. Las NC van en negativo. */
+export async function informeIvaVentas(desde: string, hasta: string) {
+  const marcas = FISCALES.map(() => "?").join(",");
+  const rows = await all(
+    `SELECT c.id, c.tipo, c.numero, c.numero_txt, c.fecha, c.cliente_nombre, c.cliente_cuit,
+            c.punto_venta_afip, c.tipo_afip, c.neto, c.iva, c.iva_alicuota, c.iva_detalle, c.total,
+            c.estado, c.cae, c.saldo,
+            cl.factura_tipo AS cliente_factura_tipo, cl.rubro AS cliente_rubro,
+            cp.genera_deuda AS cond_genera_deuda, cp.nombre AS cond_nombre,
+            v.medio_pago AS venta_medio
+     FROM comprobantes c
+     LEFT JOIN clientes cl ON cl.id=c.cliente_id
+     LEFT JOIN condiciones_pago cp ON cp.id=c.condicion_pago_id
+     LEFT JOIN ventas_caja v ON v.id=c.venta_caja_id
+     WHERE c.fecha>=? AND c.fecha<=?
+       AND IFNULL(TRIM(c.cae),'')!=''
+       AND c.tipo IN (${marcas})
+     ORDER BY c.fecha, CAST(IFNULL(c.punto_venta_afip,'0') AS INTEGER), c.tipo, c.numero, c.id`,
+    [desde, hasta, ...FISCALES],
+  );
+  return rows.map((r) => {
+    const tipo = String(r.tipo || "").toLowerCase();
+    const tipoN = Number(r.tipo_afip || 0) || TIPOS[tipo] || 0;
+    const { punto, nro } = parsePuntoNumero(String(r.numero_txt || ""), r.punto_venta_afip as string, Number(r.numero || 0));
+    const alic = Number(r.iva_alicuota ?? 21);
+    const { neto, iva } = desagregarIva(Number(r.total || 0), alic, tipoN, Number(r.neto), Number(r.iva));
+    const signo = tipo.startsWith("nota_credito") ? -1 : 1;
+    const co = tipo.startsWith("nota_credito") ? "NC" : tipo.startsWith("nota_debito") ? "ND" : "FA";
+    const letra = (tipo.match(/_([abc])$/)?.[1] || "").toUpperCase();
+    const gd = String(r.cond_genera_deuda ?? "").trim().toLowerCase();
+    const medio = String(r.venta_medio || "").toLowerCase();
+    const aCuenta = medio
+      ? medio === "cuenta_corriente"
+      : ["1", "true", "si", "sí", "cuenta"].includes(gd) || Number(r.saldo || 0) > 0.009;
+    const detalle = detalleIva(r.iva_detalle).map((g) => ({
+      alicuota: g.alicuota,
+      neto: Math.round(signo * Math.abs(g.neto) * 100) / 100,
+      iva: Math.round(signo * Math.abs(g.iva) * 100) / 100,
+    }));
+    return {
+      id: Number(r.id),
+      fecha: String(r.fecha || ""),
+      tipo,
+      co,
+      letra,
+      punto,
+      numero: nro,
+      numero_txt: `${String(punto).padStart(4, "0")}-${String(nro).padStart(8, "0")}`,
+      cliente: String(r.cliente_nombre || "CONSUMIDOR FINAL"),
+      cuit: String(r.cliente_cuit || ""),
+      condicion_fiscal: condicionFiscalCliente(String(r.cliente_factura_tipo || ""), tipo),
+      condicion_venta: aCuenta ? "Cuenta corriente" : "Contado",
+      rubro: String(r.cliente_rubro || "") === "medicinal" ? "medicinal" : "industrial",
+      alicuota: alic,
+      neto: Math.round(signo * Math.abs(neto) * 100) / 100,
+      iva: Math.round(signo * Math.abs(iva) * 100) / 100,
+      total: Math.round(signo * Math.abs(Number(r.total || 0)) * 100) / 100,
+      iva_detalle: detalle.length
+        ? detalle
+        : [{ alicuota: [11, 12, 13].includes(tipoN) ? 0 : alic, neto: Math.round(signo * Math.abs(neto) * 100) / 100, iva: Math.round(signo * Math.abs(iva) * 100) / 100 }],
+    };
+  });
+}

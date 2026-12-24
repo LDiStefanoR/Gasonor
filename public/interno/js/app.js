@@ -3148,29 +3148,406 @@ async function descargarLibroIvaArca(desde, hasta, boton) {
   }
 }
 
+const TIPOS_IVA_INFORME = [
+  ["factura_a", "Factura A"], ["factura_b", "Factura B"], ["factura_c", "Factura C"],
+  ["nota_debito_a", "Nota de débito A"], ["nota_debito_b", "Nota de débito B"], ["nota_debito_c", "Nota de débito C"],
+  ["nota_credito_a", "Nota de crédito A"], ["nota_credito_b", "Nota de crédito B"], ["nota_credito_c", "Nota de crédito C"],
+];
+
+function numIva(n) {
+  return Number(n || 0).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function sumarIva(lista) {
+  return lista.reduce((s, r) => ({
+    n: s.n + 1,
+    neto: s.neto + Number(r.neto || 0),
+    iva: s.iva + Number(r.iva || 0),
+    total: s.total + Number(r.total || 0),
+  }), { n: 0, neto: 0, iva: 0, total: 0 });
+}
+
+function resumenLibroIva(rows) {
+  const porTipo = TIPOS_IVA_INFORME
+    .map(([k, nom]) => ({ clave: k, nombre: nom, ...sumarIva(rows.filter((r) => r.tipo === k)) }))
+    .filter((g) => g.n);
+  const condVenta = ["Contado", "Cuenta corriente"];
+  const condFiscal = ["Consumidor Final", "IVA Exento", "Responsable Inscripto", "Responsable Monotributo"];
+  const porCondicion = condVenta.map((cv) => {
+    const deCv = rows.filter((r) => r.condicion_venta === cv);
+    return {
+      nombre: cv,
+      filas: condFiscal.map((cf) => ({ nombre: cf, ...sumarIva(deCv.filter((r) => r.condicion_fiscal === cf)) })),
+      ...sumarIva(deCv),
+    };
+  });
+  const alics = new Map();
+  for (const r of rows) {
+    for (const g of r.iva_detalle || []) {
+      const k = Number(g.alicuota || 0);
+      const a = alics.get(k) || { alicuota: k, neto: 0, iva: 0 };
+      a.neto += Number(g.neto || 0);
+      a.iva += Number(g.iva || 0);
+      alics.set(k, a);
+    }
+  }
+  const porAlicuota = [...alics.values()].sort((a, b) => b.alicuota - a.alicuota);
+  const ptos = [...new Set(rows.map((r) => r.punto))].sort((a, b) => a - b);
+  const ptoMed = Number(String(state.config?.afip_pto_vta_medicinal || "").replace(/\D/g, "") || 0);
+  const porPunto = ptos.map((p) => ({
+    nombre: `${String(p).padStart(4, "0")}${p === ptoMed ? " · Medicinal" : " · Industrial"}`,
+    ...sumarIva(rows.filter((r) => r.punto === p)),
+  }));
+  const facturas = sumarIva(rows.filter((r) => r.co !== "NC"));
+  const notas = sumarIva(rows.filter((r) => r.co === "NC"));
+  return { porTipo, porCondicion, porAlicuota, porPunto, facturas, notas, total: sumarIva(rows) };
+}
+
+function filtrarLibroIva(rows, f) {
+  return rows.filter((r) => {
+    if (f.clase === "facturas" && r.co === "NC") return false;
+    if (f.clase === "nc" && r.co !== "NC") return false;
+    if (f.letra && r.letra !== f.letra) return false;
+    if (f.pto && String(r.punto) !== String(f.pto)) return false;
+    return true;
+  });
+}
+
+function htmlTablaResumenIva(titulo, filas, opts = {}) {
+  const tot = filas.reduce((s, g) => ({ n: s.n + (g.n || 0), neto: s.neto + g.neto, iva: s.iva + g.iva, total: s.total + (g.total || 0) }), { n: 0, neto: 0, iva: 0, total: 0 });
+  return `
+    <div class="card iva-res-card">
+      <h3>${esc(titulo)}</h3>
+      <div class="table-wrap"><table class="iva-tabla">
+        <thead><tr><th>${esc(opts.col || "Concepto")}</th>${opts.sinCant ? "" : "<th class=\"der\">Cant.</th>"}<th class="der">Neto</th><th class="der">IVA</th>${opts.sinTotal ? "" : "<th class=\"der\">Total</th>"}</tr></thead>
+        <tbody>${filas.map((g) => `
+          <tr class="${g.total < 0 || g.neto < 0 ? "iva-neg" : ""}">
+            <td>${esc(g.nombre)}</td>${opts.sinCant ? "" : `<td class="der">${g.n}</td>`}
+            <td class="der mono">${numIva(g.neto)}</td><td class="der mono">${numIva(g.iva)}</td>
+            ${opts.sinTotal ? "" : `<td class="der mono"><b>${numIva(g.total)}</b></td>`}
+          </tr>`).join("") || `<tr><td colspan="5" class="empty">Sin comprobantes</td></tr>`}</tbody>
+        <tfoot><tr><td>Total</td>${opts.sinCant ? "" : `<td class="der">${tot.n}</td>`}<td class="der mono">${numIva(tot.neto)}</td><td class="der mono">${numIva(tot.iva)}</td>${opts.sinTotal ? "" : `<td class="der mono">${numIva(tot.total)}</td>`}</tr></tfoot>
+      </table></div>
+    </div>`;
+}
+
+function htmlResumenLibroIva(rows) {
+  const r = resumenLibroIva(rows);
+  const condFilas = r.porCondicion.flatMap((cv) => [
+    ...cv.filas.map((f) => ({ ...f, nombre: `${cv.nombre} · ${f.nombre}` })),
+  ]).filter((f) => f.n);
+  return `
+    <div class="iva-kpis">
+      <div class="iva-kpi"><small>Facturas y ND</small><b>${numIva(r.facturas.total)}</b><span>${r.facturas.n} comprobantes · IVA ${numIva(r.facturas.iva)}</span></div>
+      <div class="iva-kpi neg"><small>Notas de crédito</small><b>${numIva(r.notas.total)}</b><span>${r.notas.n} comprobantes · IVA ${numIva(r.notas.iva)}</span></div>
+      <div class="iva-kpi tot"><small>Total del período</small><b>${numIva(r.total.total)}</b><span>Neto ${numIva(r.total.neto)} · IVA ${numIva(r.total.iva)}</span></div>
+    </div>
+    <div class="iva-res-grid">
+      ${htmlTablaResumenIva("Por tipo de comprobante", r.porTipo, { col: "Comprobante" })}
+      ${htmlTablaResumenIva("Por condición de venta y condición fiscal", condFilas, { col: "Condición" })}
+      ${htmlTablaResumenIva("Por alícuota de IVA", r.porAlicuota.map((a) => ({ nombre: fmtAlic(a.alicuota), neto: a.neto, iva: a.iva, total: a.neto + a.iva, n: 0 })), { col: "Alícuota", sinCant: true })}
+      ${htmlTablaResumenIva("Por punto de venta", r.porPunto, { col: "Punto de venta" })}
+    </div>`;
+}
+
+function htmlDetalleLibroIva(rows) {
+  const tot = sumarIva(rows);
+  return `
+    <div class="card table-wrap">
+      <table class="iva-tabla iva-detalle">
+        <thead><tr><th>Fecha</th><th>Cbte</th><th>Número</th><th>Cliente</th><th>CUIT</th><th>Cond. IVA</th><th>Venta</th><th class="der">Neto</th><th class="der">IVA</th><th class="der">Total</th></tr></thead>
+        <tbody>${rows.map((r) => `
+          <tr class="${r.co === "NC" ? "iva-neg" : ""} ${r.rubro === "medicinal" ? "iva-med" : ""}">
+            <td class="mono">${esc(fmtFecha(r.fecha))}</td>
+            <td><span class="iva-cbte iva-cbte-${r.co.toLowerCase()}">${esc(r.co)} ${esc(r.letra)}</span></td>
+            <td class="mono"><a href="#/comprobante/${r.id}/imprimir">${esc(r.numero_txt)}</a></td>
+            <td>${esc(r.cliente)}</td>
+            <td class="mono">${esc(r.cuit || "—")}</td>
+            <td>${esc(r.condicion_fiscal)}</td>
+            <td>${esc(r.condicion_venta)}</td>
+            <td class="der mono">${numIva(r.neto)}</td>
+            <td class="der mono">${numIva(r.iva)}</td>
+            <td class="der mono"><b>${numIva(r.total)}</b></td>
+          </tr>`).join("") || `<tr><td colspan="10" class="empty">No hay comprobantes con CAE para esos filtros.</td></tr>`}</tbody>
+        <tfoot><tr><td colspan="7">Total · ${tot.n} comprobantes</td><td class="der mono">${numIva(tot.neto)}</td><td class="der mono">${numIva(tot.iva)}</td><td class="der mono">${numIva(tot.total)}</td></tr></tfoot>
+      </table>
+    </div>`;
+}
+
+let _autoTableReady = null;
+function ensurePdfTablas() {
+  if (_autoTableReady) return _autoTableReady;
+  _autoTableReady = (async () => {
+    await ensurePdfLibs();
+    if (window.jspdf?.jsPDF?.API?.autoTable) return;
+    await new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = "https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js";
+      s.onload = resolve;
+      s.onerror = () => reject(new Error("No se pudo cargar el generador de tablas PDF"));
+      document.head.appendChild(s);
+    });
+    if (!window.jspdf?.jsPDF?.API?.autoTable) throw new Error("Falta el generador de tablas PDF");
+  })().catch((e) => { _autoTableReady = null; throw e; });
+  return _autoTableReady;
+}
+
+async function pdfLibroIva(modo, rows, f) {
+  mostrarCarga("Generando PDF", "Armando el informe de IVA…", 30);
+  try {
+    await ensurePdfTablas();
+    const { jsPDF } = window.jspdf;
+    const det = modo === "detalle";
+    const pdf = new jsPDF({ orientation: det ? "landscape" : "portrait", unit: "mm", format: "a4", compress: true });
+    const W = pdf.internal.pageSize.getWidth();
+    const H = pdf.internal.pageSize.getHeight();
+    const verde = [26, 122, 60];
+    const cfg = state.config || {};
+    const empresa = String(cfg.empresa || "Gasonor SRL").toUpperCase();
+    const filtros = [
+      f.clase === "facturas" ? "Solo facturas y ND" : f.clase === "nc" ? "Solo notas de crédito" : "",
+      f.letra ? "Letra " + f.letra : "",
+      f.pto ? "Punto de venta " + String(f.pto).padStart(4, "0") : "",
+    ].filter(Boolean).join(" · ");
+    const titulo = det ? "INFORME DE I.V.A. VENTAS · DETALLADO" : "INFORME DE I.V.A. VENTAS · RESUMIDO";
+    const generado = new Date().toLocaleString("es-AR", { dateStyle: "short", timeStyle: "short" });
+    const encabezado = () => {
+      pdf.setFillColor(...verde);
+      pdf.rect(0, 0, W, 22, "F");
+      pdf.setTextColor(255, 255, 255);
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(14);
+      pdf.text(empresa, 12, 9.5);
+      pdf.setFontSize(10);
+      pdf.text(titulo, 12, 16);
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(9);
+      pdf.text(`Período ${fmtFecha(f.desde)} al ${fmtFecha(f.hasta)}`, W - 12, 9.5, { align: "right" });
+      pdf.text(`CUIT ${cfg.cuit || cfg.afip_cuit || ""}${filtros ? " · " + filtros : ""}`, W - 12, 16, { align: "right" });
+      pdf.setTextColor(30, 30, 30);
+    };
+    const pie = () => {
+      const n = pdf.internal.getNumberOfPages();
+      for (let i = 1; i <= n; i += 1) {
+        pdf.setPage(i);
+        pdf.setDrawColor(...verde);
+        pdf.setLineWidth(0.3);
+        pdf.line(12, H - 10, W - 12, H - 10);
+        pdf.setFontSize(8);
+        pdf.setTextColor(110, 110, 110);
+        pdf.text(`Generado ${generado}`, 12, H - 5.5);
+        pdf.text(`Página ${i} de ${n}`, W - 12, H - 5.5, { align: "right" });
+      }
+    };
+    const estiloTabla = {
+      margin: { top: 28, left: 12, right: 12, bottom: 14 },
+      styles: { font: "helvetica", fontSize: det ? 7.6 : 8.6, cellPadding: 1.6, lineColor: [220, 228, 222], lineWidth: 0.1 },
+      headStyles: { fillColor: [232, 244, 236], textColor: [15, 90, 42], fontStyle: "bold" },
+      footStyles: { fillColor: [26, 122, 60], textColor: 255, fontStyle: "bold" },
+      alternateRowStyles: { fillColor: [249, 252, 250] },
+      didDrawPage: encabezado,
+    };
+    const res = resumenLibroIva(rows);
+    const numCols = (desdeCol, hasta) => Object.fromEntries(
+      Array.from({ length: hasta - desdeCol + 1 }, (_, i) => [desdeCol + i, { halign: "right" }]),
+    );
+    const marcarNeg = (desdeNum) => (data) => {
+      if (data.column.index >= desdeNum) data.cell.styles.halign = "right";
+      if (data.section !== "body") return;
+      const raw = data.row.raw || [];
+      if (raw.__neg) data.cell.styles.textColor = [176, 40, 40];
+    };
+    const cuitFmt = (c) => {
+      const d = String(c || "").replace(/\D/g, "");
+      return d.length === 11 ? `${d.slice(0, 2)}-${d.slice(2, 10)}-${d.slice(10)}` : (c || "—");
+    };
+    const tablaRes = (tituloT, filas, conCant = true) => {
+      const tot = filas.reduce((s, g) => ({ n: s.n + (g.n || 0), neto: s.neto + g.neto, iva: s.iva + g.iva, total: s.total + g.total }), { n: 0, neto: 0, iva: 0, total: 0 });
+      let y = (pdf.lastAutoTable?.finalY || 24) + 8;
+      if (y > H - 40) {
+        pdf.addPage();
+        encabezado();
+        y = 32;
+      }
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(10.5);
+      pdf.setTextColor(15, 90, 42);
+      pdf.text(tituloT, 12, y);
+      pdf.setTextColor(30, 30, 30);
+      const body = filas.map((g) => {
+        const fila = [g.nombre, ...(conCant ? [String(g.n)] : []), numIva(g.neto), numIva(g.iva), numIva(g.total)];
+        if (g.total < 0 || g.neto < 0) fila.__neg = true;
+        return fila;
+      });
+      pdf.autoTable({
+        ...estiloTabla,
+        startY: y + 2,
+        head: [["Concepto", ...(conCant ? ["Cant."] : []), "Neto", "IVA", "Total"]],
+        body,
+        foot: [["Total", ...(conCant ? [String(tot.n)] : []), numIva(tot.neto), numIva(tot.iva), numIva(tot.total)]],
+        columnStyles: numCols(1, conCant ? 4 : 3),
+        didParseCell: marcarNeg(1),
+        pageBreak: "auto",
+        rowPageBreak: "avoid",
+      });
+    };
+    if (det) {
+      const tot = sumarIva(rows);
+      pdf.autoTable({
+        ...estiloTabla,
+        startY: 28,
+        head: [["Fecha", "Cbte", "Número", "Cliente", "CUIT", "Cond. IVA", "Venta", "Neto", "IVA", "Total"]],
+        body: rows.map((r) => {
+          const fila = [fmtFecha(r.fecha), `${r.co} ${r.letra}`, r.numero_txt, String(r.cliente).slice(0, 34), cuitFmt(r.cuit),
+            r.condicion_fiscal, r.condicion_venta, numIva(r.neto), numIva(r.iva), numIva(r.total)];
+          if (r.co === "NC") fila.__neg = true;
+          return fila;
+        }),
+        foot: [[{ content: `Total · ${tot.n} comprobantes`, colSpan: 7 }, numIva(tot.neto), numIva(tot.iva), numIva(tot.total)]],
+        columnStyles: { 0: { cellWidth: 17 }, 1: { cellWidth: 13 }, 2: { cellWidth: 25 }, 4: { cellWidth: 25 }, ...numCols(7, 9) },
+        didParseCell: (data) => {
+          if (data.section === "foot") {
+            if (data.column.index > 0) data.cell.styles.halign = "right";
+            return;
+          }
+          marcarNeg(7)(data);
+        },
+        showFoot: "lastPage",
+      });
+      tablaRes("Resumen por tipo de comprobante", res.porTipo);
+    } else {
+      const k = [
+        ["Facturas y ND", res.facturas],
+        ["Notas de crédito", res.notas],
+        ["Total del período", res.total],
+      ];
+      encabezado();
+      const bw = (W - 24 - 8) / 3;
+      k.forEach(([nom, s], i) => {
+        const x = 12 + i * (bw + 4);
+        pdf.setFillColor(i === 2 ? 26 : 243, i === 2 ? 122 : 249, i === 2 ? 60 : 245);
+        pdf.roundedRect(x, 28, bw, 20, 2, 2, "F");
+        pdf.setTextColor(i === 2 ? 255 : (i === 1 ? 176 : 15), i === 2 ? 255 : (i === 1 ? 40 : 90), i === 2 ? 255 : (i === 1 ? 40 : 42));
+        pdf.setFont("helvetica", "normal");
+        pdf.setFontSize(8.5);
+        pdf.text(`${nom} (${s.n})`, x + 4, 34);
+        pdf.setFont("helvetica", "bold");
+        pdf.setFontSize(13);
+        pdf.text("$ " + numIva(s.total), x + 4, 42);
+        pdf.setFont("helvetica", "normal");
+        pdf.setFontSize(7.5);
+        pdf.text(`Neto ${numIva(s.neto)} · IVA ${numIva(s.iva)}`, x + 4, 46);
+      });
+      pdf.setTextColor(30, 30, 30);
+      pdf.lastAutoTable = { finalY: 50 };
+      tablaRes("Por tipo de comprobante", res.porTipo);
+      for (const cv of res.porCondicion) {
+        tablaRes(`Condición de venta: ${cv.nombre}`, cv.filas);
+      }
+      tablaRes("Por alícuota de IVA", res.porAlicuota.map((a) => ({ nombre: "IVA " + fmtAlic(a.alicuota), neto: a.neto, iva: a.iva, total: a.neto + a.iva })), false);
+      tablaRes("Por punto de venta", res.porPunto);
+    }
+    pie();
+    pdf.save(`IVA_Ventas_${det ? "detallado" : "resumido"}_${f.desde}_${f.hasta}.pdf`);
+    ocultarCarga();
+    toast("PDF descargado");
+  } catch (err) {
+    ocultarCarga();
+    toast(err.message || "No se pudo generar el PDF", true);
+  }
+}
+
 function vistaLibroIva(params) {
   setNav("informe-iva");
   const desde = params.get("desde") || primerDiaMes();
   const hasta = params.get("hasta") || hoyInput();
+  const ptoInd = String(state.config?.afip_pto_vta || "").replace(/\D/g, "");
+  const ptoMed = String(state.config?.afip_pto_vta_medicinal || "").replace(/\D/g, "");
+  const st = { rows: null, clave: "", vista: "resumen" };
   app().innerHTML = `
     <h1>Libro de IVA</h1>
-    <p class="lead">Exportá el TXT legacy del estudio (COMP_LID_ALI, 84 caracteres) o los cuatro archivos oficiales de Libro IVA Digital para ARCA (ventas cabecera 266, ventas alícuotas 62, compras cabecera 325, compras alícuotas 84).</p>
-    <form id="form-libro-iva" class="toolbar">
+    <p class="lead">Informe de ventas con CAE: facturas A, B y C y notas de crédito. Elegí <b>detallado</b> (comprobante por comprobante) o <b>resumido</b> (totales por tipo, condición y alícuota), en pantalla o en PDF.</p>
+    <form id="form-libro-iva" class="toolbar iva-filtros">
       <div class="field"><label>Desde</label><input name="desde" type="date" value="${esc(desde)}" required></div>
       <div class="field"><label>Hasta</label><input name="hasta" type="date" value="${esc(hasta)}" required></div>
-      <button class="btn copper" type="submit" id="btn-libro-iva">Descargar TXT estudio</button>
-      <button class="btn secondary" type="button" id="btn-libro-iva-arca">Descargar TXT ARCA</button>
+      <div class="field"><label>Comprobantes</label>
+        <select name="clase">
+          <option value="">Todos</option>
+          <option value="facturas">Solo facturas y ND</option>
+          <option value="nc">Solo notas de crédito</option>
+        </select>
+      </div>
+      <div class="field"><label>Letra</label>
+        <select name="letra"><option value="">A, B y C</option><option value="A">A</option><option value="B">B</option><option value="C">C</option></select>
+      </div>
+      <div class="field"><label>Punto de venta</label>
+        <select name="pto">
+          <option value="">Todos</option>
+          ${ptoInd ? `<option value="${esc(ptoInd)}">${esc(ptoInd)} · Industrial</option>` : ""}
+          ${ptoMed ? `<option value="${esc(ptoMed)}">${esc(ptoMed)} · Medicinal</option>` : ""}
+        </select>
+      </div>
     </form>
-    <p class="muted" style="margin-top:.75rem">ARCA baja cuatro archivos. Las compras usan el módulo de facturas de proveedor; si el número no trae punto de venta (ej. 0001-00001234) o el proveedor no tiene CUIT, esa línea se omite.</p>`;
-  $("#form-libro-iva").onsubmit = (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    descargarLibroIva(fd.get("desde"), fd.get("hasta"), $("#btn-libro-iva"));
+    <div class="iva-acciones">
+      <div class="iva-acc-grupo">
+        <span>Ver en pantalla</span>
+        <button type="button" class="btn secondary" data-iva="ver-resumen">Resumido</button>
+        <button type="button" class="btn secondary" data-iva="ver-detalle">Detallado</button>
+      </div>
+      <div class="iva-acc-grupo">
+        <span>Descargar PDF</span>
+        <button type="button" class="btn copper" data-iva="pdf-resumen">PDF resumido</button>
+        <button type="button" class="btn copper" data-iva="pdf-detalle">PDF detallado</button>
+      </div>
+      <div class="iva-acc-grupo">
+        <span>Archivos para el estudio y ARCA</span>
+        <button type="button" class="btn ghost" id="btn-libro-iva">TXT estudio</button>
+        <button type="button" class="btn ghost" id="btn-libro-iva-arca">TXT ARCA</button>
+      </div>
+    </div>
+    <div id="iva-res"></div>
+    <p class="muted" style="margin-top:.75rem">TXT estudio: formato COMP_LID_ALI (84 caracteres). TXT ARCA: baja los cuatro archivos del Libro IVA Digital. En las compras, si el número no trae punto de venta o el proveedor no tiene CUIT, esa línea se omite.</p>`;
+  const leer = () => Object.fromEntries(new FormData($("#form-libro-iva")));
+  const cargar = async () => {
+    const f = leer();
+    const clave = f.desde + "|" + f.hasta;
+    if (!st.rows || st.clave !== clave) {
+      const data = await api(`/api/caja/libro-iva-informe?desde=${encodeURIComponent(f.desde)}&hasta=${encodeURIComponent(f.hasta)}`, { label: "Armando informe de IVA" });
+      st.rows = data.comprobantes || [];
+      st.clave = clave;
+    }
+    return { f, rows: filtrarLibroIva(st.rows, f) };
+  };
+  const pintar = async () => {
+    const { rows } = await cargar();
+    $("#iva-res").innerHTML = st.vista === "detalle" ? htmlDetalleLibroIva(rows) : htmlResumenLibroIva(rows);
+    document.querySelectorAll("[data-iva^=ver-]").forEach((b) => b.classList.toggle("on", b.dataset.iva === "ver-" + st.vista));
+  };
+  app().querySelector(".iva-acciones").onclick = (ev) => {
+    const b = ev.target.closest("[data-iva]");
+    if (!b) return;
+    const act = b.dataset.iva;
+    if (act.startsWith("ver-")) {
+      st.vista = act.slice(4);
+      pintar().catch((e) => toast(e.message, true));
+    } else if (act.startsWith("pdf-")) {
+      cargar().then(({ f, rows }) => {
+        if (!rows.length) return toast("No hay comprobantes con CAE para esos filtros", true);
+        return pdfLibroIva(act.slice(4), rows, f);
+      }).catch((e) => toast(e.message, true));
+    }
+  };
+  $("#form-libro-iva").onchange = () => pintar().catch((e) => toast(e.message, true));
+  $("#form-libro-iva").onsubmit = (e) => e.preventDefault();
+  $("#btn-libro-iva").onclick = () => {
+    const f = leer();
+    descargarLibroIva(f.desde, f.hasta, $("#btn-libro-iva"));
   };
   $("#btn-libro-iva-arca").onclick = () => {
-    const fd = new FormData($("#form-libro-iva"));
-    descargarLibroIvaArca(fd.get("desde"), fd.get("hasta"), $("#btn-libro-iva-arca"));
+    const f = leer();
+    descargarLibroIvaArca(f.desde, f.hasta, $("#btn-libro-iva-arca"));
   };
+  pintar().catch((e) => toast(e.message, true));
 }
 
 async function vistaMovimientos(params) {

@@ -1783,6 +1783,32 @@ tr.fila-medicinal td:first-child { box-shadow: inset 4px 0 0 #1a7a3c; }
 tr.fila-recibo { background: #8fd6a2; }
 tr.fila-recibo td:first-child { box-shadow: inset 4px 0 0 #0f5a2a; }
 .badge-recibo { background: #0f5a2a; color: #fff; }
+.iva-filtros { flex-wrap: wrap; }
+.iva-acciones { display: flex; flex-wrap: wrap; gap: 14px; margin: 10px 0 16px; }
+.iva-acc-grupo { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.iva-acc-grupo > span { font-size: .78rem; font-weight: 700; color: var(--muted); margin-right: 4px; text-transform: uppercase; letter-spacing: .03em; }
+.iva-acc-grupo .btn.on { background: #1a7a3c; border-color: #1a7a3c; color: #fff; }
+.iva-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.iva-kpi { border-radius: 12px; padding: 12px 14px; background: #f3f9f5; border: 1px solid #d6ebdd; display: flex; flex-direction: column; gap: 2px; }
+.iva-kpi small { font-weight: 700; color: #0f5a2a; }
+.iva-kpi b { font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+.iva-kpi span { font-size: .8rem; color: var(--muted); }
+.iva-kpi.neg { background: #fdf2f2; border-color: #f1d0d0; }
+.iva-kpi.neg small, .iva-kpi.neg b { color: #b02828; }
+.iva-kpi.tot { background: #1a7a3c; border-color: #1a7a3c; color: #fff; }
+.iva-kpi.tot small, .iva-kpi.tot span { color: #e2f3e8; }
+.iva-res-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 12px; }
+.iva-res-card h3 { margin: 0 0 8px; color: #0f5a2a; font-size: 1rem; }
+.iva-tabla { width: 100%; border-collapse: collapse; font-size: .86rem; }
+.iva-tabla th { background: #e8f4ec; color: #0f5a2a; text-align: left; padding: 6px 8px; }
+.iva-tabla td { padding: 5px 8px; border-bottom: 1px solid #eef2ef; }
+.iva-tabla .der { text-align: right; }
+.iva-tabla tfoot td { background: #1a7a3c; color: #fff; font-weight: 700; }
+.iva-tabla tr.iva-neg td { color: #b02828; }
+.iva-tabla tr.iva-med td:first-child { box-shadow: inset 3px 0 0 #1a7a3c; }
+.iva-cbte { display: inline-block; font-size: .74rem; font-weight: 800; padding: 1px 6px; border-radius: 6px; background: #e8f4ec; color: #0f5a2a; }
+.iva-cbte-nc { background: #fbe3e3; color: #b02828; }
+.iva-cbte-nd { background: #fff1d6; color: #7a5200; }
 .badge-iva { background: #fff4d6; color: #7a5200; margin-left: 4px; font-size: .72rem; }
 #fac-cli-cod.buscando { opacity: .6; background-image: linear-gradient(90deg, transparent, #e7f6ee, transparent); }
 tr.fila-salida { background: #fdecec; }

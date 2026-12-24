@@ -2,7 +2,7 @@ import type { APIContext } from "astro";
 import { all, one, run } from "./db";
 import { puede, puedePermiso, type Usuario } from "./auth";
 import { ahora, hoy } from "./tiempo";
-import { armarLibroIva, armarLibroIvaDigitalArca, nombreLibroIva } from "./libroIva";
+import { armarLibroIva, armarLibroIvaDigitalArca, informeIvaVentas, nombreLibroIva } from "./libroIva";
 
 function puedeOs(u: Usuario | null | undefined) {
   return puede(u, "admin", "cobrador", "despacho", "reparto") || puedePermiso(u, "cajas.ordenes_servicio");
@@ -1708,6 +1708,14 @@ export async function handleCaja(
         "Content-Disposition": `attachment; filename="${nombre}"`,
       },
     });
+  }
+
+  if (key === "GET /api/caja/libro-iva-informe") {
+    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    let desde = parseFecha(q.get("desde") || `${hoy().slice(0, 8)}01`);
+    let hasta = parseFecha(q.get("hasta") || hoy());
+    if (hasta < desde) [desde, hasta] = [hasta, desde];
+    return json({ ok: true, desde, hasta, comprobantes: await informeIvaVentas(desde, hasta) });
   }
 
   if (key === "GET /api/caja/libro-iva-arca") {
