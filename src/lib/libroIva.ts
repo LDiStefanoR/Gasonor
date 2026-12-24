@@ -130,11 +130,24 @@ function cantAlicuotas(tipoN: number) {
   return 1;
 }
 
+function detalleIva(raw: unknown): Array<{ alicuota: number; neto: number; iva: number }> {
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(String(raw));
+    if (!Array.isArray(arr)) return [];
+    return arr
+      .map((g) => ({ alicuota: Number(g.alicuota), neto: Number(g.neto), iva: Number(g.iva) }))
+      .filter((g) => Number.isFinite(g.alicuota) && Number.isFinite(g.neto) && Number.isFinite(g.iva));
+  } catch {
+    return [];
+  }
+}
+
 async function ventasFiscales(desde: string, hasta: string) {
   const marcas = FISCALES.map(() => "?").join(",");
   return all(
     `SELECT tipo, numero, fecha, cliente_cuit, cliente_nombre, punto_venta_afip, tipo_afip,
-            neto, iva, iva_alicuota, total, numero_txt, cae_vto
+            neto, iva, iva_alicuota, iva_detalle, total, numero_txt, cae_vto
      FROM comprobantes
      WHERE fecha>=? AND fecha<=?
        AND IFNULL(TRIM(cae),'')!=''
@@ -331,7 +344,9 @@ export async function armarLibroIvaDigitalArca(desde: string, hasta: string): Pr
     if (!punto || !nro) continue;
     const alic = Number(r.iva_alicuota ?? 21);
     const { neto, iva } = desagregarIva(Number(r.total || 0), alic, tipoN, Number(r.neto), Number(r.iva));
-    const cant = cantAlicuotas(tipoN);
+    const detalle = detalleIva(r.iva_detalle);
+    const multi = detalle.length > 1;
+    const cant = cantAlicuotas(tipoN) > 0 && multi ? detalle.length : cantAlicuotas(tipoN);
     ventasCbte.push(
       lineaVentasCbteArca({
         fecha: String(r.fecha || ""),
@@ -347,7 +362,20 @@ export async function armarLibroIvaDigitalArca(desde: string, hasta: string): Pr
         fechaVto: String(r.cae_vto || r.fecha || ""),
       }),
     );
-    if (cant > 0) {
+    if (cant > 0 && multi) {
+      for (const g of detalle) {
+        ventasAlic.push(
+          lineaVentasAlicArca({
+            tipo: tipoN,
+            punto,
+            numero: nro,
+            neto: Math.abs(g.neto),
+            alicuota: codigoAlicuota(g.alicuota, g.iva),
+            iva: Math.abs(g.iva),
+          }),
+        );
+      }
+    } else if (cant > 0) {
       ventasAlic.push(
         lineaVentasAlicArca({
           tipo: tipoN,

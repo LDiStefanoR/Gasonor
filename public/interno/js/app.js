@@ -1251,6 +1251,7 @@ function modalEditarCatalogoItem(it, onSaved) {
         <div class="field"><label>Cód. proveedor</label><input name="codigo_proveedor" value="${esc(it.codigo_proveedor || "")}"></div>
         <div class="field full"><label>Descripción</label><input name="descripcion" required value="${esc(it.descripcion || "")}"></div>
         <div class="field"><label>Capacidad</label><input name="capacidad" value="${esc(it.capacidad || "")}"></div>
+        ${htmlSelectIvaArticulo("iva_alicuota", it.iva_alicuota)}
         <div class="field"><label class="check-inline"><input type="checkbox" name="retener" value="1" ${Number(it.retener) ? "checked" : ""}> Retener</label></div>
       ` : `
         ${htmlBuscaArticulo({ id: it.articulo_id, codigo: it.articulo_codigo, descripcion: it.articulo_descripcion })}
@@ -1410,6 +1411,7 @@ function modalEditarCatalogoItem(it, onSaved) {
             descripcion: fd.descripcion,
             codigo_proveedor: fd.codigo_proveedor || fd.codigo,
             capacidad: fd.capacidad || "",
+            iva_alicuota: fd.iva_alicuota || "",
             retener: fd.retener === "1" ? 1 : 0,
             es_tubo: 0,
             activo: 1,
@@ -1819,6 +1821,23 @@ function modalAltaTubo() {
   modalAltaCatalogo();
 }
 
+const OPC_IVA_ARTICULO = [["", "General (Configuración)"], ["21", "21%"], ["10.5", "10,5%"], ["27", "27%"], ["5", "5%"], ["2.5", "2,5%"]];
+
+function htmlSelectIvaArticulo(name, valor) {
+  const v = valor == null || valor === "" ? "" : String(Number(valor));
+  return `<div class="field"><label>IVA del artículo</label>
+    <select name="${name}">
+      ${OPC_IVA_ARTICULO.map(([k, n]) => `<option value="${k}" ${v === k ? "selected" : ""}>${n}</option>`).join("")}
+    </select>
+  </div>`;
+}
+
+function alicuotaItemFacturar(it) {
+  if (it?.iva_alicuota == null || it.iva_alicuota === "") return null;
+  const n = Number(it.iva_alicuota);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
 function modalAltaCatalogo() {
   abrirModal(`
     <h2>Cargar producto</h2>
@@ -1833,6 +1852,7 @@ function modalAltaCatalogo() {
         <div class="field"><label>Código</label><input name="g_codigo" placeholder="Código interno"></div>
         <div class="field"><label>Cód. proveedor</label><input name="g_codigo_proveedor"></div>
         <div class="field full"><label>Descripción</label><input name="g_descripcion"></div>
+        ${htmlSelectIvaArticulo("g_iva_alicuota", "")}
         <div class="field full"><label class="check-inline"><input type="checkbox" name="g_retener" value="1"> Retener</label></div>
       </div>
       <div id="alta-tubo">
@@ -1921,6 +1941,7 @@ function modalAltaCatalogo() {
         await api("/api/articulos", { method: "POST", body: {
           codigo: fd.g_codigo, descripcion: fd.g_descripcion, codigo_proveedor: fd.g_codigo_proveedor, es_tubo: 0,
           retener: fd.g_retener ? 1 : 0,
+          iva_alicuota: fd.g_iva_alicuota || "",
         } });
         toast("Artículo genérico cargado");
       } else {
@@ -9060,15 +9081,29 @@ function totalesFacturar(f) {
   let neto = total;
   let iva = 0;
   let alic = alicuota;
-  if (esC || alicuota <= 0) {
+  let grupos = [];
+  if (esC) {
     alic = 0;
-  } else if (conIva) {
-    neto = Math.round((total / (1 + alicuota / 100)) * 100) / 100;
-    iva = Math.round((total - neto) * 100) / 100;
   } else {
-    iva = Math.round((total * alicuota / 100) * 100) / 100;
-    neto = total;
-    total = Math.round((neto + iva) * 100) / 100;
+    const porAlic = new Map();
+    for (const it of f.items || []) {
+      const a = alicuotaItemFacturar(it) ?? alicuota;
+      const s = Number(it.cantidad || 0) * Number(it.precio_unitario || 0);
+      porAlic.set(a, (porAlic.get(a) || 0) + (conIva ? s : s * (1 + a / 100)));
+    }
+    for (const [a, tot] of porAlic) {
+      const t = Math.round(tot * 100) / 100;
+      if (Math.abs(t) < 0.005) continue;
+      const n = a > 0 ? Math.round((t / (1 + a / 100)) * 100) / 100 : t;
+      grupos.push({ alicuota: a, total: t, neto: n, iva: Math.round((t - n) * 100) / 100 });
+    }
+    grupos.sort((x, y) => y.alicuota - x.alicuota);
+    if (grupos.length) {
+      total = Math.round(grupos.reduce((s, g) => s + g.total, 0) * 100) / 100;
+      neto = Math.round(grupos.reduce((s, g) => s + g.neto, 0) * 100) / 100;
+      iva = Math.round(grupos.reduce((s, g) => s + g.iva, 0) * 100) / 100;
+      alic = grupos.length === 1 ? grupos[0].alicuota : alicuota;
+    }
   }
   return {
     sub,
@@ -9078,9 +9113,14 @@ function totalesFacturar(f) {
     neto,
     iva,
     alicuota: alic,
+    grupos,
     preciosConIva: conIva,
     cond,
   };
+}
+
+function fmtAlic(a) {
+  return String(Number(a)).replace(".", ",") + "%";
 }
 
 function parseCapacidadM3(cap) {
@@ -9322,10 +9362,11 @@ function facAtras() {
   }
 }
 
-async function elegirClienteFacturar(id) {
+async function elegirClienteFacturar(id, fila = null) {
   const f = state.facturar;
-  const det = await api("/api/clientes/" + id);
-  const c = det.cliente || {};
+  const c = fila && Number(fila.id) === Number(id)
+    ? fila
+    : ((await api("/api/clientes/" + id)).cliente || {});
   f.cliente = {
     id: Number(c.id),
     nombre: c.nombre || "",
@@ -9386,15 +9427,22 @@ async function confirmarCodigoClienteFacturar() {
     $("#fac-cli-cod")?.focus();
     return;
   }
+  const inp = $("#fac-cli-cod");
+  if (inp?.dataset.buscando === "1") return;
+  if (inp) { inp.dataset.buscando = "1"; inp.classList.add("buscando"); }
   try {
-    const data = await api("/api/clientes?codigo_exacto=" + encodeURIComponent(cod));
+    const data = await api("/api/clientes?codigo_exacto=" + encodeURIComponent(cod), { label: "Buscando cliente" });
     const lista = data.clientes || [];
+    if (inp) { inp.dataset.buscando = ""; inp.classList.remove("buscando"); }
     if (!lista.length) {
       toast("No hay cliente con ese código. F4 para buscar por nombre, dirección o CUIT.", true);
       return;
     }
-    await elegirClienteFacturar(lista[0].id);
-  } catch (e) { toast(e.message, true); }
+    await elegirClienteFacturar(lista[0].id, lista[0]);
+  } catch (e) {
+    if (inp) { inp.dataset.buscando = ""; inp.classList.remove("buscando"); }
+    toast(e.message, true);
+  }
 }
 
 function pintarListaF4Cliente() {
@@ -9404,7 +9452,8 @@ function pintarListaF4Cliente() {
   box.innerHTML = htmlTablaClientesFacturar(st.hits, st.idx);
   box.querySelectorAll("[data-fac=pick-cli]").forEach((btn) => {
     btn.onclick = () => {
-      elegirClienteFacturar(btn.dataset.id).then(() => cerrarModal()).catch((e) => toast(e.message, true));
+      const fila = (st.hits || [])[Number(btn.dataset.i)];
+      elegirClienteFacturar(btn.dataset.id, fila).then(() => cerrarModal()).catch((e) => toast(e.message, true));
     };
   });
   box.querySelector(".fac-cli-row.on")?.scrollIntoView({ block: "nearest" });
@@ -9525,6 +9574,7 @@ function htmlItemsFacturar(f) {
               <td>${it.es_tubo ? `<span class="badge ${it.rol === "vacio" ? "vacio" : "cargado"}">${it.rol === "vacio" ? "Vacío" : "Lleno"}</span>` : (it.articulo_id ? `<span class="badge">Art.</span>` : "")}</td>
               <td>
                 <input class="fac-edit" data-fac-edit="desc" data-i="${i}" value="${esc(it.descripcion)}">
+                ${alicuotaItemFacturar(it) != null ? `<span class="badge badge-iva">IVA ${fmtAlic(alicuotaItemFacturar(it))}</span>` : ""}
                 ${it.nota_precio ? `<br><small class="lead">${esc(it.nota_precio)}</small>` : ""}
               </td>
               <td><input class="fac-edit mono" data-fac-edit="cant" data-i="${i}" inputmode="decimal" value="${esc(fmtCantCaja(it.cantidad))}" style="width:5.5rem"></td>
@@ -9589,8 +9639,8 @@ function pintarFacturarPasoItems() {
       <input id="fac-scan" class="fac-focus fac-big-input" name="codigo-item-factura" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-autocomplete="none" placeholder="Código de artículo…" value="${esc(f.artQ || "")}">
       ${htmlPendienteFacturar(f)}
       <div class="fac-mano-row">
-        <input id="fac-vacio-m" placeholder="Vacío a mano + Enter">
-        <input id="fac-lleno-m" placeholder="Lleno a mano + Enter">
+        <input id="fac-vacio-m" placeholder="Nº tubo vacío (opcional) + Enter">
+        <input id="fac-lleno-m" placeholder="Nº tubo lleno (opcional) + Enter">
       </div>
       ${htmlItemsFacturar(f)}
       <p class="fac-total-line">Total parcial <strong>${money(tot.total)}</strong> · F2 resumen</p>
@@ -9687,30 +9737,46 @@ async function confirmarHitOScanFacturar(rol) {
   const q = ($("#fac-scan")?.value || f.artQ || "").trim();
   if (!q) return;
   const qLow = q.toLowerCase();
+  const qN = sinAcentos(q);
   const gas = (f.precios || []).find((p) => p.tipo === "gas" && (
-    String(p.codigo || "").toLowerCase() === qLow || String(p.gas || "").toLowerCase() === qLow
+    String(p.codigo || "").toLowerCase() === qLow || String(p.gas || "").toLowerCase() === qN || sinAcentos(p.nombre) === qN
   ));
   if (gas) {
     await aplicarHitFacturar({ kind: "gas", raw: gas, id: gas.clave }, "lleno");
     return;
   }
-  const arts = await api("/api/articulos?modo=codigo&tipo=generico&q=" + encodeURIComponent(q));
-  const a = (arts.articulos || []).find((x) => String(x.codigo || "").toLowerCase() === qLow);
-  if (a) {
-    await aplicarHitFacturar({ kind: "articulo", raw: a, id: a.id }, "lleno");
+  const [arts, tub] = await Promise.all([
+    api("/api/articulos?modo=codigo&q=" + encodeURIComponent(q)),
+    api("/api/tubos?solo=numero&q=" + encodeURIComponent(q)),
+  ]);
+  const exactos = (arts.articulos || []).filter((x) => String(x.codigo || "").toLowerCase() === qLow);
+  const generico = exactos.find((x) => !Number(x.es_tubo));
+  if (generico) {
+    await aplicarHitFacturar({ kind: "articulo", raw: generico, id: generico.id }, "lleno");
     return;
   }
-  const tub = await api("/api/tubos?solo=numero&q=" + encodeURIComponent(q));
   const t = (tub.tubos || []).find((x) => String(x.numero || "").toLowerCase() === qLow);
   if (t) {
     await aplicarHitFacturar({ kind: "tubo", raw: t, id: t.id, numero: t.numero }, rol);
     return;
   }
-  toast("No hay un código exacto. F4 abre el buscador.", true);
+  if (exactos[0]) {
+    await aplicarHitFacturar({ kind: "articulo", raw: exactos[0], id: exactos[0].id }, "lleno");
+    return;
+  }
+  abrirBuscadorArticulosFacturar(q);
 }
 
-function abrirBuscadorArticulosFacturar() {
-  let modo = "codigo";
+function sinAcentos(s) {
+  return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
+function badgeArticuloFacturar(a) {
+  return Number(a.es_tubo) ? "Gas / envase" : "Artículo";
+}
+
+function abrirBuscadorArticulosFacturar(textoInicial = "") {
+  let modo = /[a-záéíóúñ]{3,}/i.test(textoInicial) ? "nombre" : "codigo";
   let lista = [];
   const titulos = { codigo: "Código", nombre: "Nombre", cuit: "CUIT" };
   const pintar = () => {
@@ -9746,9 +9812,10 @@ function abrirBuscadorArticulosFacturar() {
           hit: { kind: "tubo", raw: t, id: t.id, numero: t.numero },
         }));
       } else if (modo === "nombre") {
+        const qn = sinAcentos(q);
         const gases = (f.precios || []).filter((p) => (p.tipo === "gas" || p.tipo === "regulador")
-          && String(p.nombre || "").toLowerCase().includes(q.toLowerCase()));
-        const arts = await api("/api/articulos?modo=nombre&tipo=generico&q=" + encodeURIComponent(q));
+          && (sinAcentos(p.nombre).includes(qn) || sinAcentos(p.gas).includes(qn)));
+        const arts = await api("/api/articulos?modo=nombre&q=" + encodeURIComponent(q));
         lista = [
           ...gases.slice(0, 8).map((g) => ({
             badge: g.tipo === "regulador" ? "Reg" : "Gas",
@@ -9758,7 +9825,7 @@ function abrirBuscadorArticulosFacturar() {
             hit: { kind: "gas", raw: g, id: g.clave },
           })),
           ...(arts.articulos || []).slice(0, 16).map((a) => ({
-            badge: "Artículo",
+            badge: badgeArticuloFacturar(a),
             label: a.descripcion || "",
             sub: a.codigo ? `Código ${a.codigo}` : "",
             rol: "lleno",
@@ -9770,7 +9837,7 @@ function abrirBuscadorArticulosFacturar() {
           String(p.codigo || "").toLowerCase().startsWith(q.toLowerCase())
           || String(p.gas || "").toLowerCase().startsWith(q.toLowerCase())
         ));
-        const arts = await api("/api/articulos?modo=codigo&tipo=generico&q=" + encodeURIComponent(q));
+        const arts = await api("/api/articulos?modo=codigo&q=" + encodeURIComponent(q));
         lista = [
           ...gases.slice(0, 8).map((g) => ({
             badge: g.tipo === "regulador" ? "Reg" : "Gas",
@@ -9780,7 +9847,7 @@ function abrirBuscadorArticulosFacturar() {
             hit: { kind: "gas", raw: g, id: g.clave },
           })),
           ...(arts.articulos || []).slice(0, 16).map((a) => ({
-            badge: "Artículo",
+            badge: badgeArticuloFacturar(a),
             label: a.codigo || "",
             sub: a.descripcion || "",
             rol: "lleno",
@@ -9795,16 +9862,17 @@ function abrirBuscadorArticulosFacturar() {
     <h2>Buscar para la factura</h2>
     <p class="lead">Solo por código, nombre o CUIT. Enter elige el primero.</p>
     <div class="fiscal-switch" id="art-pop-modos">
-      <button type="button" class="btn big-soft on" data-art-modo="codigo">Por código</button>
-      <button type="button" class="btn big-soft" data-art-modo="nombre">Por nombre</button>
+      <button type="button" class="btn big-soft ${modo === "codigo" ? "on" : ""}" data-art-modo="codigo">Por código</button>
+      <button type="button" class="btn big-soft ${modo === "nombre" ? "on" : ""}" data-art-modo="nombre">Por nombre</button>
       <button type="button" class="btn big-soft" data-art-modo="cuit">Por CUIT</button>
     </div>
-    <div class="field"><label id="art-pop-label">Código</label>
-      <input id="art-pop-q" autocomplete="off" placeholder="Código de artículo…" autofocus>
+    <div class="field"><label id="art-pop-label">${titulos[modo]}</label>
+      <input id="art-pop-q" autocomplete="off" placeholder="${modo === "nombre" ? "Nombre del artículo…" : "Código de artículo…"}" value="${esc(textoInicial)}" autofocus>
     </div>
     <div id="art-pop-res" class="cli-popup-lista"></div>`);
   let timer;
   const q = $("#art-pop-q");
+  if (textoInicial) buscar();
   q.oninput = () => { clearTimeout(timer); timer = setTimeout(buscar, 160); };
   q.onkeydown = (ev) => {
     if (ev.key === "Enter") {
@@ -9906,11 +9974,35 @@ async function aplicarHitFacturar(hit, rol) {
   }
   if (hit.kind === "articulo") {
     const a = hit.raw;
+    const desc = `${a.codigo ? a.codigo + " · " : ""}${String(a.descripcion || "").replace(/\s{2,}/g, " ").trim()}`.trim();
+    if (Number(a.es_tubo)) {
+      const prec = precioLineaDesdeTubo({ ...a, articulo_descripcion: a.descripcion }, f.precios);
+      const gasP = precioGasPorSlug(f.precios, prec.gas_slug);
+      const lista = Number(prec.precio_unitario) || Number(gasP?.precio) || 0;
+      const { rec } = factorCondicionFacturar(f);
+      prepararLineaFacturar({
+        descripcion: desc,
+        cantidad: prec.cantidad || 1,
+        precio_lista: lista,
+        precio_unitario: precioConCondicion(lista, f),
+        precio_caja_clave: prec.precio_caja_clave || "",
+        articulo_id: a.id,
+        iva_alicuota: alicuotaItemFacturar(a),
+        es_tubo: false,
+        nota_precio: prec.auto
+          ? (rec ? `${prec.nota} · lista ${money(lista)} · +${String(rec).replace(".", ",")}% incluido` : prec.nota)
+          : gasP
+            ? `${gasP.nombre} por ${gasP.unidad === "kg" ? "kg" : "m³"}: poné la cantidad. Los números de tubo son opcionales.`
+            : "Sin precio automático: completá cantidad y precio. Los números de tubo son opcionales.",
+      });
+      return;
+    }
     prepararLineaFacturar({
-      descripcion: `${a.codigo ? a.codigo + " · " : ""}${a.descripcion || ""}`.trim(),
+      descripcion: desc,
       cantidad: 1,
       precio_unitario: Number(a.precio) || 0,
       articulo_id: a.id,
+      iva_alicuota: alicuotaItemFacturar(a),
       es_tubo: false,
     });
   }
@@ -10043,9 +10135,11 @@ function pintarFacturarPasoResumen() {
       ${htmlItemsFacturar(f)}
       <div class="fac-iva-box">
         ${discriminaIvaEnComprobante(f.tipo) ? `
-        <p>Neto gravado <strong>${money(tot.neto)}</strong></p>
-        <p>IVA ${tot.alicuota ? tot.alicuota + "%" : "—"} <strong>${money(tot.iva)}</strong>
-          <small class="lead">${tot.preciosConIva ? "precios con IVA incluido" : "IVA agregado al neto"}</small></p>` : `
+        ${(tot.grupos || []).length > 1
+          ? tot.grupos.map((g) => `<p>Neto ${fmtAlic(g.alicuota)} <strong>${money(g.neto)}</strong> · IVA ${fmtAlic(g.alicuota)} <strong>${money(g.iva)}</strong></p>`).join("")
+          : `<p>Neto gravado <strong>${money(tot.neto)}</strong></p>
+        <p>IVA ${tot.alicuota ? fmtAlic(tot.alicuota) : "—"} <strong>${money(tot.iva)}</strong></p>`}
+        <p><small class="lead">${tot.preciosConIva ? "precios con IVA incluido" : "IVA agregado al neto"}</small></p>` : `
         <p class="lead">Factura ${esc(String(tipoNom).replace("Factura ", ""))}: el IVA no se discrimina. El total es el importe final.</p>`}
         <p class="fac-total-line" style="margin:6px 0 0">Total factura <strong>${money(tot.total)}</strong></p>
       </div>
@@ -10119,7 +10213,7 @@ function onFacturarKeyGlobal(ev) {
     if (ev.key === "Enter" && !ev.shiftKey && hits.length) {
       ev.preventDefault();
       const hit = hits[f4Cliente.idx || 0];
-      if (hit) elegirClienteFacturar(hit.id).then(() => cerrarModal()).catch((e) => toast(e.message, true));
+      if (hit) elegirClienteFacturar(hit.id, hit).then(() => cerrarModal()).catch((e) => toast(e.message, true));
       return;
     }
     return;
@@ -11562,6 +11656,7 @@ async function vistaImprimirLote(params) {
         neto: c.neto,
         iva: c.iva,
         ivaAlic: c.iva_alicuota,
+        ivaDetalle: c.iva_detalle,
         condicion: String(condNom || "").toUpperCase(),
         cae: c.cae,
         caeVto: c.cae_vto,
@@ -12043,6 +12138,12 @@ function htmlDocGn(opts) {
   const neto = opts.neto != null ? Number(opts.neto) : null;
   const iva = opts.iva != null ? Number(opts.iva) : null;
   const alic = opts.ivaAlic != null ? Number(opts.ivaAlic) : 21;
+  const ivaDetalle = (() => {
+    try {
+      const arr = typeof opts.ivaDetalle === "string" ? JSON.parse(opts.ivaDetalle) : opts.ivaDetalle;
+      return Array.isArray(arr) ? arr.filter((g) => Number.isFinite(Number(g.alicuota))) : [];
+    } catch { return []; }
+  })();
   const titulo = String(opts.titulo || labelDocTipo(tipo))
     .replace(/^FACTURA [ABCX]$/i, "FACTURA")
     .replace(/^REMITO.*/i, "REMITO")
@@ -12177,8 +12278,11 @@ function htmlDocGn(opts) {
               <div class="gn-son">Son: ${esc(numeroALetras(total))}</div>
             </div>
             <div class="gn-totales">
-              ${discriminaIvaEnComprobante(tipo) && neto != null ? `<div>Neto %${alic.toFixed(1)}: &nbsp; ${docImporte(neto)}</div>` : ""}
-              ${discriminaIvaEnComprobante(tipo) && iva != null ? `<div>I.V.A.%${alic.toFixed(1)}: &nbsp; ${docImporte(iva)}</div>` : ""}
+              ${discriminaIvaEnComprobante(tipo) && ivaDetalle.length > 1
+                ? ivaDetalle.map((g) => `<div>Neto %${Number(g.alicuota).toFixed(1)}: &nbsp; ${docImporte(g.neto)}</div>
+              <div>I.V.A.%${Number(g.alicuota).toFixed(1)}: &nbsp; ${docImporte(g.iva)}</div>`).join("")
+                : `${discriminaIvaEnComprobante(tipo) && neto != null ? `<div>Neto %${alic.toFixed(1)}: &nbsp; ${docImporte(neto)}</div>` : ""}
+              ${discriminaIvaEnComprobante(tipo) && iva != null ? `<div>I.V.A.%${alic.toFixed(1)}: &nbsp; ${docImporte(iva)}</div>` : ""}`}
               <div class="tot">Total &nbsp; : &nbsp; ${docImporte(total)}</div>
             </div>
           </div>`}
@@ -13389,6 +13493,7 @@ async function vistaComprobanteImprimir(id) {
       neto: c.neto,
       iva: c.iva,
       ivaAlic: c.iva_alicuota,
+      ivaDetalle: c.iva_detalle,
       condicion: String(condNom || "").toUpperCase(),
       cae: c.cae,
       caeVto: c.cae_vto,

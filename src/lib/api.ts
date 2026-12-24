@@ -82,6 +82,14 @@ function parseImporte(valor: unknown) {
   return Number.isFinite(n) ? n : null;
 }
 
+/** Vacío = usa la alícuota general de Configuración. */
+function alicuotaArticulo(valor: unknown): number | null {
+  const raw = String(valor ?? "").trim().replace("%", "").replace(",", ".");
+  if (!raw) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
+}
+
 async function ensureComprasCols() {
   for (const sql of [
     "ALTER TABLE compras ADD COLUMN condicion_pago TEXT",
@@ -601,8 +609,8 @@ async function handleApiInner(ctx: APIContext) {
     const propiedad = String(data.propiedad_default || "empresa") === "cliente" ? "cliente" : "empresa";
     try {
       const r = await run(
-        `INSERT INTO articulos (codigo, descripcion, activo, creado_en, es_tubo, grupo, capacidad, propiedad_default, codigo_proveedor)
-         VALUES (?,?,1,?,?,?,?,?,?)`,
+        `INSERT INTO articulos (codigo, descripcion, activo, creado_en, es_tubo, grupo, capacidad, propiedad_default, codigo_proveedor, iva_alicuota)
+         VALUES (?,?,1,?,?,?,?,?,?,?)`,
         [
           codigo,
           descripcion,
@@ -612,6 +620,7 @@ async function handleApiInner(ctx: APIContext) {
           String(data.capacidad || "").trim(),
           propiedad,
           String(data.codigo_proveedor || codigo).trim(),
+          alicuotaArticulo(data.iva_alicuota),
         ],
       );
       const art = await one("SELECT * FROM articulos WHERE id=?", [Number(r.lastInsertRowid)]);
@@ -637,7 +646,7 @@ async function handleApiInner(ctx: APIContext) {
     if (propiedad !== "cliente") propiedad = "empresa";
     try {
       await run(
-        `UPDATE articulos SET codigo=?, descripcion=?, activo=?, es_tubo=?, grupo=?, capacidad=?, propiedad_default=?, codigo_proveedor=? WHERE id=?`,
+        `UPDATE articulos SET codigo=?, descripcion=?, activo=?, es_tubo=?, grupo=?, capacidad=?, propiedad_default=?, codigo_proveedor=?, iva_alicuota=? WHERE id=?`,
         [
           codigo,
           descripcion,
@@ -647,6 +656,7 @@ async function handleApiInner(ctx: APIContext) {
           String(data.capacidad ?? row.capacidad ?? "").trim(),
           propiedad,
           String(data.codigo_proveedor ?? row.codigo_proveedor ?? codigo).trim(),
+          data.iva_alicuota === undefined ? (row.iva_alicuota ?? null) : alicuotaArticulo(data.iva_alicuota),
           aid,
         ],
       );

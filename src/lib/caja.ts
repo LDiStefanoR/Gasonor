@@ -56,7 +56,7 @@ function parseGeneraDeuda(v: unknown): boolean {
   return s === "true" || s === "si" || s === "sí" || s === "cuenta";
 }
 
-const CAJA_SCHEMA_VER = "12";
+const CAJA_SCHEMA_VER = "13";
 let cajaReady = false;
 
 /** Precio de carga mínima (cantidades < 1 m³/kg). */
@@ -367,6 +367,9 @@ export async function ensureCaja() {
     creado_en TEXT
   )`);
   try { await run("ALTER TABLE condiciones_pago ADD COLUMN borrado INTEGER NOT NULL DEFAULT 0"); } catch { /* ok */ }
+  try { await run("ALTER TABLE comprobantes ADD COLUMN iva_detalle TEXT"); } catch { /* ok */ }
+  try { await run("ALTER TABLE comprobante_items ADD COLUMN iva_alicuota REAL"); } catch { /* ok */ }
+  try { await run("ALTER TABLE articulos ADD COLUMN iva_alicuota REAL"); } catch { /* ok */ }
   const nCond = await one("SELECT COUNT(*) AS n FROM condiciones_pago");
   if (!Number(nCond?.n || 0)) {
     const t = ahora();
@@ -2882,18 +2885,44 @@ export async function handleCaja(
     let ivaAlic = parseFloat(String(cfgMap.iva_alicuota || "21").replace(",", "."));
     if (!Number.isFinite(ivaAlic) || ivaAlic < 0) ivaAlic = 21;
     const preciosConIva = String(cfgMap.precios_con_iva || "1") !== "0";
+    const artIds = [...new Set(items.map((it) => Number(it.articulo_id || 0)).filter(Boolean))];
+    const alicArt = new Map<number, number>();
+    if (artIds.length) {
+      try {
+        const rowsA = await all(
+          `SELECT id, iva_alicuota FROM articulos WHERE id IN (${artIds.map(() => "?").join(",")})`,
+          artIds,
+        );
+        for (const r of rowsA) {
+          if (r.iva_alicuota == null || String(r.iva_alicuota).trim() === "") continue;
+          const a = Number(r.iva_alicuota);
+          if (Number.isFinite(a) && a >= 0) alicArt.set(Number(r.id), a);
+        }
+      } catch { /* columna nueva */ }
+    }
+    for (const it of items) {
+      it.iva_alicuota = alicArt.get(Number(it.articulo_id || 0)) ?? ivaAlic;
+    }
     let neto = total;
     let iva = 0;
     let ivaUsed = ivaAlic;
+    let ivaGrupos: Array<{ alicuota: number; neto: number; iva: number; total: number }> = [];
     if (String(cfgMap.afip_condicion || "").includes("mono")) {
       ivaUsed = 0;
-    } else if (preciosConIva && ivaAlic > 0) {
-      neto = Math.round((total / (1 + ivaAlic / 100)) * 100) / 100;
-      iva = Math.round((total - neto) * 100) / 100;
-    } else if (ivaAlic > 0) {
-      iva = Math.round((total * ivaAlic) / 100 * 100) / 100;
-      neto = total;
-      total = Math.round((neto + iva) * 100) / 100;
+    } else {
+      const { desgloseIva } = await import("./afip");
+      const lineas = items.map((it) => {
+        const a = Number(it.iva_alicuota || 0);
+        const sub = Number(it.subtotal || 0);
+        return { alicuota: a, total: preciosConIva ? sub : Math.round(sub * (1 + a / 100) * 100) / 100 };
+      });
+      ivaGrupos = desgloseIva(lineas);
+      if (ivaGrupos.length) {
+        total = Math.round(ivaGrupos.reduce((s, g) => s + g.total, 0) * 100) / 100;
+        neto = Math.round(ivaGrupos.reduce((s, g) => s + g.neto, 0) * 100) / 100;
+        iva = Math.round(ivaGrupos.reduce((s, g) => s + g.iva, 0) * 100) / 100;
+        if (ivaGrupos.length === 1) ivaUsed = ivaGrupos[0].alicuota;
+      }
     }
 
     const fiscal = String(data.fiscal || "").trim().toLowerCase();
@@ -2920,6 +2949,7 @@ export async function handleCaja(
           },
           fecha,
           total,
+          ivaGrupos: ivaGrupos.length ? ivaGrupos : undefined,
         });
         numero = af.numero;
         numeroTxt = af.numero_txt;
@@ -2935,6 +2965,7 @@ export async function handleCaja(
         if (af.neto != null) neto = af.neto;
         if (af.iva != null) iva = af.iva;
         if (af.alicuota != null) ivaUsed = af.alicuota;
+        ivaGrupos = af.iva_detalle || [];
       } catch (e) {
         const msg = e instanceof Error ? e.message : "Error AFIP";
         return err(msg);
@@ -2976,15 +3007,15 @@ export async function handleCaja(
         cae, cae_vto, punto_venta_afip, tipo_afip,
         usuario_id, creado_en, actualizado_en,
         fecha_vencimiento, condicion_pago_id, recargo, descuento, subtotal,
-        neto, iva, iva_alicuota
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        neto, iva, iva_alicuota, iva_detalle
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         tipo, numero, numeroTxt, fecha, clienteId, String(cli.nombre || ""), cli.cuit ? String(cli.cuit) : null,
         estado, total, saldo, obs, null,
         cae, caeVto, puntoVentaAfip, tipoAfip,
         u.id, tnow, tnow,
         fechaVto, condId, recargo, descuento, subtotal,
-        neto, iva, ivaUsed,
+        neto, iva, ivaUsed, ivaGrupos.length ? JSON.stringify(ivaGrupos) : null,
       ],
     );
     const cid = Number((ins as { lastInsertRowid?: number | bigint }).lastInsertRowid || 0);
@@ -2993,11 +3024,11 @@ export async function handleCaja(
       await run(
         `INSERT INTO comprobante_items (
           comprobante_id, descripcion, cantidad, precio_unitario, subtotal,
-          tubo_id, articulo_id, precio_caja_clave
-        ) VALUES (?,?,?,?,?,?,?,?)`,
+          tubo_id, articulo_id, precio_caja_clave, iva_alicuota
+        ) VALUES (?,?,?,?,?,?,?,?,?)`,
         [
           cid, it.descripcion, it.cantidad, it.precio_unitario, it.subtotal,
-          it.tubo_id, it.articulo_id, it.precio_caja_clave,
+          it.tubo_id, it.articulo_id, it.precio_caja_clave, it.iva_alicuota ?? null,
         ],
       );
     }
@@ -3199,6 +3230,17 @@ export async function handleCaja(
     let numero = 0;
     let numeroTxt = "";
     const fecha = hoy();
+    const alicOrig = Number(orig.iva_alicuota ?? 21);
+    const ivaGruposNc = itemsNc.some((it) => it.iva_alicuota != null && String(it.iva_alicuota) !== "")
+      ? itemsNc.map((it) => ({
+        total: Number(it.subtotal || 0),
+        alicuota: it.iva_alicuota != null && String(it.iva_alicuota) !== "" ? Number(it.iva_alicuota) : alicOrig,
+      }))
+      : undefined;
+    let netoNc = Number(orig.neto ?? total);
+    let ivaNc = Number(orig.iva ?? 0);
+    let alicNc = alicOrig;
+    let detalleNc: unknown[] = [];
     if (fiscal === "afip") {
       try {
         const ptoNc = parseInt(String(orig.punto_venta_afip || "").trim(), 10);
@@ -3212,6 +3254,7 @@ export async function handleCaja(
           },
           fecha,
           total,
+          ivaGrupos: ivaGruposNc,
           asoc: {
             tipo_afip: orig.tipo_afip || tipoAfipDeComprobante(tOrig),
             punto_venta: orig.punto_venta_afip || "",
@@ -3226,6 +3269,10 @@ export async function handleCaja(
         puntoVentaAfip = af.punto_venta;
         tipoAfip = af.tipo_afip;
         if (af.tipo) tipoNc = af.tipo;
+        netoNc = af.neto;
+        ivaNc = af.iva;
+        alicNc = af.alicuota;
+        detalleNc = af.iva_detalle || [];
       } catch (e) {
         return err(e instanceof Error ? e.message : "Error AFIP");
       }
@@ -3243,15 +3290,15 @@ export async function handleCaja(
         cae, cae_vto, punto_venta_afip, tipo_afip,
         usuario_id, creado_en, actualizado_en,
         fecha_vencimiento, condicion_pago_id, recargo, descuento, subtotal,
-        neto, iva, iva_alicuota, asoc_id
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        neto, iva, iva_alicuota, asoc_id, iva_detalle
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         tipoNc, numero, numeroTxt, fecha, orig.cliente_id, orig.cliente_nombre, orig.cliente_cuit,
         "pagado", total, 0, `NC de ${orig.numero_txt || origId}${esTotal ? "" : " (parcial)"}`, null,
         cae, caeVto, puntoVentaAfip, tipoAfip,
         u.id, tnow, tnow,
         fecha, orig.condicion_pago_id, 0, 0, total,
-        orig.neto ?? total, orig.iva ?? 0, orig.iva_alicuota ?? 21, origId,
+        netoNc, ivaNc, alicNc, origId, detalleNc.length ? JSON.stringify(detalleNc) : null,
       ],
     );
     const nid = Number((ins as { lastInsertRowid?: number | bigint }).lastInsertRowid || 0);

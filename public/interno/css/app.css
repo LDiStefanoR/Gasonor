@@ -1783,6 +1783,8 @@ tr.fila-medicinal td:first-child { box-shadow: inset 4px 0 0 #1a7a3c; }
 tr.fila-recibo { background: #8fd6a2; }
 tr.fila-recibo td:first-child { box-shadow: inset 4px 0 0 #0f5a2a; }
 .badge-recibo { background: #0f5a2a; color: #fff; }
+.badge-iva { background: #fff4d6; color: #7a5200; margin-left: 4px; font-size: .72rem; }
+#fac-cli-cod.buscando { opacity: .6; background-image: linear-gradient(90deg, transparent, #e7f6ee, transparent); }
 tr.fila-salida { background: #fdecec; }
 tr.fila-nc, tr.fila-anulado { background: #fff3b0; }
 .menu-3p { position: relative; display: inline-block; }

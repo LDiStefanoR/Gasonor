@@ -447,16 +447,41 @@ async function alicuotaIva(): Promise<number> {
   return pct;
 }
 
-async function ivaId(pct: number): Promise<number> {
-  const rows = await all("SELECT clave, valor FROM config");
-  const map: Record<string, string> = {};
-  for (const r of rows) map[String(r.clave)] = String(r.valor ?? "");
-  const raw = String(map.afip_iva_id || "").trim();
-  if (/^\d+$/.test(raw)) return parseInt(raw, 10);
+function ivaIdDePct(pct: number): number {
+  if (pct <= 0) return 3;
+  if (Math.abs(pct - 2.5) < 0.05) return 9;
+  if (Math.abs(pct - 5) < 0.05) return 8;
   if (Math.abs(pct - 10.5) < 0.05) return 4;
   if (Math.abs(pct - 27) < 0.05) return 6;
-  if (pct <= 0) return 3;
   return 5;
+}
+
+async function ivaId(pct: number, general: number): Promise<number> {
+  if (Math.abs(pct - general) < 0.05) {
+    const rows = await all("SELECT clave, valor FROM config WHERE clave='afip_iva_id'");
+    const raw = String(rows[0]?.valor ?? "").trim();
+    if (/^\d+$/.test(raw)) return parseInt(raw, 10);
+  }
+  return ivaIdDePct(pct);
+}
+
+export type IvaGrupo = { alicuota: number; neto: number; iva: number; total: number };
+
+/** Agrupa importes finales (IVA incluido) por alícuota y separa neto e IVA de cada grupo. */
+export function desgloseIva(lineas: Array<{ total: number; alicuota: number }>): IvaGrupo[] {
+  const porAlic = new Map<number, number>();
+  for (const l of lineas) {
+    const a = Math.round(Number(l.alicuota || 0) * 100) / 100;
+    porAlic.set(a, (porAlic.get(a) || 0) + Number(l.total || 0));
+  }
+  const out: IvaGrupo[] = [];
+  for (const [alicuota, tot] of porAlic) {
+    const total = Math.round(tot * 100) / 100;
+    if (Math.abs(total) < 0.005) continue;
+    const neto = alicuota > 0 ? Math.round((total / (1 + alicuota / 100)) * 100) / 100 : total;
+    out.push({ alicuota, neto, iva: Math.round((total - neto) * 100) / 100, total });
+  }
+  return out.sort((x, y) => y.alicuota - x.alicuota);
 }
 
 function importes(total: number, cbte: number, alicuota: number) {
@@ -628,6 +653,7 @@ export async function emitirAfip(opts: {
   fecha: string;
   total: number;
   pto?: number;
+  ivaGrupos?: Array<{ total: number; alicuota: number }>;
   asoc?: { tipo_afip?: string | number; punto_venta?: string | number; numero?: string | number; fecha?: string } | null;
 }) {
   const cfg = await cfgFromDb();
@@ -653,7 +679,16 @@ export async function emitirAfip(opts: {
   const clase = claseCbte(cbte);
   let condIva = clase === "A" ? 1 : ivaRec.cond === 1 ? 5 : ivaRec.cond;
   const alic = await alicuotaIva();
-  const { total: impTotal, neto: impNeto, iva: impIva } = importes(opts.total, cbte, alic);
+  const esC = [11, 12, 13].includes(cbte);
+  const grupos = !esC && opts.ivaGrupos?.length
+    ? desgloseIva(opts.ivaGrupos)
+    : (() => {
+      const imp = importes(opts.total, cbte, alic);
+      return [{ alicuota: esC ? 0 : alic, neto: imp.neto, iva: imp.iva, total: imp.total }];
+    })();
+  const impTotal = Math.round(grupos.reduce((s, g) => s + g.total, 0) * 100) / 100;
+  const impNeto = Math.round(grupos.reduce((s, g) => s + g.neto, 0) * 100) / 100;
+  const impIva = Math.round(grupos.reduce((s, g) => s + g.iva, 0) * 100) / 100;
   if (impTotal <= 0) throw new AfipError("El total de la factura tiene que ser mayor a cero.");
   const nro = (await ultimo(cfg, cbte)) + 1;
   let fch = String(opts.fecha || "").slice(0, 10).replace(/-/g, "");
@@ -663,13 +698,17 @@ export async function emitirAfip(opts: {
     fch = `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}`;
   }
   let ivaXml = "";
-  if (![11, 12, 13].includes(cbte) && impIva > 0) {
-    const id = await ivaId(alic);
-    ivaXml =
-      `<ar:Iva><ar:AlicIva><ar:Id>${id}</ar:Id>` +
-      `<ar:BaseImp>${impNeto.toFixed(2)}</ar:BaseImp>` +
-      `<ar:Importe>${impIva.toFixed(2)}</ar:Importe>` +
-      "</ar:AlicIva></ar:Iva>";
+  if (!esC && impIva > 0) {
+    let alicXml = "";
+    for (const g of grupos) {
+      const id = await ivaId(g.alicuota, alic);
+      alicXml +=
+        `<ar:AlicIva><ar:Id>${id}</ar:Id>` +
+        `<ar:BaseImp>${g.neto.toFixed(2)}</ar:BaseImp>` +
+        `<ar:Importe>${g.iva.toFixed(2)}</ar:Importe>` +
+        "</ar:AlicIva>";
+    }
+    ivaXml = `<ar:Iva>${alicXml}</ar:Iva>`;
   }
   let asocXml = "";
   if (opts.asoc && Number(opts.asoc.numero) > 0) {
@@ -744,7 +783,8 @@ export async function emitirAfip(opts: {
     factura_tipo: ivaRec.factura_tipo,
     neto: impNeto,
     iva: impIva,
-    alicuota: alic,
+    alicuota: grupos.length === 1 ? grupos[0].alicuota : alic,
+    iva_detalle: esC ? [] : grupos,
   };
 }
 
