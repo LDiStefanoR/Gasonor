@@ -23,7 +23,7 @@ export const prerender = true;
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Source+Sans+3:wght@400;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="/interno/css/app.css?v=152" />
+    <link rel="stylesheet" href="/interno/css/app.css?v=153" />
     <link rel="icon" href="/interno/img/logo.png?v=30" />
   </head>
   <body>
@@ -42,10 +42,16 @@ export const prerender = true;
         <div class="nav-group acordeon" data-nav-group data-acordeon="catalogo">
           <button type="button" class="nav-label">Cat&#225;logo</button>
           <div class="nav-sub">
-            <a href="#/catalogo" data-nav="catalogo" data-roles="admin" data-perm="catalogo.ver">Tubos y art&#237;culos</a>
+            <a href="#/catalogo/inicio" data-nav="catalogo-inicio" data-roles="admin" data-perm="catalogo.ver">Vista general</a>
+            <span class="nav-sep">Productos</span>
+            <a href="#/catalogo" data-nav="catalogo" data-roles="admin" data-perm="catalogo.ver">Tubos</a>
+            <a href="#/catalogo?lista=1&amp;tipo=generico" data-nav="catalogo-art" data-roles="admin" data-perm="catalogo.ver">Art&#237;culos</a>
+            <span class="nav-sep">Clientes y proveedores</span>
             <a href="#/clientes" data-nav="clientes" data-roles="admin" data-perm="catalogo.clientes">Clientes</a>
-            <a href="#/proveedores" data-nav="proveedores" data-roles="admin" data-perm="catalogo.proveedores">Proveedores</a>
-            <a href="#/catalogo/mantenimiento" data-nav="catalogo-mant" data-roles="admin" data-perm="catalogo.ver">Mantenimiento</a>
+            <a href="#/proveedores/lista?clase=generico" data-nav="prov-compra" data-roles="admin" data-perm="catalogo.proveedores">Proveedores de compra</a>
+            <a href="#/proveedores/lista?clase=planta" data-nav="prov-planta" data-roles="admin" data-perm="catalogo.proveedores">Plantas de carga</a>
+            <span class="nav-sep">Ajustes</span>
+            <a href="#/catalogo/mantenimiento" data-nav="catalogo-mant" data-roles="admin" data-perm="catalogo.ver">Condiciones de pago</a>
           </div>
         </div>
 
@@ -164,6 +170,6 @@ export const prerender = true;
     <script is:inline src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
     <script is:inline src="/interno/js/scan.js?v=36"></script>
     <script is:inline src="/interno/js/qrcode.min.js"></script>
-    <script is:inline src="/interno/js/app.js?v=160"></script>
+    <script is:inline src="/interno/js/app.js?v=161"></script>
   </body>
 </html>

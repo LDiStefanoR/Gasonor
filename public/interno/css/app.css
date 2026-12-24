@@ -130,6 +130,7 @@ button.nav-label:hover { background: rgba(255,255,255,0.06); color: #ebe4d6; }
   gap: 2px;
   padding-left: 6px;
 }
+.nav-sep { display: block; padding: 8px 12px 2px; font-size: 0.64rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #8c8472; }
 .sidebar-foot { margin-top: auto; color: #b7b09f; font-size: .82rem; flex-shrink: 0; }
 
 .main {
@@ -1783,6 +1784,28 @@ tr.fila-medicinal td:first-child { box-shadow: inset 4px 0 0 #1a7a3c; }
 tr.fila-recibo { background: #8fd6a2; }
 tr.fila-recibo td:first-child { box-shadow: inset 4px 0 0 #0f5a2a; }
 .badge-recibo { background: #0f5a2a; color: #fff; }
+.migas { font-size: .88rem; color: var(--muted); margin: 0 0 6px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.migas a { color: var(--forest); text-decoration: none; }
+.migas a:hover { text-decoration: underline; }
+.migas b { color: var(--ink); font-weight: 600; }
+.cat-hub-titulo { font-size: .78rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 20px 0 8px; }
+.cat-hub { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
+.cat-hub-card { display: flex; gap: 14px; align-items: flex-start; padding: 16px; background: #fff; border: 1px solid var(--line); border-radius: 14px; text-decoration: none; color: var(--ink); transition: border-color .15s, box-shadow .15s, transform .15s; }
+.cat-hub-card:hover { border-color: var(--forest); box-shadow: 0 6px 18px rgba(15,90,42,.12); transform: translateY(-1px); }
+.cat-hub-ico { font-size: 1.7rem; line-height: 1; width: 46px; height: 46px; display: grid; place-items: center; background: #eef6f0; border-radius: 12px; flex-shrink: 0; }
+.cat-hub-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cat-hub-body b { font-size: 1.02rem; }
+.cat-hub-n { font-size: 1.6rem; font-weight: 800; color: var(--forest); line-height: 1.1; }
+.cat-hub-body small { color: var(--muted); }
+.cat-hub-aviso { font-style: normal; font-size: .8rem; font-weight: 700; color: #a3540f; background: #fdf0e1; border-radius: 6px; padding: 2px 7px; align-self: flex-start; margin-top: 4px; }
+.prov-tabs .badge { margin-left: 4px; }
+.prov-tipo { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 4px 0 12px; padding: 10px 12px; background: #f7f4ec; border: 1px solid var(--line); border-radius: 12px; }
+.prov-tipo > span { font-weight: 700; }
+.prov-tipo small { color: var(--muted); flex-basis: 100%; }
+.prov-tipo .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #fff; }
+.prov-tipo .seg button { border: 0; background: transparent; padding: 8px 14px; font: inherit; cursor: pointer; color: var(--ink); }
+.prov-tipo .seg button + button { border-left: 1px solid var(--line); }
+.prov-tipo .seg button.on { background: var(--forest); color: #fff; font-weight: 700; cursor: default; }
 .prov-picker { position: relative; }
 .prov-picker-lista { position: absolute; z-index: 30; left: 0; right: 0; top: 100%; margin: 2px 0 0; padding: 4px; list-style: none; background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.12); max-height: 320px; overflow: auto; }
 .prov-picker-lista li { display: flex; justify-content: space-between; gap: 10px; padding: 7px 9px; border-radius: 7px; cursor: pointer; }

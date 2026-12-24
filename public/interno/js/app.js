@@ -1572,8 +1572,9 @@ async function vistaCatalogoResumen() {
       <small>${esc(detalle)}</small>
     </a>`;
   app().innerHTML = `
-    <h1>Tubos y artículos</h1>
-    <p class="lead">Tocá un número para ver esos tubos y dónde está cada uno. El listado de siempre está abajo.</p>
+    ${htmlMigasCatalogo("Tubos")}
+    <h1>Tubos</h1>
+    <p class="lead">Tocá un número para ver esos tubos y dónde está cada uno. El listado completo se abre con el botón de abajo.</p>
     <div class="grid bruto-mes">
       ${tarjeta("alquilados", "en_cliente", "Alquilados (GN en cliente)", r.alquilados, "Cilindros de Gasonor en poder de un cliente")}
       ${tarjeta("ph", "vacio", "Prueba hidráulica vencida", r.ph_vencida, "Vacíos o en planta, con la fecha de prueba vencida")}
@@ -1584,8 +1585,54 @@ async function vistaCatalogoResumen() {
       ${tarjeta("baja", "en_cliente", "Baja rotación en cliente", r.baja_rotacion, `En cliente y sin movimiento hace más de ${r.dias_baja} días`)}
     </div>
     <div class="toolbar" style="margin-top:14px">
-      <a class="btn copper" href="#/catalogo?lista=1">Entrar a tubos y artículos</a>
+      <a class="btn copper" href="#/catalogo?lista=1&tipo=tubo">Ver listado de tubos</a>
+      <a class="btn secondary" href="#/catalogo?lista=1&tipo=generico">Ver artículos</a>
     </div>`;
+}
+
+function htmlMigasCatalogo(actual, medio) {
+  return `<nav class="migas no-print"><a href="#/catalogo/inicio">Catálogo</a>${medio ? ` <span>›</span> <a href="${medio[0]}">${esc(medio[1])}</a>` : ""} <span>›</span> <b>${esc(actual)}</b></nav>`;
+}
+
+async function vistaCatalogoInicio() {
+  setNav("catalogo-inicio");
+  let r = {};
+  try { r = await api("/api/catalogo/inicio"); } catch (err) { toast(err.message, true); }
+  const n = (v) => Number(v || 0).toLocaleString("es-AR");
+  const tarjeta = (href, icono, titulo, num, texto, extra = "") => `
+    <a class="cat-hub-card" href="${href}">
+      <span class="cat-hub-ico">${icono}</span>
+      <span class="cat-hub-body">
+        <b>${esc(titulo)}</b>
+        <span class="cat-hub-n">${num}</span>
+        <small>${texto}</small>
+        ${extra}
+      </span>
+    </a>`;
+  app().innerHTML = `
+    <h1>Catálogo</h1>
+    <p class="lead">Todo lo que la empresa vende, compra y con quién trabaja. Elegí una sección.</p>
+    <h2 class="cat-hub-titulo">Productos</h2>
+    <div class="cat-hub">
+      ${tarjeta("#/catalogo", "🟢", "Tubos", n(r.tubos), "Cilindros que rotan entre empresa, planta y clientes.")}
+      ${tarjeta("#/catalogo?lista=1&tipo=generico", "📦", "Artículos", n(r.articulos), "Insumos y productos sin circuito de tubos. Precio e IVA propio.")}
+    </div>
+    <h2 class="cat-hub-titulo">Clientes y proveedores</h2>
+    <div class="cat-hub">
+      ${tarjeta("#/clientes", "👥", "Clientes", n(r.clientes), "A quién le vendemos: ficha, cuenta corriente y tubos.")}
+      ${tarjeta("#/proveedores/lista?clase=generico", "🧾", "Proveedores de compra", n(r.compras), "A quién le compramos: facturas de compra y pagos.",
+        r.compras_sin_cuit ? `<em class="cat-hub-aviso">${n(r.compras_sin_cuit)} sin CUIT</em>` : "")}
+      ${tarjeta("#/proveedores/lista?clase=planta", "🏭", "Plantas de carga", n(r.plantas), "Donde se cargan los tubos: despacho y recepción.")}
+    </div>
+    <h2 class="cat-hub-titulo">Ajustes</h2>
+    <div class="cat-hub">
+      ${tarjeta("#/catalogo/mantenimiento", "⚙️", "Condiciones de pago", n(r.condiciones), "Contado, cuenta corriente y plazos que se usan al facturar.")}
+    </div>
+    <div class="toolbar no-print" style="margin-top:18px">
+      <button class="btn copper" type="button" id="hub-alta-art">+ Cargar tubo o artículo</button>
+      <a class="btn secondary" href="#/proveedores/nuevo">+ Cargar proveedor</a>
+    </div>`;
+  $("#hub-alta-art").onclick = modalAltaCatalogo;
 }
 
 async function vistaCatalogo(params) {
@@ -1600,26 +1647,31 @@ async function vistaCatalogo(params) {
   const prop0 = soloPlanta ? "" : (params.get("propiedad") || "");
   const q0 = params.get("q") || "";
   const cliente0 = params.get("cliente") || params.get("cliente_id") || "";
+  const soloArt = tipo0 === "generico";
+  setNav(soloArt ? "catalogo-art" : "catalogo");
 
   app().innerHTML = `
-    <h1>Tubos y artículos</h1>
-    ${aviso0 ? `<p><a href="#/catalogo">← Resumen de tubos</a></p><p class="lead"><b>${esc(AVISOS_TUBO[aviso0] || "Filtro")}</b>. En la columna Cliente se ve dónde está cada tubo.</p>` : `<p><a href="#/catalogo">← Resumen de tubos</a></p>`}
-    <p class="lead">${soloPlanta ? "Solo tubos en planta." : "Tocá <b>Editar</b> en una fila para el editor individual. Marcá 2 o más para edición masiva."}</p>
+    ${htmlMigasCatalogo(soloArt ? "Artículos" : "Tubos", soloArt ? null : ["#/catalogo", "Resumen de tubos"])}
+    <h1>${soloArt ? "Artículos" : "Tubos"}</h1>
+    ${aviso0 ? `<p class="lead"><b>${esc(AVISOS_TUBO[aviso0] || "Filtro")}</b>. En la columna Cliente se ve dónde está cada tubo.</p>` : ""}
+    <p class="lead">${soloArt
+      ? "Insumos y productos que se venden o compran sin entrar en el circuito de tubos (reguladores, accesorios, etc.). Tocá <b>Editar</b> en una fila para cambiar precio, IVA o código."
+      : "Cilindros que rotan entre la empresa, la planta y los clientes. Tocá <b>Editar</b> en una fila para el editor individual. Marcá 2 o más para edición masiva."}</p>
     <div class="toolbar" id="cat-filtros">
       ${soloPlanta ? "" : `<div class="field"><label>Ver</label>
         <select id="f-tipo">
-          <option value="" ${!tipo0 ? "selected" : ""}>Todos</option>
+          <option value="" ${!tipo0 ? "selected" : ""}>Tubos y artículos</option>
           <option value="tubo" ${tipo0 === "tubo" ? "selected" : ""}>Solo tubos</option>
-          <option value="generico" ${tipo0 === "generico" ? "selected" : ""}>Solo genéricos</option>
+          <option value="generico" ${tipo0 === "generico" ? "selected" : ""}>Solo artículos</option>
         </select>
       </div>
-      <div class="field"><label>Estado</label>
+      <div class="field" ${soloArt ? "hidden" : ""}><label>Estado</label>
         <select id="f-estado">
           <option value="">Todos</option>
           ${Object.entries(ESTADOS).map(([k, v]) => `<option value="${k}" ${estado0 === k ? "selected" : ""}>${v}</option>`).join("")}
         </select>
       </div>
-      <div class="field"><label>Propiedad</label>
+      <div class="field" ${soloArt ? "hidden" : ""}><label>Propiedad</label>
         <select id="f-prop">
           <option value="">Todas</option>
           <option value="empresa" ${prop0 === "empresa" ? "selected" : ""}>GN (Gasonor)</option>
@@ -1762,6 +1814,12 @@ async function vistaCatalogo(params) {
     const el = $("#" + id);
     if (el) el.onchange = () => {
       aviso0 = "";
+      if (id === "f-tipo" && (el.value === "generico") !== soloArt) {
+        const u = recoger();
+        if (el.value === "generico") { u.delete("estado"); u.delete("propiedad"); }
+        location.hash = "#/catalogo?" + u.toString();
+        return;
+      }
       pintar().catch((e) => toast(e.message, true));
     };
   });
@@ -2483,6 +2541,7 @@ async function vistaClientes(params) {
     ["deuda", "Con deuda", "Clientes con saldo pendiente en cuenta corriente."],
   ];
   app().innerHTML = `
+    ${htmlMigasCatalogo("Clientes")}
     <h1>Clientes</h1>
     <div class="card cli-busca-card">
       <form id="f-cli-q" class="toolbar cli-busca-bar">
@@ -3814,21 +3873,14 @@ function esPlantaProveedor(p) {
 }
 
 async function vistaProveedoresMenu() {
-  setNav("proveedores");
-  app().innerHTML = `
-    <h1>Proveedores</h1>
-    <p class="lead">Una <b>planta</b> carga tubos y tiene que seguir el circuito de despacho y recepción. Un <b>proveedor de compra</b> es cualquiera al que le compramos otra cosa, y solo lleva cuenta corriente.</p>
-    <div class="quick-row no-print">
-      <a class="quick" style="background:#1f7a45" href="#/proveedores/lista?clase=planta">Plantas de carga</a>
-      <a class="quick" style="background:#c45c26" href="#/proveedores/lista?clase=generico">Proveedores de compra</a>
-      <a class="quick" style="background:#2b5d8a;grid-column:1/-1" href="#/proveedores/nuevo">Cargar uno nuevo</a>
-    </div>`;
+  history.replaceState(null, "", "#/proveedores/lista?clase=generico");
+  return vistaProveedoresLista(new URLSearchParams("clase=generico"));
 }
 
 async function vistaProveedorNuevo() {
-  setNav("proveedores");
+  setNav("prov-compra");
   app().innerHTML = `
-    <p><a href="#/proveedores">← Proveedores</a></p>
+    ${htmlMigasCatalogo("Cargar proveedor")}
     <h1>Cargar proveedor</h1>
     <p class="lead">Elegí primero si es una planta de tubos o un proveedor de compra. Después completá la ficha.</p>
     <div class="card">
@@ -3851,33 +3903,68 @@ async function vistaProveedorNuevo() {
 }
 
 async function vistaProveedoresLista(params) {
-  setNav("proveedores");
-  const clase = params.get("clase") === "generico" ? "generico" : "planta";
+  const clase = params.get("clase") === "planta" ? "planta" : "generico";
+  setNav(clase === "planta" ? "prov-planta" : "prov-compra");
   const [data, cuentas] = await Promise.all([
-    api("/api/proveedores?clase=" + clase),
+    api("/api/proveedores"),
     api("/api/compras/cuentas").catch(() => ({ cuentas: [] })),
   ]);
-  const rows = data.proveedores || [];
+  const todos = data.proveedores || [];
+  const deClase = (c) => todos.filter((p) => (String(p.clase || "planta") === "generico" ? "generico" : "planta") === c);
+  const rows = deClase(clase);
+  const nCompra = deClase("generico").length;
+  const nPlanta = deClase("planta").length;
   const deudaDe = Object.fromEntries((cuentas.cuentas || []).map((c) => [String(c.proveedor_id), c]));
   const titulo = clase === "planta" ? "Plantas de carga" : "Proveedores de compra";
+  const sinCuit = rows.filter((p) => !fmtCuitProv(p.cuit)).length;
   app().innerHTML = `
-    <p><a href="#/proveedores">← Proveedores</a></p>
+    ${htmlMigasCatalogo(titulo)}
     <h1>${titulo}</h1>
+    <div class="tabs prov-tabs no-print">
+      <a class="${clase === "generico" ? "active" : ""}" href="#/proveedores/lista?clase=generico">🧾 Proveedores de compra <span class="badge">${nCompra}</span></a>
+      <a class="${clase === "planta" ? "active" : ""}" href="#/proveedores/lista?clase=planta">🏭 Plantas de carga <span class="badge">${nPlanta}</span></a>
+    </div>
     <p class="lead">${clase === "planta"
-      ? "Estas plantas mueven tubos. Tocá una para abrir la ficha."
-      : "Compras de insumos y otros. No aparecen en despacho ni recepción de tubos."}</p>
-    <p><a class="btn copper" href="#/proveedores/nuevo">Cargar uno nuevo</a></p>
-    <div class="card" style="margin-top:14px">
-      ${rows.length ? `
+      ? "Plantas donde se cargan los tubos: tienen despacho, recepción y tubos en posesión."
+      : "A quién le compramos insumos, servicios y otros. Se usan al cargar facturas de compra y no entran en el circuito de tubos."}
+      El tipo se cambia desde la ficha de cada uno.</p>
+    <div class="toolbar no-print">
+      <div class="field" style="flex:1;min-width:240px"><label>Buscar</label>
+        <input id="prov-q" type="search" placeholder="Nombre, fantasía o CUIT…" autocomplete="off"></div>
+      <div class="field"><label>CUIT</label>
+        <select id="prov-cuit">
+          <option value="">Todos</option>
+          <option value="con">Con CUIT</option>
+          <option value="sin">Sin CUIT (${sinCuit})</option>
+        </select></div>
+      <a class="btn copper" href="#/proveedores/nuevo">+ Cargar proveedor</a>
+    </div>
+    <div class="card" style="margin-top:14px" id="prov-lista"></div>`;
+
+  const pintar = () => {
+    const t = sinAcentos(($("#prov-q").value || "").trim());
+    const dig = ($("#prov-q").value || "").replace(/\D/g, "");
+    const fc = $("#prov-cuit").value;
+    const vis = rows.filter((p) => {
+      const tiene = !!fmtCuitProv(p.cuit);
+      if (fc === "con" && !tiene) return false;
+      if (fc === "sin" && tiene) return false;
+      if (!t) return true;
+      return sinAcentos(`${p.nombre} ${p.fantasia || ""}`).includes(t)
+        || (dig.length >= 3 && String(p.cuit || "").includes(dig));
+    });
+    $("#prov-lista").innerHTML = vis.length ? `
+      <p class="lead" style="margin:0 0 8px">${vis.length} de ${rows.length}</p>
       <div class="table-wrap"><table>
         <thead><tr><th>Razón social</th><th>CUIT</th><th>IVA</th><th>Deuda</th>${clase === "planta" ? "<th>Tubos en planta</th>" : ""}<th></th></tr></thead>
         <tbody>
-          ${rows.map((p) => {
+          ${vis.map((p) => {
             const cc = deudaDe[String(p.id)] || {};
+            const cuit = fmtCuitProv(p.cuit);
             return `
             <tr>
               <td><a href="#/proveedores/${p.id}"><strong>${esc(p.nombre)}</strong></a>${p.fantasia ? `<br><small>${esc(p.fantasia)}</small>` : ""}</td>
-              <td class="mono">${esc(p.cuit || "—")}</td>
+              <td class="mono">${cuit ? esc(cuit) : `<span class="badge vacio">Sin CUIT</span>`}</td>
               <td>${esc(p.condicion_iva ? etiquetaCondicionIva(p.condicion_iva) : "—")}</td>
               <td class="mono"><a href="#/compras/cuenta/${p.id}">${money(cc.deuda || 0)}</a></td>
               ${clase === "planta" ? `<td class="mono">${Number(p.tubos_en_planta || 0)}</td>` : ""}
@@ -3885,12 +3972,24 @@ async function vistaProveedoresLista(params) {
             </tr>`;
           }).join("")}
         </tbody>
-      </table></div>` : `<p class="empty">Todavía no hay ${clase === "planta" ? "plantas" : "proveedores de compra"}.</p>`}
-    </div>`;
+      </table></div>` : `<p class="empty">${rows.length ? "Sin coincidencias." : `Todavía no hay ${clase === "planta" ? "plantas" : "proveedores de compra"}.`}</p>`;
+  };
+  $("#prov-q").oninput = pintar;
+  $("#prov-cuit").onchange = pintar;
+  pintar();
+}
+
+async function cambiarClaseProveedor(p, nueva) {
+  if (nueva === "generico" && Number(p.tubos_en_planta_n || 0) > 0
+    && !confirm(`${p.nombre} tiene ${p.tubos_en_planta_n} tubo(s) en planta. Si lo pasás a proveedor de compra no va a aparecer en despacho ni recepción. ¿Seguir?`)) return;
+  try {
+    await api("/api/proveedores/" + p.id, { method: "PUT", body: { clase: nueva } });
+    toast(nueva === "planta" ? "Ahora es planta de carga" : "Ahora es proveedor de compra");
+    route();
+  } catch (err) { toast(err.message, true); }
 }
 
 async function vistaProveedorFicha(id, params) {
-  setNav("proveedores");
   const tab = params.get("tab") || "tubos";
   const [data, cc] = await Promise.all([
     api("/api/proveedores/" + id),
@@ -3901,13 +4000,23 @@ async function vistaProveedorFicha(id, params) {
   const tubos = data.tubos || [];
   const docs = data.documentos || [];
   const movs = data.movimientos || [];
+  const esPlanta = esPlantaProveedor(p);
+  p.tubos_en_planta_n = tubos.length;
+  setNav(esPlanta ? "prov-planta" : "prov-compra");
   app().innerHTML = `
-    <p><a href="#/proveedores">← Proveedores</a></p>
+    ${htmlMigasCatalogo(p.nombre, esPlanta ? ["#/proveedores/lista?clase=planta", "Plantas de carga"] : ["#/proveedores/lista?clase=generico", "Proveedores de compra"])}
     <h1>${esc(p.nombre)}</h1>
-    <p><span class="badge ${esPlantaProveedor(p) ? "en_planta" : "empresa"}">${esPlantaProveedor(p) ? "Planta de carga" : "Proveedor de compra"}</span></p>
+    <div class="prov-tipo no-print">
+      <span>Tipo de proveedor:</span>
+      <div class="seg">
+        <button type="button" data-clase="generico" class="${esPlanta ? "" : "on"}">🧾 Proveedor de compra</button>
+        <button type="button" data-clase="planta" class="${esPlanta ? "on" : ""}">🏭 Planta de carga</button>
+      </div>
+      <small>${esPlanta ? "Aparece en despacho y recepción de tubos." : "Se usa para facturas de compra; no entra en el circuito de tubos."}</small>
+    </div>
     <p class="lead">
       ${p.fantasia ? esc(p.fantasia) + " · " : ""}
-      ${p.cuit ? "CUIT " + esc(p.cuit) : "Sin CUIT"}
+      ${fmtCuitProv(p.cuit) ? "CUIT " + esc(fmtCuitProv(p.cuit)) : `<span class="badge vacio">Sin CUIT</span> <small>cargalo con «Editar datos» para que salga en el TXT de compras ARCA</small>`}
       ${p.condicion_iva ? " · " + esc(etiquetaCondicionIva(p.condicion_iva)) : ""}
       ${p.activo ? "" : " · <em>Inactivo</em>"}
     </p>
@@ -3918,11 +4027,10 @@ async function vistaProveedorFicha(id, params) {
       ${p.ingresos_brutos ? " · IIBB " + esc(p.ingresos_brutos) : ""}
     </p>
     <a class="banner-fact" href="#/compras/cuenta/${p.id}">Deuda con este proveedor: ${money(cc && cc.deuda != null ? cc.deuda : 0)}. Cargar facturas y pagos.</a>
-    ${esPlantaProveedor(p) ? "" : `<p class="lead">Este proveedor no mueve tubos. Sirve para compras (insumos, herramientas) y su deuda está en Compras.</p>`}
     <div class="toolbar">
       <button class="btn copper" type="button" id="btn-edit-prov">Editar datos</button>
       <a class="btn" href="#/compras/cuenta/${p.id}">Cuenta y pagos</a>
-      <a class="btn secondary" href="#/compras">Cargar compra</a>
+      <a class="btn secondary" href="#/compras/factura">Cargar factura de compra</a>
       ${esPlantaProveedor(p) ? `<a class="btn secondary" href="#/planta/despacho/${p.id}">Despacho a esta planta</a><a class="btn secondary" href="#/planta/recepcion/${p.id}">Recepción de esta planta</a>` : ""}
     </div>
     ${esPlantaProveedor(p) ? `
@@ -3941,6 +4049,9 @@ async function vistaProveedorFicha(id, params) {
 
   app().querySelectorAll("[data-tab]").forEach((b) => {
     b.onclick = () => { location.hash = "#/proveedores/" + id + "?tab=" + b.dataset.tab; };
+  });
+  app().querySelectorAll(".prov-tipo [data-clase]").forEach((b) => {
+    b.onclick = () => { if (!b.classList.contains("on")) cambiarClaseProveedor(p, b.dataset.clase); };
   });
 
   const box = $("#prov-tab");
@@ -13508,10 +13619,11 @@ async function vistaCatalogoMantenimiento() {
   const conds = await api("/api/caja/condiciones?todos=1");
   const condiciones = conds.condiciones || [];
   app().innerHTML = `
-    <h1>🛠 Mantenimiento</h1>
+    ${htmlMigasCatalogo("Condiciones de pago")}
+    <h1>Condiciones de pago</h1>
     <p class="lead">Opciones de pago para facturar: contado, cuenta corriente y condiciones especiales. El nombre es lo único que se imprime en la factura.</p>
-    <p><a href="#/catalogo">← Catálogo</a> · <a href="#/caja/config">Precios de caja</a> · <a href="#/clientes">Clientes</a></p>
-    ${htmlFormCondicionesPago(condiciones, { volverHref: "#/catalogo" })}`;
+    <p><a href="#/caja/config">Precios de caja</a> · <a href="#/clientes">Clientes</a></p>
+    ${htmlFormCondicionesPago(condiciones, { volverHref: "#/catalogo/inicio" })}`;
   bindFormCondicionesPago(condiciones);
 }
 
@@ -14940,6 +15052,10 @@ async function route() {
       return vistaReciboCliente(parts[1]);
     }
     if (seccion === "inicio") return vistaInicio();
+    if (seccion === "catalogo" && parts[1] === "inicio") {
+      if (!puede("admin")) return vistaInicio();
+      return vistaCatalogoInicio();
+    }
     if (seccion === "catalogo" && parts[1] === "mantenimiento") {
       if (!puede("admin")) return vistaInicio();
       return vistaCatalogoMantenimiento();

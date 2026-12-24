@@ -1014,6 +1014,20 @@ async function handleApiInner(ctx: APIContext) {
     return json({ ok: true, cantidad: n });
   }
 
+  if (key === "GET /api/catalogo/inicio") {
+    if (!puede(u!, "admin")) return err("No tiene permiso para esta acción.", 403);
+    const [tubos, articulos, clientes, plantas, compras, compras_sin_cuit, condiciones] = await Promise.all([
+      count("SELECT COUNT(*) AS n FROM tubos t JOIN articulos a ON a.id=t.articulo_id WHERE t.activo=1 AND IFNULL(a.es_tubo,1)=1"),
+      count("SELECT COUNT(*) AS n FROM articulos WHERE activo=1 AND IFNULL(es_tubo,0)=0"),
+      count("SELECT COUNT(*) AS n FROM clientes WHERE IFNULL(activo,1)=1"),
+      count("SELECT COUNT(*) AS n FROM proveedores WHERE activo=1 AND IFNULL(clase,'planta')='planta'"),
+      count("SELECT COUNT(*) AS n FROM proveedores WHERE activo=1 AND clase='generico'"),
+      count("SELECT COUNT(*) AS n FROM proveedores WHERE activo=1 AND clase='generico' AND LENGTH(IFNULL(cuit,''))!=11"),
+      count("SELECT COUNT(*) AS n FROM condiciones_pago WHERE IFNULL(activo,1)=1 AND IFNULL(borrado,0)=0").catch(() => 0),
+    ]);
+    return json({ ok: true, tubos, articulos, clientes, plantas, compras, compras_sin_cuit, condiciones });
+  }
+
   if (key === "GET /api/catalogo/resumen") {
     if (!puede(u!, "admin")) return err("No tiene permiso para esta acción.", 403);
     const diasBaja = 30;
