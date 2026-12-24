@@ -139,7 +139,7 @@ CREATE INDEX IF NOT EXISTS idx_art_codprov ON articulos(codigo_proveedor);
 CREATE INDEX IF NOT EXISTS idx_mov_fecha ON movimientos(fecha);
 `;
 
-const SCHEMA_VER = "19";
+const SCHEMA_VER = "20";
 let ready = false;
 
 export async function ensureSchema() {
@@ -208,6 +208,7 @@ export async function ensureSchema() {
     "ALTER TABLE clientes ADD COLUMN creado_por INTEGER",
     "ALTER TABLE clientes ADD COLUMN rubro TEXT DEFAULT 'industrial'",
     "ALTER TABLE articulos ADD COLUMN iva_alicuota REAL",
+    "ALTER TABLE proveedores ADD COLUMN codigo TEXT",
   ]) {
     try {
       await run(col);
@@ -257,6 +258,36 @@ export async function ensureSchema() {
     creado_en TEXT NOT NULL,
     usuario_id INTEGER
   )`);
+  for (const col of [
+    "ALTER TABLE compras ADD COLUMN letra TEXT",
+    "ALTER TABLE compras ADD COLUMN neto REAL",
+    "ALTER TABLE compras ADD COLUMN iva REAL",
+    "ALTER TABLE compras ADD COLUMN iva_detalle TEXT",
+  ]) {
+    try { await run(col); } catch { /* ok */ }
+  }
+  await run(`CREATE TABLE IF NOT EXISTS compra_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    compra_id INTEGER NOT NULL,
+    articulo_id INTEGER,
+    codigo TEXT,
+    descripcion TEXT NOT NULL,
+    cantidad REAL NOT NULL DEFAULT 1,
+    precio_unitario REAL NOT NULL DEFAULT 0,
+    iva_alicuota REAL NOT NULL DEFAULT 21,
+    neto REAL NOT NULL DEFAULT 0,
+    iva REAL NOT NULL DEFAULT 0,
+    total REAL NOT NULL DEFAULT 0
+  )`);
+  await run("CREATE INDEX IF NOT EXISTS idx_compra_items ON compra_items(compra_id)");
+  await run(`CREATE TABLE IF NOT EXISTS compra_tubos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    compra_id INTEGER NOT NULL,
+    tubo_id INTEGER NOT NULL,
+    tipo TEXT NOT NULL,
+    numero TEXT
+  )`);
+  await run("CREATE INDEX IF NOT EXISTS idx_compra_tubos ON compra_tubos(compra_id)");
   await run(`CREATE TABLE IF NOT EXISTS pagos_proveedor (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     proveedor_id INTEGER,

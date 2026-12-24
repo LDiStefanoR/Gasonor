@@ -38,6 +38,7 @@ const state = {
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const app = () => $("#app");
 let f4Cliente = null;
 
@@ -3840,6 +3841,7 @@ function htmlCamposProveedor(p) {
     `<option value="${esc(v)}" ${String(p.condicion_iva || "") === v ? "selected" : ""}>${esc(l)}</option>`
   ).join("");
   return `
+    <div class="field"><label>Código</label><input name="codigo" autocomplete="off" placeholder="Ej. 102 o HIPERGAS" value="${esc(p.codigo || "")}" style="text-transform:uppercase"><small class="hint">Se usa para traerlo rápido al cargar la factura de compra.</small></div>
     <div class="field"><label>Razón social</label><input name="nombre" required autocomplete="organization" value="${esc(p.nombre || "")}"></div>
     <div class="field"><label>Nombre de fantasía</label><input name="fantasia" value="${esc(p.fantasia || "")}"></div>
     <div class="field"><label>CUIT</label><input name="cuit" inputmode="numeric" autocomplete="off" placeholder="30-00000000-0" value="${esc(p.cuit || "")}"></div>
@@ -3930,7 +3932,7 @@ async function vistaProveedoresLista(params) {
       El tipo se cambia desde la ficha de cada uno.</p>
     <div class="toolbar no-print">
       <div class="field" style="flex:1;min-width:240px"><label>Buscar</label>
-        <input id="prov-q" type="search" placeholder="Nombre, fantasía o CUIT…" autocomplete="off"></div>
+        <input id="prov-q" type="search" placeholder="Código, nombre, fantasía o CUIT…" autocomplete="off"></div>
       <div class="field"><label>CUIT</label>
         <select id="prov-cuit">
           <option value="">Todos</option>
@@ -3950,19 +3952,20 @@ async function vistaProveedoresLista(params) {
       if (fc === "con" && !tiene) return false;
       if (fc === "sin" && tiene) return false;
       if (!t) return true;
-      return sinAcentos(`${p.nombre} ${p.fantasia || ""}`).includes(t)
+      return sinAcentos(`${p.codigo || ""} ${p.nombre} ${p.fantasia || ""}`).includes(t)
         || (dig.length >= 3 && String(p.cuit || "").includes(dig));
     });
     $("#prov-lista").innerHTML = vis.length ? `
       <p class="lead" style="margin:0 0 8px">${vis.length} de ${rows.length}</p>
       <div class="table-wrap"><table>
-        <thead><tr><th>Razón social</th><th>CUIT</th><th>IVA</th><th>Deuda</th>${clase === "planta" ? "<th>Tubos en planta</th>" : ""}<th></th></tr></thead>
+        <thead><tr><th>Código</th><th>Razón social</th><th>CUIT</th><th>IVA</th><th>Deuda</th>${clase === "planta" ? "<th>Tubos en planta</th>" : ""}<th></th></tr></thead>
         <tbody>
           ${vis.map((p) => {
             const cc = deudaDe[String(p.id)] || {};
             const cuit = fmtCuitProv(p.cuit);
             return `
             <tr>
+              <td class="mono">${esc(p.codigo || "—")}</td>
               <td><a href="#/proveedores/${p.id}"><strong>${esc(p.nombre)}</strong></a>${p.fantasia ? `<br><small>${esc(p.fantasia)}</small>` : ""}</td>
               <td class="mono">${cuit ? esc(cuit) : `<span class="badge vacio">Sin CUIT</span>`}</td>
               <td>${esc(p.condicion_iva ? etiquetaCondicionIva(p.condicion_iva) : "—")}</td>
@@ -4015,6 +4018,7 @@ async function vistaProveedorFicha(id, params) {
       <small>${esPlanta ? "Aparece en despacho y recepción de tubos." : "Se usa para facturas de compra; no entra en el circuito de tubos."}</small>
     </div>
     <p class="lead">
+      ${p.codigo ? `Código <b class="mono">${esc(p.codigo)}</b> · ` : `<span class="badge vacio">Sin código</span> · `}
       ${p.fantasia ? esc(p.fantasia) + " · " : ""}
       ${fmtCuitProv(p.cuit) ? "CUIT " + esc(fmtCuitProv(p.cuit)) : `<span class="badge vacio">Sin CUIT</span> <small>cargalo con «Editar datos» para que salga en el TXT de compras ARCA</small>`}
       ${p.condicion_iva ? " · " + esc(etiquetaCondicionIva(p.condicion_iva)) : ""}
@@ -4030,7 +4034,7 @@ async function vistaProveedorFicha(id, params) {
     <div class="toolbar">
       <button class="btn copper" type="button" id="btn-edit-prov">Editar datos</button>
       <a class="btn" href="#/compras/cuenta/${p.id}">Cuenta y pagos</a>
-      <a class="btn secondary" href="#/compras/factura">Cargar factura de compra</a>
+      <a class="btn secondary" href="#/compras/factura?proveedor=${p.id}">Cargar factura de compra</a>
       ${esPlantaProveedor(p) ? `<a class="btn secondary" href="#/planta/despacho/${p.id}">Despacho a esta planta</a><a class="btn secondary" href="#/planta/recepcion/${p.id}">Recepción de esta planta</a>` : ""}
     </div>
     ${esPlantaProveedor(p) ? `
@@ -12954,7 +12958,7 @@ function fmtCuitProv(c) {
 function htmlPickerProveedor() {
   return `
     <div class="field prov-picker"><label>Proveedor *</label>
-      <input class="prov-picker-q" type="search" autocomplete="off" placeholder="Buscá por nombre o CUIT…" required>
+      <input class="prov-picker-q" type="search" autocomplete="off" placeholder="Buscá por código, nombre o CUIT…" required>
       <input type="hidden" name="proveedor_id">
       <ul class="prov-picker-lista" hidden></ul>
       <small class="hint prov-picker-info"></small>
@@ -12981,9 +12985,9 @@ function bindPickerProveedor(form, provs) {
     hid.value = "";
     info.textContent = "";
     if (!t) { ul.hidden = true; return; }
-    const hits = provs.filter((p) => sinAcentos(p.nombre).includes(t)
+    const hits = provs.filter((p) => sinAcentos(`${p.codigo || ""} ${p.nombre}`).includes(t)
       || (dig.length >= 3 && String(p.cuit || "").replace(/\D/g, "").includes(dig))).slice(0, 12);
-    ul.innerHTML = hits.map((p, i) => `<li data-i="${i}"><b>${esc(p.nombre)}</b><small>${esc(fmtCuitProv(p.cuit) || "sin CUIT")}</small></li>`).join("")
+    ul.innerHTML = hits.map((p, i) => `<li data-i="${i}"><b>${esc(p.nombre)}</b><small>${esc(p.codigo || "s/c")} · ${esc(fmtCuitProv(p.cuit) || "sin CUIT")}</small></li>`).join("")
       || `<li class="empty">Sin coincidencias</li>`;
     ul.hidden = false;
     ul.querySelectorAll("li[data-i]").forEach((li) => {
@@ -13008,81 +13012,442 @@ function bindPickerProveedor(form, provs) {
   }, true);
 }
 
-async function vistaCompraFactura() {
+function letraSugeridaCompra(p) {
+  const c = String(p?.condicion_iva || "");
+  if (c === "responsable_inscripto") return "A";
+  if (c === "monotributo" || c === "exento") return "C";
+  return "B";
+}
+
+function lineaCompraCalc(it, letra) {
+  const alic = letra === "C" ? 0 : Number(it.iva_alicuota || 0);
+  const bruto = Math.round(Number(it.cantidad || 0) * Number(it.precio_unitario || 0) * 100) / 100;
+  if (letra === "B") {
+    const neto = Math.round((bruto / (1 + alic / 100)) * 100) / 100;
+    return { alic, neto, iva: Math.round((bruto - neto) * 100) / 100, total: bruto };
+  }
+  const iva = Math.round(bruto * alic) / 100;
+  return { alic, neto: bruto, iva, total: Math.round((bruto + iva) * 100) / 100 };
+}
+
+function totalesCompra(items, letra) {
+  const grupos = {};
+  let neto = 0, iva = 0, total = 0;
+  for (const it of items) {
+    const c = lineaCompraCalc(it, letra);
+    const g = grupos[c.alic] || (grupos[c.alic] = { alicuota: c.alic, neto: 0, iva: 0 });
+    g.neto += c.neto; g.iva += c.iva;
+    neto += c.neto; iva += c.iva; total += c.total;
+  }
+  return { grupos: Object.values(grupos).sort((a, b) => b.alicuota - a.alicuota), neto, iva, total };
+}
+
+function numeroCompra(pv, nro) {
+  const a = String(pv || "").replace(/\D/g, "");
+  const b = String(nro || "").replace(/\D/g, "");
+  if (!b) return "";
+  return `${(a || "0").padStart(4, "0").slice(-5)}-${b.padStart(8, "0").slice(-8)}`;
+}
+
+async function verDetalleCompra(id) {
+  try {
+    const { compra: c, items, tubos } = await api("/api/compras/" + id);
+    const llenos = tubos.filter((t) => t.tipo === "lleno").map((t) => t.numero);
+    const vacios = tubos.filter((t) => t.tipo === "vacio").map((t) => t.numero);
+    abrirModal(`
+      <h2 style="margin-top:0">${esc(labelTipoCompra(c.tipo_comprobante))} ${esc(c.letra || "")} ${esc(c.numero || "")}</h2>
+      <p class="lead">${esc(c.proveedor_codigo ? c.proveedor_codigo + " · " : "")}<b>${esc(c.proveedor_nombre || "")}</b> · ${fmtFecha(c.fecha)} · ${esc(labelCondicionCompra(c.condicion_pago))}</p>
+      ${items.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>Código</th><th>Descripción</th><th class="num">Cant.</th><th class="num">Precio</th><th class="num">IVA</th><th class="num">Total</th></tr></thead>
+        <tbody>${items.map((i) => `<tr><td class="mono">${esc(i.codigo || "—")}</td><td>${esc(i.descripcion)}</td>
+          <td class="mono num">${Number(i.cantidad)}</td><td class="mono num">${money(i.precio_unitario)}</td>
+          <td class="mono num">${fmtAlic(i.iva_alicuota)}</td><td class="mono num">${money(i.total)}</td></tr>`).join("")}</tbody>
+      </table></div>` : `<p class="empty">Cargada sin detalle.</p>`}
+      <p class="cf-tot-linea">${c.neto != null ? `Neto ${money(c.neto)} · IVA ${money(c.iva)} · ` : ""}<b>Total ${money(c.importe)}</b></p>
+      ${llenos.length ? `<p><b>Llenos recibidos (${llenos.length}):</b> <span class="mono">${llenos.map(esc).join(" · ")}</span></p>` : ""}
+      ${vacios.length ? `<p><b>Vacíos entregados (${vacios.length}):</b> <span class="mono">${vacios.map(esc).join(" · ")}</span></p>` : ""}
+      ${c.observaciones ? `<p class="lead">${esc(c.observaciones)}</p>` : ""}`);
+  } catch (err) { toast(err.message, true); }
+}
+
+async function vistaCompraFactura(params) {
   if (!puede("admin")) { location.hash = "#/inicio"; return; }
   setNav("compras-factura");
-  const [lista, provs] = await Promise.all([api("/api/compras"), api("/api/proveedores")]);
+  const [lista, provsData, artsData] = await Promise.all([
+    api("/api/compras"),
+    api("/api/proveedores"),
+    api("/api/articulos").catch(() => ({ articulos: [] })),
+  ]);
+  const provs = provsData.proveedores || [];
+  const arts = artsData.articulos || [];
   const compras = (lista.compras || []).filter((c) => esComprobanteBaseCompra(c.tipo_comprobante)).slice(0, 40);
   const hoy = hoyInput();
+  const cf = { prov: null, letra: "A", items: [], llenos: [], vacios: [] };
+
   app().innerHTML = `
     <h1>Factura proveedor</h1>
     ${tabsCompras("factura")}
-    <p class="lead">Cargá la factura como una venta: proveedor, condición de pago e importe. Contado y transferencia registran el pago al guardar.</p>
-    <div class="card">
-      <form id="form-compra" class="grid form">
-        ${htmlPickerProveedor()}
-        <div class="field"><label>Tipo</label>
-          <select name="tipo_comprobante">
-            <option value="factura">Factura</option>
-            <option value="remito">Remito</option>
-            <option value="ticket">Ticket</option>
-            <option value="comprobante">Comprobante</option>
-          </select>
+    <p class="lead">Igual que una factura de venta: código del proveedor, datos del comprobante y detalle. Si el proveedor es una <b>planta</b>, también cargás los tubos llenos que entrega y los vacíos que se lleva.</p>
+    <form id="form-compra" autocomplete="off">
+      <section class="card cf-sec">
+        <h3><span class="cf-n">1</span> Proveedor</h3>
+        <div class="cf-prov-bar">
+          <div class="field cf-cod"><label>Código</label><input id="cf-cod" class="mono" placeholder="Código + Enter" autofocus></div>
+          <div class="field prov-picker" style="flex:1"><label>o buscá por nombre / CUIT</label>
+            <input id="cf-q" type="search" placeholder="Nombre, fantasía o CUIT…">
+            <ul class="prov-picker-lista" id="cf-q-lista" hidden></ul>
+          </div>
         </div>
-        <div class="field"><label>Nº comprobante *</label><input name="numero" required placeholder="0001-00001234" autocomplete="off"></div>
-        <div class="field"><label>Fecha *</label><input name="fecha" type="date" value="${hoy}" required></div>
-        <div class="field"><label>Condición de pago *</label>
-          <select name="condicion_pago" id="compra-cond" required>
-            <option value="cuenta">Cuenta corriente</option>
-            <option value="contado">Contado</option>
-            <option value="transferencia">Transferencia</option>
-          </select>
+        <div id="cf-prov-card"></div>
+      </section>
+
+      <section class="card cf-sec">
+        <h3><span class="cf-n">2</span> Comprobante</h3>
+        <div class="grid form">
+          <div class="field"><label>Tipo</label>
+            <select name="tipo_comprobante" id="cf-tipo">
+              <option value="factura">Factura</option>
+              <option value="nota_credito">Nota de crédito</option>
+              <option value="nota_debito">Nota de débito</option>
+              <option value="remito">Remito</option>
+              <option value="ticket">Ticket</option>
+            </select>
+          </div>
+          <div class="field"><label>Letra</label>
+            <div class="seg cf-letra">${["A", "B", "C"].map((l) => `<button type="button" data-letra="${l}">${l}</button>`).join("")}</div>
+          </div>
+          <div class="field"><label>Punto de venta</label><input id="cf-pv" class="mono" inputmode="numeric" placeholder="0001" maxlength="5"></div>
+          <div class="field"><label>Número *</label><input id="cf-nro" class="mono" inputmode="numeric" placeholder="00001234" maxlength="8"></div>
+          <div class="field"><label>Fecha *</label><input name="fecha" type="date" value="${hoy}" required></div>
+          <div class="field"><label>Condición de pago</label>
+            <select name="condicion_pago" id="compra-cond">
+              <option value="cuenta">Cuenta corriente</option>
+              <option value="contado">Contado</option>
+              <option value="transferencia">Transferencia</option>
+            </select>
+          </div>
+          <div class="field" id="wrap-compra-vto"><label>Vencimiento</label><input name="fecha_vencimiento" type="date"></div>
         </div>
-        <div class="field" id="wrap-compra-vto"><label>Vencimiento</label><input name="fecha_vencimiento" type="date"></div>
-        <div class="field"><label>Importe *</label><input name="importe" inputmode="decimal" required placeholder="0,00" autocomplete="off"></div>
-        <div class="field full"><label>Archivo (foto o PDF, máx. 700 KB)</label><input id="compra-archivo" type="file" accept="image/*,application/pdf"></div>
-        <div class="field full"><label>Observaciones</label><input name="observaciones" autocomplete="off"></div>
-        <div class="field full toolbar">
-          <button class="btn copper" type="submit">Guardar factura</button>
-          <a class="btn ghost" href="#/compras/historial">Ver historial</a>
+      </section>
+
+      <section class="card cf-sec">
+        <h3><span class="cf-n">3</span> Detalle</h3>
+        <div class="cf-linea-in">
+          <div class="field cf-c-cod"><label>Código art.</label><input id="cf-a-cod" class="mono" placeholder="Opcional" list="cf-arts"></div>
+          <div class="field cf-c-desc"><label>Descripción *</label><input id="cf-a-desc" placeholder="Qué se compró"></div>
+          <div class="field cf-c-num"><label>Cantidad</label><input id="cf-a-cant" inputmode="decimal" value="1"></div>
+          <div class="field cf-c-num"><label id="cf-lbl-precio">Precio unit. neto</label><input id="cf-a-precio" inputmode="decimal" placeholder="0,00"></div>
+          <div class="field cf-c-iva"><label>IVA</label>
+            <select id="cf-a-iva">${["21", "10.5", "27", "5", "2.5", "0"].map((v) => `<option value="${v}">${fmtAlic(v)}</option>`).join("")}</select>
+          </div>
+          <button type="button" class="btn copper" id="cf-a-add">Agregar</button>
         </div>
-      </form>
-    </div>
+        <datalist id="cf-arts">${arts.filter((a) => !Number(a.es_tubo)).map((a) => `<option value="${esc(a.codigo)}">${esc(a.descripcion)}</option>`).join("")}</datalist>
+        <div id="cf-lineas"></div>
+      </section>
+
+      <section class="card cf-sec" id="cf-sec-tubos" hidden>
+        <h3><span class="cf-n">4</span> Tubos (trazabilidad con la planta)</h3>
+        <div class="cf-tubos">
+          <div class="cf-tubos-col">
+            <h4>🟢 Llenos que entrega la planta</h4>
+            <div class="field"><label>Nº de tubo + Enter</label><input id="cf-t-lleno" class="mono" placeholder="Número o código"></div>
+            <div class="cf-chips" id="cf-chips-lleno"></div>
+            <div class="grid form" style="margin-top:8px">
+              <div class="field"><label>Lote de carga</label><input name="lote" id="cf-lote" style="text-transform:uppercase"></div>
+              <div class="field"><label>Vto. lote</label><input name="fecha_vto" type="date"></div>
+            </div>
+            <small class="hint">Pasan de «en planta» a «cargado».</small>
+          </div>
+          <div class="cf-tubos-col">
+            <h4>⚪ Vacíos que se lleva la planta</h4>
+            <div class="field"><label>Nº de tubo + Enter</label><input id="cf-t-vacio" class="mono" placeholder="Número o código"></div>
+            <div class="cf-chips" id="cf-chips-vacio"></div>
+            <small class="hint">Pasan a «en planta» con este proveedor.</small>
+          </div>
+        </div>
+      </section>
+
+      <section class="card cf-sec cf-cierre">
+        <div class="cf-cierre-izq">
+          <div class="field"><label>Archivo (foto o PDF, máx. 700 KB)</label><input id="compra-archivo" type="file" accept="image/*,application/pdf"></div>
+          <div class="field"><label>Observaciones</label><input name="observaciones"></div>
+        </div>
+        <div class="cf-totales" id="cf-totales"></div>
+      </section>
+      <div class="toolbar">
+        <button class="btn copper" type="submit" id="cf-guardar">Guardar comprobante</button>
+        <a class="btn ghost" href="#/compras/historial">Ver historial</a>
+      </div>
+    </form>
+
     <div class="card table-wrap" style="margin-top:12px">
-      <h3 style="margin-top:0">Últimas facturas</h3>
+      <h3 style="margin-top:0">Últimos comprobantes</h3>
       <table>
-        <thead><tr><th>Fecha</th><th>Proveedor</th><th>Tipo / Nº</th><th>Condición</th><th>Vence</th><th>Importe</th><th></th></tr></thead>
+        <thead><tr><th>Fecha</th><th>Proveedor</th><th>Tipo / Nº</th><th>Condición</th><th>Vence</th><th class="num">Neto</th><th class="num">IVA</th><th class="num">Total</th><th></th></tr></thead>
         <tbody>
           ${compras.length ? compras.map((c) => {
             const venc = c.condicion_pago === "cuenta" && c.fecha_vencimiento && String(c.fecha_vencimiento) < hoy;
             return `<tr class="${venc ? "fila-deuda-vencida" : ""}">
               <td class="mono">${fmtFecha(c.fecha)}</td>
-              <td>${esc(c.proveedor_nombre || "—")}</td>
-              <td class="mono">${esc(labelTipoCompra(c.tipo_comprobante))} ${esc(c.numero || "—")}</td>
+              <td>${c.proveedor_codigo ? `<small class="mono">${esc(c.proveedor_codigo)}</small> ` : ""}${esc(c.proveedor_nombre || "—")}</td>
+              <td class="mono">${esc(labelTipoCompra(c.tipo_comprobante))} ${esc(c.letra || "")} ${esc(c.numero || "—")}${Number(c.n_tubos) ? ` <span class="badge en_planta">${c.n_tubos} tubos</span>` : ""}</td>
               <td>${esc(labelCondicionCompra(c.condicion_pago))}</td>
               <td class="mono">${c.fecha_vencimiento ? fmtFecha(c.fecha_vencimiento) : "—"}</td>
-              <td class="mono">${c.importe != null && c.importe !== "" ? money(c.importe) : "—"}</td>
-              <td class="toolbar">${filaAccionesCompra(c)}</td>
+              <td class="mono num">${c.neto != null ? money(c.neto) : "—"}</td>
+              <td class="mono num">${c.iva != null ? money(c.iva) : "—"}</td>
+              <td class="mono num">${c.importe != null && c.importe !== "" ? money(c.importe) : "—"}</td>
+              <td class="toolbar">${Number(c.n_items) || Number(c.n_tubos) ? `<button type="button" class="btn ghost" data-ver-compra="${c.id}">Ver</button>` : ""}${filaAccionesCompra(c)}</td>
             </tr>`;
-          }).join("") : `<tr><td colspan="7" class="empty">Todavía no hay facturas cargadas.</td></tr>`}
+          }).join("") : `<tr><td colspan="9" class="empty">Todavía no hay comprobantes cargados.</td></tr>`}
         </tbody>
       </table>
     </div>`;
+
+  const esPlanta = () => !!cf.prov && String(cf.prov.clase || "planta") !== "generico";
+
+  const pintarProv = () => {
+    const p = cf.prov;
+    $("#cf-prov-card").innerHTML = p ? `
+      <div class="cf-prov-card ${esPlanta() ? "planta" : ""}">
+        <div><span class="mono cf-prov-cod">${esc(p.codigo || "s/c")}</span> <b>${esc(p.nombre)}</b>
+          <span class="badge ${esPlanta() ? "en_planta" : "empresa"}">${esPlanta() ? "🏭 Planta de carga" : "🧾 Proveedor de compra"}</span></div>
+        <small>${fmtCuitProv(p.cuit) ? "CUIT " + esc(fmtCuitProv(p.cuit)) : "⚠ Sin CUIT: no va a salir en el TXT de compras ARCA"} · ${esc(p.condicion_iva ? etiquetaCondicionIva(p.condicion_iva) : "IVA sin cargar")}</small>
+        <button type="button" class="btn ghost" id="cf-prov-x">Cambiar</button>
+      </div>` : `<p class="empty" style="margin:6px 0 0">Poné el código del proveedor y Enter, o buscalo por nombre.</p>`;
+    $("#cf-sec-tubos").hidden = !esPlanta();
+    if ($("#cf-prov-x")) $("#cf-prov-x").onclick = () => { cf.prov = null; pintarProv(); $("#cf-cod").value = ""; $("#cf-cod").focus(); };
+  };
+
+  const elegirProv = (p) => {
+    cf.prov = p;
+    cf.letra = letraSugeridaCompra(p);
+    $("#cf-cod").value = p.codigo || "";
+    $("#cf-q").value = "";
+    $("#cf-q-lista").hidden = true;
+    if (!esPlanta()) { cf.llenos = []; cf.vacios = []; pintarChips(); }
+    pintarProv();
+    pintarLetra();
+    $("#cf-pv").focus();
+  };
+
+  const pintarLetra = () => {
+    $$(".cf-letra [data-letra]").forEach((b) => b.classList.toggle("on", b.dataset.letra === cf.letra));
+    $("#cf-lbl-precio").textContent = cf.letra === "A" ? "Precio unit. neto" : "Precio unit. final";
+    $("#cf-a-iva").disabled = cf.letra === "C";
+    pintarLineas();
+  };
+
+  const pintarLineas = () => {
+    const box = $("#cf-lineas");
+    box.innerHTML = cf.items.length ? `
+      <div class="table-wrap"><table class="cf-tabla">
+        <thead><tr><th>Código</th><th>Descripción</th><th class="num">Cant.</th><th class="num">Precio</th><th class="num">IVA</th><th class="num">Neto</th><th class="num">Total</th><th></th></tr></thead>
+        <tbody>${cf.items.map((it, i) => {
+          const c = lineaCompraCalc(it, cf.letra);
+          return `<tr>
+            <td class="mono">${esc(it.codigo || "—")}</td><td>${esc(it.descripcion)}</td>
+            <td class="mono num">${it.cantidad}</td><td class="mono num">${money(it.precio_unitario)}</td>
+            <td class="num"><span class="badge-iva">${fmtAlic(c.alic)}</span></td>
+            <td class="mono num">${money(c.neto)}</td><td class="mono num"><b>${money(c.total)}</b></td>
+            <td><button type="button" class="btn ghost" data-quitar="${i}" title="Quitar">✕</button></td>
+          </tr>`;
+        }).join("")}</tbody>
+      </table></div>` : `<p class="empty" style="margin:8px 0 0">Sin líneas todavía.</p>`;
+    box.querySelectorAll("[data-quitar]").forEach((b) => {
+      b.onclick = () => { cf.items.splice(Number(b.dataset.quitar), 1); pintarLineas(); };
+    });
+    const t = totalesCompra(cf.items, cf.letra);
+    $("#cf-totales").innerHTML = `
+      ${cf.letra === "C" ? `<div><span>Total sin IVA discriminado</span><b></b></div>` : t.grupos.map((g) => `
+        <div><span>Neto ${fmtAlic(g.alicuota)}</span><b class="mono">${money(g.neto)}</b></div>
+        <div><span>IVA ${fmtAlic(g.alicuota)}</span><b class="mono">${money(g.iva)}</b></div>`).join("")}
+      <div class="cf-total"><span>Total</span><b class="mono">${money(t.total)}</b></div>`;
+  };
+
+  const pintarChips = () => {
+    for (const modo of ["lleno", "vacio"]) {
+      const lista = modo === "lleno" ? cf.llenos : cf.vacios;
+      const box = $("#cf-chips-" + modo);
+      box.innerHTML = lista.map((t, i) => `<span class="cf-chip ${t.problema ? "mal" : ""}" title="${esc(t.problema || t.detalle || "")}">
+        <b class="mono">${esc(t.numero)}</b>${t.problema ? ` <small>${esc(t.problema)}</small>` : t.detalle ? ` <small>${esc(t.detalle)}</small>` : ""}
+        <button type="button" data-chip-x="${modo}:${i}">✕</button></span>`).join("")
+        + (lista.length ? `<span class="cf-chips-n">${lista.length} tubo(s)</span>` : "");
+    }
+    $$("[data-chip-x]").forEach((b) => {
+      b.onclick = () => {
+        const [modo, i] = b.dataset.chipX.split(":");
+        (modo === "lleno" ? cf.llenos : cf.vacios).splice(Number(i), 1);
+        pintarChips();
+      };
+    });
+  };
+
+  const agregarTubo = async (modo) => {
+    const inp = $("#cf-t-" + modo);
+    const n = inp.value.trim();
+    if (!n) return;
+    const lista = modo === "lleno" ? cf.llenos : cf.vacios;
+    if (cf.llenos.concat(cf.vacios).some((t) => t.numero === n)) { toast("Ese tubo ya está cargado", true); inp.select(); return; }
+    inp.value = "";
+    try {
+      const r = await api(`/api/compras/tubo?modo=${modo}&numero=${encodeURIComponent(n)}`);
+      const t = r.tubo;
+      lista.push({
+        numero: t ? String(t.numero) : n,
+        problema: r.problema || "",
+        detalle: t ? [t.articulo_descripcion || t.articulo_codigo, t.proveedor_nombre && modo === "lleno" ? t.proveedor_nombre : ""].filter(Boolean).join(" · ") : "",
+      });
+      if (r.problema) toast(`Tubo ${n}: ${r.problema}`, true);
+    } catch (err) { toast(err.message, true); }
+    pintarChips();
+    inp.focus();
+  };
+
+  const buscarArt = (cod) => {
+    const c = String(cod || "").trim().toUpperCase();
+    return c ? arts.find((a) => String(a.codigo || "").toUpperCase() === c) : null;
+  };
+
+  const agregarLinea = () => {
+    const descripcion = $("#cf-a-desc").value.trim();
+    const cantidad = parseMonto($("#cf-a-cant").value) || 0;
+    const precio = parseMonto($("#cf-a-precio").value) || 0;
+    if (!descripcion) { toast("Poné la descripción", true); $("#cf-a-desc").focus(); return; }
+    if (!cantidad) { toast("Poné la cantidad", true); $("#cf-a-cant").focus(); return; }
+    const art = buscarArt($("#cf-a-cod").value);
+    cf.items.push({
+      articulo_id: art ? art.id : null,
+      codigo: $("#cf-a-cod").value.trim().toUpperCase(),
+      descripcion,
+      cantidad,
+      precio_unitario: precio || 0,
+      iva_alicuota: Number($("#cf-a-iva").value),
+    });
+    $("#cf-a-cod").value = "";
+    $("#cf-a-desc").value = "";
+    $("#cf-a-cant").value = "1";
+    $("#cf-a-precio").value = "";
+    pintarLineas();
+    $("#cf-a-cod").focus();
+  };
+
+  $("#cf-cod").onkeydown = (ev) => {
+    if (ev.key !== "Enter") return;
+    ev.preventDefault();
+    const c = ev.target.value.trim().toUpperCase();
+    if (!c) return;
+    const sinCeros = (s) => (/^\d+$/.test(s) ? String(Number(s)) : s);
+    const p = provs.find((x) => String(x.codigo || "").toUpperCase() === c)
+      || provs.find((x) => sinCeros(String(x.codigo || "").toUpperCase()) === sinCeros(c));
+    if (p) elegirProv(p);
+    else { toast("No hay proveedor con ese código. Buscalo por nombre.", true); $("#cf-q").focus(); }
+  };
+  let hitsQ = [];
+  $("#cf-q").oninput = () => {
+    const t = sinAcentos($("#cf-q").value.trim());
+    const dig = $("#cf-q").value.replace(/\D/g, "");
+    const ul = $("#cf-q-lista");
+    if (!t) { ul.hidden = true; return; }
+    hitsQ = provs.filter((p) => sinAcentos(`${p.codigo || ""} ${p.nombre} ${p.fantasia || ""}`).includes(t)
+      || (dig.length >= 3 && String(p.cuit || "").includes(dig))).slice(0, 12);
+    ul.innerHTML = hitsQ.map((p, i) => `<li data-i="${i}"><b>${esc(p.nombre)}</b><small>${esc(p.codigo || "s/c")} · ${esc(fmtCuitProv(p.cuit) || "sin CUIT")}</small></li>`).join("")
+      || `<li class="empty">Sin coincidencias</li>`;
+    ul.hidden = false;
+    ul.querySelectorAll("li[data-i]").forEach((li) => {
+      li.onmousedown = (ev) => { ev.preventDefault(); elegirProv(hitsQ[Number(li.dataset.i)]); };
+    });
+  };
+  $("#cf-q").onkeydown = (ev) => {
+    if (ev.key === "Enter") { ev.preventDefault(); if (hitsQ[0] && !$("#cf-q-lista").hidden) elegirProv(hitsQ[0]); }
+  };
+  $("#cf-q").onblur = () => setTimeout(() => { $("#cf-q-lista").hidden = true; }, 120);
+
+  $$(".cf-letra [data-letra]").forEach((b) => { b.onclick = () => { cf.letra = b.dataset.letra; pintarLetra(); }; });
+  const pad = (el, n) => { el.onblur = () => { const d = el.value.replace(/\D/g, ""); if (d) el.value = d.padStart(n, "0"); }; };
+  pad($("#cf-pv"), 4);
+  pad($("#cf-nro"), 8);
+  $("#cf-pv").onkeydown = (ev) => { if (ev.key === "Enter") { ev.preventDefault(); $("#cf-nro").focus(); } };
+  $("#cf-nro").onkeydown = (ev) => { if (ev.key === "Enter") { ev.preventDefault(); $("#cf-a-cod").focus(); } };
+
+  $("#cf-a-cod").onchange = () => {
+    const a = buscarArt($("#cf-a-cod").value);
+    if (!a) return;
+    $("#cf-a-desc").value = a.descripcion || "";
+    if (a.iva_alicuota != null && a.iva_alicuota !== "") $("#cf-a-iva").value = String(Number(a.iva_alicuota));
+  };
+  const enterA = (id, sig) => {
+    $(id).onkeydown = (ev) => {
+      if (ev.key !== "Enter") return;
+      ev.preventDefault();
+      if (sig) $(sig).focus(); else agregarLinea();
+    };
+  };
+  enterA("#cf-a-cod", "#cf-a-desc");
+  enterA("#cf-a-desc", "#cf-a-cant");
+  enterA("#cf-a-cant", "#cf-a-precio");
+  enterA("#cf-a-precio", null);
+  $("#cf-a-add").onclick = agregarLinea;
+
+  for (const modo of ["lleno", "vacio"]) {
+    $("#cf-t-" + modo).onkeydown = (ev) => { if (ev.key === "Enter") { ev.preventDefault(); agregarTubo(modo); } };
+  }
+
   const cond = $("#compra-cond");
-  const syncVto = () => { if ($("#wrap-compra-vto")) $("#wrap-compra-vto").hidden = cond.value !== "cuenta"; };
-  if (cond) { cond.onchange = syncVto; syncVto(); }
+  const syncVto = () => { $("#wrap-compra-vto").hidden = cond.value !== "cuenta"; };
+  cond.onchange = syncVto;
+  syncVto();
+  $$("[data-ver-compra]").forEach((b) => { b.onclick = () => verDetalleCompra(b.dataset.verCompra); });
   bindNotasCompra(mapaComprasNotas(compras));
-  bindPickerProveedor($("#form-compra"), provs.proveedores || []);
+
+  const preId = params && params.get && params.get("proveedor");
+  const pre = preId && provs.find((p) => String(p.id) === String(preId));
+  if (pre) elegirProv(pre);
+  else { pintarProv(); pintarLetra(); }
+  pintarChips();
+
   $("#form-compra").onsubmit = async (e) => {
     e.preventDefault();
+    if (!cf.prov) { toast("Elegí el proveedor", true); $("#cf-cod").focus(); return; }
+    const numero = numeroCompra($("#cf-pv").value, $("#cf-nro").value);
+    if (!numero) { toast("Poné el número del comprobante", true); $("#cf-nro").focus(); return; }
+    const tipo = $("#cf-tipo").value;
+    if (["factura", "nota_credito", "nota_debito"].includes(tipo) && !Number($("#cf-pv").value.replace(/\D/g, ""))) {
+      toast("Poné el punto de venta del comprobante", true); $("#cf-pv").focus(); return;
+    }
+    if (!cf.items.length && ["factura", "nota_credito", "nota_debito"].includes(tipo)) {
+      toast("Cargá al menos una línea en el detalle", true); $("#cf-a-desc").focus(); return;
+    }
+    if (cf.llenos.concat(cf.vacios).some((t) => t.problema)) { toast("Hay tubos marcados en rojo: corregilos o quitalos", true); return; }
+    if (cf.llenos.length && !$("#cf-lote").value.trim()) { toast("Poné el lote de carga de los llenos", true); $("#cf-lote").focus(); return; }
     const fd = Object.fromEntries(new FormData(e.target).entries());
     if (fd.condicion_pago !== "cuenta") delete fd.fecha_vencimiento;
+    const btn = $("#cf-guardar");
+    btn.disabled = true;
     try {
       const archivo = await leerArchivoCompra($("#compra-archivo"));
-      await api("/api/compras", { method: "POST", body: { ...fd, ...(archivo || {}) } });
-      toast("Factura guardada");
-      location.hash = "#/compras/historial";
-    } catch (err) { toast(err.message, true); }
+      const r = await api("/api/compras", {
+        method: "POST",
+        body: {
+          ...fd,
+          ...(archivo || {}),
+          proveedor_id: cf.prov.id,
+          tipo_comprobante: tipo,
+          letra: cf.letra,
+          numero,
+          items: cf.items,
+          tubos_llenos: cf.llenos.map((t) => t.numero),
+          tubos_vacios: cf.vacios.map((t) => t.numero),
+        },
+      });
+      const extra = [r.llenos ? `${r.llenos} llenos recibidos` : "", r.vacios ? `${r.vacios} vacíos a planta` : ""].filter(Boolean).join(" · ");
+      toast("Comprobante guardado" + (extra ? " · " + extra : ""));
+      (r.avisos || []).forEach((a) => toast(a, true));
+      vistaCompraFactura(new URLSearchParams());
+    } catch (err) {
+      toast(err.message, true);
+      btn.disabled = false;
+    }
   };
 }
 
@@ -15015,7 +15380,7 @@ async function route() {
         return;
       }
       if (parts[1] === "estadisticas") return vistaCompraEstadisticas(params);
-      if (parts[1] === "factura") return vistaCompraFactura();
+      if (parts[1] === "factura") return vistaCompraFactura(params);
       return vistaComprasHub();
     }
     if (seccion === "cheques") {

@@ -312,14 +312,16 @@ export function lineaComprasAlicArca(row: {
   );
 }
 
-function tipoCompraAfip(tipoTxt: string) {
+function tipoCompraAfip(tipoTxt: string, letraTxt = "") {
   const t = String(tipoTxt || "").toLowerCase();
-  if (t === "nota_credito" || t.includes("credito")) return 3;
-  if (t === "nota_debito" || t.includes("debito")) return 2;
-  if (t === "factura_b" || t === "b") return 6;
-  if (t === "factura_c" || t === "c") return 11;
+  let l = String(letraTxt || "").toUpperCase();
+  if (!l && (t === "factura_b" || t === "b")) l = "B";
+  if (!l && (t === "factura_c" || t === "c")) l = "C";
+  const por = (a: number, b: number, c: number) => (l === "B" ? b : l === "C" ? c : a);
+  if (t === "nota_credito" || t.includes("credito")) return por(3, 8, 13);
+  if (t === "nota_debito" || t.includes("debito")) return por(2, 7, 12);
   if (t === "orden_compra" || t === "remito" || t === "comprobante") return 0;
-  return 1; // factura / factura_a
+  return por(1, 6, 11);
 }
 
 export type ArchivoArca = { nombre: string; contenido: string };
@@ -390,7 +392,7 @@ export async function armarLibroIvaDigitalArca(desde: string, hasta: string): Pr
   }
 
   const compras = await all(
-    `SELECT c.fecha, c.tipo_comprobante, c.numero, c.importe,
+    `SELECT c.fecha, c.tipo_comprobante, c.numero, c.importe, c.letra, c.neto, c.iva, c.iva_detalle,
             p.nombre AS proveedor_nombre, p.cuit AS proveedor_cuit
      FROM compras c
      LEFT JOIN proveedores p ON p.id=c.proveedor_id
@@ -403,14 +405,14 @@ export async function armarLibroIvaDigitalArca(desde: string, hasta: string): Pr
 
   if (compras.length) {
     avisos.push(
-      "Compras: el módulo guarda importe total y número, sin neto/IVA/punto de venta separados. El TXT estima IVA 21% incluido y parsea el número (ej. 0001-00001234).",
+      "Compras: las facturas cargadas con detalle usan su neto e IVA reales; las cargadas solo con importe estiman IVA 21% incluido. El número se toma como 0001-00001234.",
     );
   } else {
     avisos.push("No hay facturas de compra en el período (o solo órdenes/remitos).");
   }
 
   for (const r of compras) {
-    const tipoN = tipoCompraAfip(String(r.tipo_comprobante || ""));
+    const tipoN = tipoCompraAfip(String(r.tipo_comprobante || ""), String(r.letra || ""));
     if (!tipoN) continue;
     const { punto, nro } = parsePuntoNumero(String(r.numero || ""), null, 0);
     if (!punto || !nro) {
@@ -423,9 +425,15 @@ export async function armarLibroIvaDigitalArca(desde: string, hasta: string): Pr
       continue;
     }
     const total = Math.abs(Number(r.importe || 0));
-    const alic = 21;
-    const { neto, iva } = desagregarIva(total, alic, tipoN);
-    const cant = 1;
+    const conDetalle = r.neto != null && r.iva != null;
+    const detalle = conDetalle ? detalleIva(r.iva_detalle) : [];
+    const alic = detalle.length === 1 ? detalle[0].alicuota : 21;
+    const { neto, iva } = conDetalle
+      ? { neto: Math.abs(Number(r.neto)), iva: Math.abs(Number(r.iva)) }
+      : desagregarIva(total, alic, tipoN);
+    const esC = [11, 12, 13].includes(tipoN);
+    const multi = !esC && detalle.length > 1;
+    const cant = esC ? 0 : multi ? detalle.length : 1;
     comprasCbte.push(
       lineaComprasCbteArca({
         fecha: String(r.fecha || ""),
@@ -436,21 +444,18 @@ export async function armarLibroIvaDigitalArca(desde: string, hasta: string): Pr
         nombre: String(r.proveedor_nombre || ""),
         total,
         neto,
-        iva,
+        iva: esC ? 0 : iva,
         cantAlic: cant,
       }),
     );
-    comprasAlic.push(
-      lineaComprasAlicArca({
-        tipo: tipoN,
-        punto,
-        numero: nro,
-        cuit,
-        neto,
-        alicuota: codigoAlicuota(alic, iva),
-        iva,
-      }),
-    );
+    const gruposAlic = esC
+      ? []
+      : multi
+        ? detalle.map((g) => ({ neto: Math.abs(g.neto), alicuota: codigoAlicuota(g.alicuota, g.iva), iva: Math.abs(g.iva) }))
+        : [{ neto, alicuota: codigoAlicuota(alic, iva), iva }];
+    for (const g of gruposAlic) {
+      comprasAlic.push(lineaComprasAlicArca({ tipo: tipoN, punto, numero: nro, cuit, ...g }));
+    }
   }
 
   const archivos: ArchivoArca[] = [

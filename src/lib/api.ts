@@ -189,6 +189,113 @@ async function guardarCompra(
   return { id: Number(r.lastInsertRowid) };
 }
 
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
+type LineaCompra = {
+  articulo_id: number | null;
+  codigo: string;
+  descripcion: string;
+  cantidad: number;
+  precio_unitario: number;
+  iva_alicuota: number;
+  neto: number;
+  iva: number;
+  total: number;
+};
+
+async function codigoProveedorOcupado(codigo: string, idPropio: number) {
+  if (!codigo) return "";
+  const otro = await one(
+    "SELECT nombre FROM proveedores WHERE activo=1 AND UPPER(TRIM(IFNULL(codigo,'')))=? AND id!=?",
+    [codigo, idPropio],
+  );
+  return otro ? `El código ${codigo} ya lo usa ${otro.nombre}.` : "";
+}
+
+function labelLetraCompra(tipo: string, letra: string) {
+  const base = ({ factura: "FC", nota_credito: "NC", nota_debito: "ND", remito: "Remito", ticket: "Ticket" } as Record<string, string>)[tipo] || tipo;
+  return letra ? `${base} ${letra}` : base;
+}
+
+function letraCompra(v: unknown) {
+  const l = String(v || "").trim().toUpperCase();
+  return l === "A" || l === "B" || l === "C" ? l : "";
+}
+
+/** A: precio neto + IVA. B: precio final con IVA incluido. C: sin IVA. */
+function detalleCompra(itemsRaw: unknown, letra: string) {
+  const items = Array.isArray(itemsRaw) ? itemsRaw : [];
+  const lineas: LineaCompra[] = [];
+  for (const raw of items) {
+    const it = (raw || {}) as Record<string, unknown>;
+    const descripcion = String(it.descripcion || "").trim();
+    const cantidad = parseImporte(it.cantidad) ?? 0;
+    const precio = parseImporte(it.precio_unitario) ?? 0;
+    if (!descripcion || !cantidad) continue;
+    let alic = letra === "C" ? 0 : Number(it.iva_alicuota);
+    if (!Number.isFinite(alic) || alic < 0 || alic > 30) alic = 21;
+    const bruto = r2(cantidad * precio);
+    let neto: number, iva: number;
+    if (letra === "B") {
+      neto = r2(bruto / (1 + alic / 100));
+      iva = r2(bruto - neto);
+    } else {
+      neto = bruto;
+      iva = r2((neto * alic) / 100);
+    }
+    lineas.push({
+      articulo_id: Number(it.articulo_id) || null,
+      codigo: String(it.codigo || "").trim(),
+      descripcion,
+      cantidad,
+      precio_unitario: precio,
+      iva_alicuota: alic,
+      neto,
+      iva,
+      total: r2(neto + iva),
+    });
+  }
+  const grupos = new Map<number, { alicuota: number; neto: number; iva: number; total: number }>();
+  for (const l of lineas) {
+    const g = grupos.get(l.iva_alicuota) || { alicuota: l.iva_alicuota, neto: 0, iva: 0, total: 0 };
+    g.neto = r2(g.neto + l.neto);
+    g.iva = r2(g.iva + l.iva);
+    g.total = r2(g.total + l.total);
+    grupos.set(l.iva_alicuota, g);
+  }
+  const detalle = [...grupos.values()].sort((a, b) => b.alicuota - a.alicuota);
+  return {
+    lineas,
+    detalle,
+    neto: r2(lineas.reduce((s, l) => s + l.neto, 0)),
+    iva: r2(lineas.reduce((s, l) => s + l.iva, 0)),
+    total: r2(lineas.reduce((s, l) => s + l.total, 0)),
+  };
+}
+
+async function buscarTuboCompra(numero: string) {
+  const n = String(numero || "").trim();
+  if (!n) return null;
+  return one(
+    `SELECT t.id, t.numero, t.estado, t.proveedor_id, t.propiedad, t.codigo_proveedor,
+            a.codigo AS articulo_codigo, a.descripcion AS articulo_descripcion,
+            p.nombre AS proveedor_nombre, c.nombre AS cliente_nombre
+     FROM tubos t JOIN articulos a ON a.id=t.articulo_id
+     LEFT JOIN proveedores p ON p.id=t.proveedor_id
+     LEFT JOIN clientes c ON c.id=t.cliente_id
+     WHERE t.activo=1 AND IFNULL(a.es_tubo,1)=1 AND (t.numero=? OR t.codigo_proveedor=?)
+     ORDER BY CASE WHEN t.numero=? THEN 0 ELSE 1 END LIMIT 1`,
+    [n, n, n],
+  );
+}
+
+function problemaTuboCompra(t: Record<string, unknown> | null, modo: string) {
+  if (!t) return "no está en el sistema";
+  if (modo === "lleno" && t.estado !== "en_planta") return `no figura en planta (está ${String(t.estado).replace("_", " ")})`;
+  if (modo === "vacio" && t.estado === "en_planta") return "ya figura en planta";
+  return "";
+}
+
 async function movimientosProveedor(proveedorId: number | null) {
   const args: Array<number> = [];
   let where = "";
@@ -1790,14 +1897,18 @@ async function handleApiInner(ctx: APIContext) {
     if (cuit === null) return err("El CUIT tiene que tener 11 números.");
     const clase = claseProveedor(data.clase);
     if (!clase) return err("Indicá si es una planta de carga o un proveedor de compra.");
+    const codigo = texto(data.codigo).toUpperCase();
+    const errCod = await codigoProveedorOcupado(codigo, 0);
+    if (errCod) return err(errCod);
     try {
       const r = await run(
         `INSERT INTO proveedores (
-          nombre, direccion, telefono, cuit, fantasia, condicion_iva, email,
+          codigo, nombre, direccion, telefono, cuit, fantasia, condicion_iva, email,
           localidad, provincia, codigo_postal, ingresos_brutos, inicio_actividades,
           clase, activo, creado_en
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)`,
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)`,
         [
+          codigo || null,
           nombre,
           texto(data.direccion),
           texto(data.telefono),
@@ -1906,11 +2017,15 @@ async function handleApiInner(ctx: APIContext) {
     const claseIn = data.clase === undefined ? String(row.clase || "planta") : claseProveedor(data.clase);
     if (!claseIn) return err("Indicá si es una planta de carga o un proveedor de compra.");
     const prev = (k: string) => texto(data[k] ?? row[k]);
+    const codigo = prev("codigo").toUpperCase();
+    const errCod = await codigoProveedorOcupado(codigo, pid);
+    if (errCod) return err(errCod);
     await run(
-      `UPDATE proveedores SET nombre=?, direccion=?, telefono=?, cuit=?, fantasia=?, condicion_iva=?,
+      `UPDATE proveedores SET codigo=?, nombre=?, direccion=?, telefono=?, cuit=?, fantasia=?, condicion_iva=?,
         email=?, localidad=?, provincia=?, codigo_postal=?, ingresos_brutos=?, inicio_actividades=?, clase=?, activo=?
        WHERE id=?`,
       [
+        codigo || null,
         texto(data.nombre ?? row.nombre).toUpperCase(),
         prev("direccion"),
         prev("telefono"),
@@ -2386,7 +2501,10 @@ async function handleApiInner(ctx: APIContext) {
     const compras = await all(
       `SELECT c.id, c.proveedor_id, c.documento_planta_id, c.tipo_comprobante, c.numero, c.fecha, c.importe,
               c.observaciones, c.archivo_nombre, c.creado_en, c.condicion_pago, c.fecha_vencimiento, c.compra_origen_id,
-              p.nombre AS proveedor_nombre,
+              c.letra, c.neto, c.iva,
+              (SELECT COUNT(*) FROM compra_items i WHERE i.compra_id=c.id) AS n_items,
+              (SELECT COUNT(*) FROM compra_tubos ct WHERE ct.compra_id=c.id) AS n_tubos,
+              p.nombre AS proveedor_nombre, p.codigo AS proveedor_codigo,
               CASE WHEN IFNULL(c.archivo_b64,'')!='' THEN 1 ELSE 0 END AS tiene_archivo,
               o.numero AS origen_numero, o.tipo_comprobante AS origen_tipo
        FROM compras c
@@ -2402,9 +2520,108 @@ async function handleApiInner(ctx: APIContext) {
     const data = await body(ctx);
     const pid = Number(data.proveedor_id);
     if (!pid) return err("Elegí el proveedor.");
+    const prov = await one("SELECT id, nombre, clase FROM proveedores WHERE id=?", [pid]);
+    if (!prov) return err("Proveedor inválido.");
+    const letra = letraCompra(data.letra);
+    const det = Array.isArray(data.items) && data.items.length ? detalleCompra(data.items, letra || "A") : null;
+    if (det) {
+      if (!det.lineas.length) return err("Cargá al menos una línea con descripción y cantidad.");
+      data.importe = String(data.tipo_comprobante) === "nota_credito" ? -det.total : det.total;
+    }
+    const llenosNum = (Array.isArray(data.tubos_llenos) ? data.tubos_llenos : []).map((x) => String(x).trim()).filter(Boolean);
+    const vaciosNum = (Array.isArray(data.tubos_vacios) ? data.tubos_vacios : []).map((x) => String(x).trim()).filter(Boolean);
+    const llenos: Record<string, unknown>[] = [];
+    const vacios: Record<string, unknown>[] = [];
+    if (llenosNum.length || vaciosNum.length) {
+      if (String(prov.clase || "planta") !== "planta") return err("Los tubos llenos/vacíos solo se cargan en proveedores planta.");
+      const malos: string[] = [];
+      const revisar = async (nums: string[], modo: string, dest: Record<string, unknown>[]) => {
+        for (const n of new Set(nums)) {
+          const t = await buscarTuboCompra(n);
+          const p = problemaTuboCompra(t, modo);
+          if (p) malos.push(`${modo === "lleno" ? "Lleno" : "Vacío"} ${n}: ${p}`);
+          else dest.push(t!);
+        }
+      };
+      await revisar(llenosNum, "lleno", llenos);
+      await revisar(vaciosNum, "vacio", vacios);
+      const repetidos = llenos.filter((t) => vacios.some((v) => v.id === t.id));
+      for (const t of repetidos) malos.push(`El tubo ${t.numero} está como lleno y como vacío.`);
+      if (malos.length) return err("Revisá los tubos: " + malos.join(" · "));
+      if (llenos.length && !String(data.lote || "").trim()) return err("Poné el lote de carga de los tubos llenos.");
+    }
     const res = await guardarCompra(u, data, data.documento_planta_id ? Number(data.documento_planta_id) : null, pid);
     if (typeof res === "string") return err(res);
-    return json({ ok: true, compra_id: res?.id || null });
+    const compraId = res?.id || null;
+    if (compraId && (det || letra)) {
+      await run("UPDATE compras SET letra=?, neto=?, iva=?, iva_detalle=? WHERE id=?", [
+        letra || null,
+        det ? det.neto : null,
+        det ? det.iva : null,
+        det ? JSON.stringify(det.detalle) : null,
+        compraId,
+      ]);
+    }
+    if (compraId && det) {
+      for (const l of det.lineas) {
+        await run(
+          `INSERT INTO compra_items (compra_id, articulo_id, codigo, descripcion, cantidad, precio_unitario, iva_alicuota, neto, iva, total)
+           VALUES (?,?,?,?,?,?,?,?,?,?)`,
+          [compraId, l.articulo_id, l.codigo, l.descripcion, l.cantidad, l.precio_unitario, l.iva_alicuota, l.neto, l.iva, l.total],
+        );
+      }
+    }
+    const avisos: string[] = [];
+    if (compraId && (llenos.length || vacios.length)) {
+      const ref = `${labelLetraCompra(String(data.tipo_comprobante || "factura"), letra)} ${String(data.numero || "").trim()}`;
+      if (llenos.length) {
+        const rr = await operar("recibir-planta", {
+          fecha: data.fecha,
+          observaciones: `Lleno de ${prov.nombre} · ${ref}`,
+          items: llenos.map((t) => ({ id: Number(t.id), numero: String(t.numero), lote: String(data.lote || ""), fecha_vto: String(data.fecha_vto || "") })),
+        }, Number(u?.id) || null);
+        if (!rr.ok) avisos.push("Llenos: " + ((await rr.json().catch(() => ({}))) as { error?: string }).error);
+      }
+      if (vacios.length) {
+        const rr = await operar("enviar-planta", {
+          fecha: data.fecha,
+          proveedor_id: pid,
+          remito: ref,
+          ids: vacios.map((t) => Number(t.id)),
+        }, Number(u?.id) || null);
+        if (!rr.ok) avisos.push("Vacíos: " + ((await rr.json().catch(() => ({}))) as { error?: string }).error);
+      }
+      for (const t of llenos) {
+        await run("INSERT INTO compra_tubos (compra_id, tubo_id, tipo, numero) VALUES (?,?,?,?)", [compraId, Number(t.id), "lleno", String(t.numero)]);
+      }
+      for (const t of vacios) {
+        await run("INSERT INTO compra_tubos (compra_id, tubo_id, tipo, numero) VALUES (?,?,?,?)", [compraId, Number(t.id), "vacio", String(t.numero)]);
+      }
+    }
+    return json({ ok: true, compra_id: compraId, llenos: llenos.length, vacios: vacios.length, avisos });
+  }
+
+  if (key === "GET /api/compras/tubo") {
+    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    const modo = q.get("modo") === "vacio" ? "vacio" : "lleno";
+    const t = await buscarTuboCompra(q.get("numero") || "");
+    return json({ ok: true, tubo: t, problema: problemaTuboCompra(t, modo) });
+  }
+
+  const compraDet = path.match(/^\/api\/compras\/(\d+)$/);
+  if (method === "GET" && compraDet) {
+    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    const cid = Number(compraDet[1]);
+    const compra = await one(
+      `SELECT c.id, c.proveedor_id, c.tipo_comprobante, c.letra, c.numero, c.fecha, c.importe, c.neto, c.iva, c.iva_detalle,
+              c.observaciones, c.condicion_pago, c.fecha_vencimiento, p.nombre AS proveedor_nombre, p.codigo AS proveedor_codigo, p.cuit AS proveedor_cuit
+       FROM compras c LEFT JOIN proveedores p ON p.id=c.proveedor_id WHERE c.id=?`,
+      [cid],
+    );
+    if (!compra) return err("Compra no encontrada.", 404);
+    const items = await all("SELECT * FROM compra_items WHERE compra_id=? ORDER BY id", [cid]);
+    const tubos = await all("SELECT tipo, numero FROM compra_tubos WHERE compra_id=? ORDER BY tipo, numero", [cid]);
+    return json({ ok: true, compra, items, tubos });
   }
 
   const compraArch = path.match(/^\/api\/compras\/(\d+)\/archivo$/);
