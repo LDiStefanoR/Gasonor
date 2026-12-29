@@ -214,6 +214,31 @@ h1 { margin: 8px 0 4px; font-size: 1.7rem; }
 .cuit-row .btn { white-space: nowrap; }
 .cli-nota-head { display: flex; align-items: center; gap: 8px; font-size: .82rem; font-weight: 600; color: var(--muted); }
 .btn-nota { min-width: 42px; font-size: 1.15rem; line-height: 1; padding: 6px 10px; }
+.notas-badge {
+  display: inline-flex; align-items: center; gap: 5px; vertical-align: middle;
+  border: 1px solid var(--line); background: #fff; color: var(--muted);
+  border-radius: 999px; padding: 4px 11px; font: inherit; font-size: .82rem; font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+.notas-badge.con-notas { background: #fff1d6; border-color: #d99a2b; color: #7a4a00; }
+.notas-badge:hover { filter: brightness(.96); }
+.notas-back {
+  position: fixed; inset: 0; background: rgba(20, 16, 10, .5);
+  display: grid; place-items: center; padding: 20px; z-index: 60;
+}
+.notas-modal { width: min(560px, 100%); }
+.notas-form textarea { width: 100%; }
+.notas-form .toolbar { margin-top: 8px; }
+.notas-lista { display: grid; gap: 8px; margin: 12px 0; }
+.nota-item { border: 1px solid var(--line); border-left: 4px solid #d99a2b; border-radius: 8px; background: #fffaf0; padding: 8px 12px; }
+.nota-meta { display: flex; align-items: center; gap: 6px; font-size: .82rem; color: var(--muted); }
+.nota-meta b { color: #7a4a00; }
+.nota-del { margin-left: auto; border: 0; background: transparent; color: #a33; cursor: pointer; padding: 2px 6px; font: inherit; }
+.nota-item p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cp-opciones { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.cp-opciones[hidden] { display: none; }
+.cp-op { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 4px 10px; font: inherit; font-size: .8rem; cursor: pointer; }
+.cp-op.on { background: var(--forest); border-color: var(--forest); color: #fff; }
+@media print { .notas-back { display: none !important; } }
 .cli-alta { margin: 4px 0 0; font-size: .86rem; color: var(--muted); }
 
 table { width: 100%; border-collapse: collapse; }

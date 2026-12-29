@@ -1,5 +1,15 @@
 [
   {
+    "version": "6.1",
+    "fecha": "2026-12-29",
+    "titulo": "Código postal, notas internas y filtro de ventas",
+    "cambios": [
+      "Clientes: nuevo campo «Código postal». Al escribirlo se completan solas la localidad y la provincia. Si el código abarca varias localidades, se puede elegir la correcta.",
+      "Clientes: las notas internas ahora se ven en una ventana, con la fecha y el usuario de cada una. El ícono 📝 con la cantidad de notas aparece en la ficha y en la lista de clientes.",
+      "Ventas: nuevo filtro por condición de pago, que incluye también las condiciones borradas o inactivas. La condición de cada venta se muestra debajo del medio de pago."
+    ]
+  },
+  {
     "version": "6.0",
     "fecha": "2026-12-29",
     "titulo": "Novedades, razón social y FC Mostrador",

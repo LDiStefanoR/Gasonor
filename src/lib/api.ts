@@ -23,6 +23,7 @@ import { ensureWebAnalytics, handleWebAnalytics } from "./webAnalytics";
 import { ahora, hoy } from "./tiempo";
 import { APP_VERSION } from "./version";
 import novedades from "./novedades.json";
+import codigosPostales from "./codigosPostales.json";
 
 type NovedadVersion = { version: string; fecha: string; titulo: string; cambios: string[] };
 
@@ -109,6 +110,41 @@ function precioArticulo(valor: unknown): number | null | undefined {
   else if (s.includes(",")) s = s.replace(",", ".");
   const n = Number(s);
   return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : undefined;
+}
+
+function codigoPostal(valor: unknown) {
+  return String(valor ?? "").trim().toUpperCase().replace(/\s+/g, "").slice(0, 8);
+}
+
+function buscarCodigoPostal(valor: unknown) {
+  const m = codigoPostal(valor).match(/^[A-Z]?(\d{4})(?:[A-Z]{3})?$/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (n >= 1000 && n <= 1499) return { provincia: "CAPITAL FEDERAL", localidades: ["CABA"] };
+  const hit = (codigosPostales as unknown as Record<string, [string, string[]]>)[m[1]];
+  return hit ? { provincia: hit[0], localidades: hit[1] } : null;
+}
+
+async function notasCliente(cid: number) {
+  return all(
+    `SELECT n.id, n.texto, n.creado_en, n.usuario_id, COALESCE(u.nombre, u.usuario) AS usuario_nombre
+     FROM cliente_notas n LEFT JOIN usuarios u ON u.id=n.usuario_id
+     WHERE n.cliente_id=? ORDER BY IFNULL(n.creado_en,'') DESC, n.id DESC`,
+    [cid],
+  );
+}
+
+async function sincronizarNotaCliente(cid: number) {
+  const ultima = await one("SELECT texto FROM cliente_notas WHERE cliente_id=? ORDER BY id DESC LIMIT 1", [cid]);
+  await run("UPDATE clientes SET notas=? WHERE id=?", [String(ultima?.texto || ""), cid]);
+}
+
+async function agregarNotaCliente(cid: number, texto: unknown, uid: number) {
+  const t = String(texto ?? "").trim().slice(0, 4000);
+  if (!t) return false;
+  await run("INSERT INTO cliente_notas (cliente_id, texto, creado_en, usuario_id) VALUES (?,?,?,?)", [cid, t, ahora(), uid]);
+  await sincronizarNotaCliente(cid);
+  return true;
 }
 
 async function ensureComprasCols() {
@@ -910,9 +946,16 @@ async function handleApiInner(ctx: APIContext) {
         )`,
       );
     }
-    const sql = `SELECT c.*, (SELECT COUNT(*) FROM tubos t WHERE t.cliente_id=c.id AND t.estado='en_cliente' AND t.activo=1) AS tubos
+    const sql = `SELECT c.*, (SELECT COUNT(*) FROM tubos t WHERE t.cliente_id=c.id AND t.estado='en_cliente' AND t.activo=1) AS tubos,
+      (SELECT COUNT(*) FROM cliente_notas n WHERE n.cliente_id=c.id) AS notas_count
       FROM clientes c ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY ${orderCli} LIMIT 200`;
     return json({ ok: true, clientes: await all(sql, [...args, ...orderArgs]) });
+  }
+
+  if (key === "GET /api/clientes/codigo-postal") {
+    const hit = buscarCodigoPostal(q.get("cp"));
+    if (!hit) return err("No encontramos ese código postal.", 404);
+    return json({ ok: true, ...hit });
   }
 
   if (key === "POST /api/clientes/padron") {
@@ -958,7 +1001,7 @@ async function handleApiInner(ctx: APIContext) {
     }
     try {
       const r = await run(
-        "INSERT INTO clientes (codigo, nombre, direccion, telefono, cuit, factura_tipo, localidad, provincia, condicion_pago_id, notas, direccion_facturacion, direccion_reparto, rubro, activo, creado_en, creado_por, razon_social) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
+        "INSERT INTO clientes (codigo, nombre, direccion, telefono, cuit, factura_tipo, localidad, provincia, condicion_pago_id, notas, direccion_facturacion, direccion_reparto, rubro, activo, creado_en, creado_por, razon_social, codigo_postal) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?)",
         [
           codigo,
           nombre,
@@ -976,9 +1019,18 @@ async function handleApiInner(ctx: APIContext) {
           ahora(),
           u.id,
           String(data.razon_social || "").trim().toUpperCase(),
+          codigoPostal(data.codigo_postal),
         ],
       );
-      return json({ ok: true, cliente: await one("SELECT * FROM clientes WHERE id=?", [Number(r.lastInsertRowid)]) });
+      const nuevoId = Number(r.lastInsertRowid);
+      let pendientes: unknown[] = [];
+      try {
+        const raw = typeof data.notas_nuevas === "string" ? JSON.parse(data.notas_nuevas || "[]") : data.notas_nuevas;
+        if (Array.isArray(raw)) pendientes = raw.slice(0, 50);
+      } catch { /* sin notas */ }
+      if (notas) pendientes = [notas, ...pendientes];
+      for (const t of pendientes) await agregarNotaCliente(nuevoId, t, Number(u.id));
+      return json({ ok: true, cliente: await one("SELECT * FROM clientes WHERE id=?", [nuevoId]) });
     } catch {
       return err("Ya existe un cliente con ese nombre o ese código.");
     }
@@ -989,7 +1041,8 @@ async function handleApiInner(ctx: APIContext) {
     const cid = Number(cliGet[1]);
     await ensureProspeccion();
     const row = await one(
-      `SELECT c.*, u.nombre AS creado_por_nombre, u.usuario AS creado_por_usuario
+      `SELECT c.*, u.nombre AS creado_por_nombre, u.usuario AS creado_por_usuario,
+         (SELECT COUNT(*) FROM cliente_notas n WHERE n.cliente_id=c.id) AS notas_count
        FROM clientes c LEFT JOIN usuarios u ON u.id=c.creado_por WHERE c.id=?`,
       [cid],
     );
@@ -1100,7 +1153,7 @@ async function handleApiInner(ctx: APIContext) {
     }
     const direccion = String(data.direccion_facturacion ?? data.direccion ?? row.direccion_facturacion ?? row.direccion ?? "").trim();
     await run(
-      `UPDATE clientes SET codigo=?, nombre=?, direccion=?, telefono=?, cuit=?, localidad=?, provincia=?, activo=?, factura_tipo=?, condicion_pago_id=?, notas=?, direccion_facturacion=?, direccion_reparto=?, rubro=?, razon_social=? WHERE id=?`,
+      `UPDATE clientes SET codigo=?, nombre=?, direccion=?, telefono=?, cuit=?, localidad=?, provincia=?, activo=?, factura_tipo=?, condicion_pago_id=?, notas=?, direccion_facturacion=?, direccion_reparto=?, rubro=?, razon_social=?, codigo_postal=? WHERE id=?`,
       [
         String(data.codigo ?? row.codigo ?? "").trim(),
         nombre,
@@ -1112,15 +1165,43 @@ async function handleApiInner(ctx: APIContext) {
         data.activo === undefined ? Number(row.activo) : data.activo ? 1 : 0,
         facturaTipo,
         condPago,
-        String(data.notas ?? row.notas ?? "").trim(),
+        String(row.notas ?? ""),
         direccion,
         String(data.direccion_reparto ?? row.direccion_reparto ?? "").trim(),
         rubro,
         String(data.razon_social ?? row.razon_social ?? "").trim().toUpperCase(),
+        codigoPostal(data.codigo_postal ?? row.codigo_postal),
         cid,
       ],
     );
+    const notaVieja = String(data.notas ?? "").trim();
+    if (notaVieja && notaVieja !== String(row.notas ?? "").trim()) await agregarNotaCliente(cid, notaVieja, Number(u.id));
     return json({ ok: true, cliente: await one("SELECT * FROM clientes WHERE id=?", [cid]) });
+  }
+
+  const cliNotas = path.match(/^\/api\/clientes\/(\d+)\/notas$/);
+  if (cliNotas && (method === "GET" || method === "POST")) {
+    const cid = Number(cliNotas[1]);
+    const cli = await one("SELECT id, nombre FROM clientes WHERE id=?", [cid]);
+    if (!cli) return err("Cliente no encontrado.", 404);
+    if (method === "POST") {
+      if (!puede(u, "admin", "cobrador")) return err("No tiene permiso para esta acción.", 403);
+      const data = await body(ctx);
+      if (!(await agregarNotaCliente(cid, data.texto, Number(u.id)))) return err("Escribí la nota.");
+    }
+    return json({ ok: true, cliente: cli, notas: await notasCliente(cid) });
+  }
+
+  const cliNotaDel = path.match(/^\/api\/clientes\/(\d+)\/notas\/(\d+)$/);
+  if (cliNotaDel && method === "DELETE") {
+    const cid = Number(cliNotaDel[1]);
+    const nid = Number(cliNotaDel[2]);
+    const nota = await one("SELECT * FROM cliente_notas WHERE id=? AND cliente_id=?", [nid, cid]);
+    if (!nota) return err("Nota no encontrada.", 404);
+    if (!puede(u, "admin") && Number(nota.usuario_id) !== Number(u.id)) return err("Solo un administrador o quien escribió la nota puede borrarla.", 403);
+    await run("DELETE FROM cliente_notas WHERE id=?", [nid]);
+    await sincronizarNotaCliente(cid);
+    return json({ ok: true, notas: await notasCliente(cid) });
   }
 
   if (method === "DELETE" && cliPut) {

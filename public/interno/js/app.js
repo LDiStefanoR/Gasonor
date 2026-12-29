@@ -2439,6 +2439,7 @@ async function vistaClienteFicha(id, params) {
         <p class="lead">
           ${c.codigo ? "Código <b>" + esc(c.codigo) + "</b> · " : ""}
           ${esc(c.direccion_facturacion || c.direccion || "Sin dirección")}
+          ${c.codigo_postal ? " · CP " + esc(c.codigo_postal) : ""}
           ${c.localidad ? " · " + esc(c.localidad) : ""}
           ${c.cuit ? " · CUIT " + esc(c.cuit) : ""}
           ${c.telefono ? " · " + esc(c.telefono) : ""}
@@ -2446,9 +2447,10 @@ async function vistaClienteFicha(id, params) {
           · ${c.rubro === "medicinal" ? "Medicinal" : "Industrial"}
           ${c.activo ? "" : " · <em>Inactivo</em>"}
         </p>
-        <p class="cli-alta">${c.creado_en ? "Alta " + esc(fmtFecha(c.creado_en, false)) : "Alta sin fecha"}${c.creado_por_nombre || c.creado_por_usuario ? " · " + esc(c.creado_por_nombre || c.creado_por_usuario) : " · usuario no registrado"}${c.notas ? " · " + esc(c.notas) : ""}</p>
+        <p class="cli-alta">${c.creado_en ? "Alta " + esc(fmtFecha(c.creado_en, false)) : "Alta sin fecha"}${c.creado_por_nombre || c.creado_por_usuario ? " · " + esc(c.creado_por_nombre || c.creado_por_usuario) : " · usuario no registrado"}</p>
       </div>
       <div class="toolbar">
+        ${["tubos", "historial", "prospeccion"].includes(tab) ? htmlBadgeNotasCliente(c.id, c.notas_count, true) : ""}
         <button type="button" class="btn ${segOn ? "copper" : "secondary"}" id="btn-seg-head" title="Clientes en seguimiento">
           ${segOn ? "✓ En seguimiento" : "☐ Seguimiento"}
         </button>
@@ -2494,6 +2496,7 @@ async function vistaClienteFicha(id, params) {
     } catch (err) { toast(err.message, true); }
   };
   $("#btn-seg-head")?.addEventListener("click", toggleSeg);
+  app().querySelector(".cli-ficha-head [data-cli-notas]")?.addEventListener("click", () => abrirNotasCliente({ id: c.id, nombre: c.nombre }));
   const box = $("#cli-tab");
 
   if (tab === "tubos") {
@@ -2789,7 +2792,7 @@ async function vistaClientes(params) {
             ${data.clientes.map((c) => `
               <tr class="${c.activo ? "" : "muted"}">
                 <td class="mono">${esc(c.codigo || "—")}</td>
-                <td><a href="#/clientes/${c.id}"><b>${esc(c.nombre)}</b></a>${c.razon_social && c.razon_social !== c.nombre ? `<br><small>Razón social: ${esc(c.razon_social)}</small>` : ""}</td>
+                <td><a href="#/clientes/${c.id}"><b>${esc(c.nombre)}</b></a> ${htmlBadgeNotasCliente(c.id, c.notas_count)}${c.razon_social && c.razon_social !== c.nombre ? `<br><small>Razón social: ${esc(c.razon_social)}</small>` : ""}</td>
                 <td>${esc(c.direccion || "—")}${c.cuit ? `<br><small>CUIT ${esc(c.cuit)}</small>` : ""}</td>
                 <td class="mono">${c.tubos_gn ?? 0}</td>
                 <td class="mono">${c.tubos_registrados_propios ?? 0}</td>
@@ -2836,6 +2839,9 @@ async function vistaClientes(params) {
   const cerrarDl = () => { panel.hidden = true; };
   setTimeout(() => document.addEventListener("click", cerrarDl, { once: true }), 0);
   $("#btn-excel-cli")?.addEventListener("click", abrirAyudaExcelClientes);
+  $$("[data-cli-notas]", app()).forEach((b) => {
+    b.onclick = () => abrirNotasCliente({ id: b.dataset.cliNotas });
+  });
   $("#btn-nuevo-cli").onclick = async () => {
     const conds = (await api("/api/caja/condiciones").catch(() => ({ condiciones: [] }))).condiciones || [];
     abrirModal(`
@@ -7599,7 +7605,7 @@ function htmlCampoCuit(valor = "", extra = "") {
 }
 
 function htmlCamposCliente(c = {}, conds = [], opts = {}) {
-  const notas = c.notas || "";
+  const nNotas = Number(c.notas_count || 0);
   const dirF = c.direccion_facturacion || c.direccion || "";
   const dirR = c.direccion_reparto || "";
   return `
@@ -7619,14 +7625,19 @@ function htmlCamposCliente(c = {}, conds = [], opts = {}) {
       <input name="direccion_reparto" value="${esc(dirR)}" placeholder="Vacío = la misma que facturación" autocomplete="off">
       <small class="lead">Solo si el envío no coincide con el domicilio fiscal.</small>
     </div>
+    <div class="field full"><label>Código postal</label>
+      <input name="codigo_postal" class="mono" value="${esc(c.codigo_postal || "")}" maxlength="8" placeholder="Ej. 2000" autocomplete="postal-code" style="max-width:180px">
+      <small class="lead" data-cp-msg>Al escribirlo se completan la localidad y la provincia.</small>
+      <div class="cp-opciones" data-cp-opciones hidden></div>
+    </div>
     <div class="field"><label>Localidad</label><input name="localidad" value="${esc(c.localidad || "")}" autocomplete="address-level2"></div>
     <div class="field"><label>Provincia</label><input name="provincia" value="${esc(c.provincia || "")}" autocomplete="address-level1"></div>
     <div class="field full">
       <div class="cli-nota-head">
-        <button type="button" class="btn ghost btn-nota" data-cli-nota title="Nota del cliente">📝</button>
-        <span>Nota interna</span>
+        <span>Notas internas</span>
+        ${htmlBadgeNotasCliente(c.id || "", nNotas, true)}
       </div>
-      <textarea name="notas" rows="3" ${notas ? "" : "hidden"} placeholder="Comentario de este cliente…">${esc(notas)}</textarea>
+      ${c.id ? "" : `<input type="hidden" name="notas_nuevas" value="[]">`}
     </div>
     <div class="field full"><label>Tipo de factura / IVA</label>
       ${htmlSelectFacturaTipo(c.factura_tipo || "")}
@@ -7648,26 +7659,207 @@ function htmlCamposCliente(c = {}, conds = [], opts = {}) {
     </div>` : ""}`;
 }
 
+function contenidoBadgeNotas(n) {
+  return `<span aria-hidden="true">📝</span><b>${n}</b><span>${n === 1 ? "nota" : "notas"}</span>`;
+}
+
+function htmlBadgeNotasCliente(id, n, siempre = false) {
+  n = Number(n || 0);
+  if (!n && !siempre) return "";
+  return `<button type="button" class="notas-badge ${n ? "con-notas" : ""}" data-cli-notas="${esc(id)}"
+    title="${n ? `Ver ${n} nota${n === 1 ? "" : "s"} interna${n === 1 ? "" : "s"}` : "Agregar una nota interna"}">${contenidoBadgeNotas(n)}</button>`;
+}
+
+function actualizarBadgeNotas(btn, n) {
+  btn.classList.toggle("con-notas", n > 0);
+  btn.innerHTML = contenidoBadgeNotas(n);
+  btn.title = n ? `Ver ${n} nota${n === 1 ? "" : "s"} interna${n === 1 ? "" : "s"}` : "Agregar una nota interna";
+}
+
+function fechaHoraNota(v) {
+  if (!v) return "Sin fecha registrada";
+  const s = String(v);
+  return fmtFecha(s, false) + (s.length >= 16 ? " " + s.slice(11, 16) : "");
+}
+
+/** Popup de notas internas. Va por encima de cualquier otro modal para no perder el formulario. */
+async function abrirNotasCliente({ id = "", nombre = "", pendientes = null, onCambio = null } = {}) {
+  document.querySelector(".notas-back")?.remove();
+  let notas = [];
+  if (id) {
+    try {
+      const r = await api(`/api/clientes/${id}/notas`);
+      notas = r.notas || [];
+      nombre = nombre || r.cliente?.nombre || "";
+    } catch (err) { toast(err.message, true); return; }
+  } else {
+    notas = pendientes || [];
+  }
+  const puedeEscribir = puede("admin", "cobrador");
+  const back = document.createElement("div");
+  back.className = "notas-back";
+  back.innerHTML = `
+    <div class="modal card notas-modal" role="dialog" aria-modal="true" aria-label="Notas internas">
+      <h2 style="margin-top:0">📝 Notas internas</h2>
+      ${nombre ? `<p class="lead">${esc(nombre)}</p>` : ""}
+      ${puedeEscribir ? `
+        <form class="notas-form">
+          <div class="field"><label>Nueva nota</label>
+            <textarea rows="3" maxlength="4000" placeholder="Comentario de este cliente…"></textarea>
+          </div>
+          <div class="toolbar"><button type="submit" class="btn copper">Guardar nota</button>
+            ${id ? "" : `<small class="lead">Se guardan al crear el cliente.</small>`}</div>
+        </form>` : ""}
+      <div class="notas-lista"></div>
+      <div class="toolbar"><button type="button" class="btn ghost" data-notas-cerrar>Cerrar</button></div>
+    </div>`;
+  const lista = back.querySelector(".notas-lista");
+  const cerrar = () => {
+    window.removeEventListener("keydown", onKey, true);
+    back.remove();
+  };
+  const onKey = (e) => {
+    if (!back.isConnected) { window.removeEventListener("keydown", onKey, true); return; }
+    if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); cerrar(); return; }
+    e.stopPropagation();
+  };
+  window.addEventListener("keydown", onKey, true);
+  const avisar = () => {
+    if (id) $$(`[data-cli-notas="${id}"]`).forEach((b) => actualizarBadgeNotas(b, notas.length));
+    if (onCambio) onCambio(notas);
+  };
+  const pintar = () => {
+    const orden = id ? notas : [...notas].reverse();
+    lista.innerHTML = orden.map((n) => {
+      const borrable = !id || puede("admin") || (n.usuario_id != null && Number(n.usuario_id) === Number(state.usuario?.id));
+      return `
+        <div class="nota-item">
+          <div class="nota-meta">
+            <b>${esc(fechaHoraNota(n.creado_en))}</b>
+            ${n.usuario_nombre ? `<span>· ${esc(n.usuario_nombre)}</span>` : ""}
+            ${borrable ? `<button type="button" class="nota-del" data-nota-del="${esc(n.id)}" title="Borrar nota">✕</button>` : ""}
+          </div>
+          <p>${esc(n.texto)}</p>
+        </div>`;
+    }).join("") || `<p class="empty">Este cliente no tiene notas internas.</p>`;
+    lista.querySelectorAll("[data-nota-del]").forEach((b) => {
+      b.onclick = async () => {
+        if (!confirm("¿Borrar esta nota interna?")) return;
+        try {
+          if (id) {
+            const r = await api(`/api/clientes/${id}/notas/${b.dataset.notaDel}`, { method: "DELETE" });
+            notas = r.notas || [];
+          } else {
+            const i = notas.findIndex((x) => String(x.id) === b.dataset.notaDel);
+            if (i >= 0) notas.splice(i, 1);
+          }
+          pintar();
+          avisar();
+        } catch (err) { toast(err.message, true); }
+      };
+    });
+  };
+  const form = back.querySelector(".notas-form");
+  if (form) {
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const ta = form.querySelector("textarea");
+      const texto = ta.value.trim();
+      if (!texto) { toast("Escribí la nota.", true); ta.focus(); return; }
+      try {
+        if (id) {
+          const r = await api(`/api/clientes/${id}/notas`, { method: "POST", body: { texto } });
+          notas = r.notas || [];
+          toast("Nota guardada");
+        } else {
+          notas.push({ id: Date.now() + Math.random(), texto, creado_en: `${hoyInput()} ${horaInput()}`, usuario_nombre: state.usuario?.nombre || "" });
+        }
+        ta.value = "";
+        pintar();
+        avisar();
+      } catch (err) { toast(err.message, true); }
+    };
+  }
+  back.addEventListener("click", (e) => { if (e.target === back) cerrar(); });
+  back.querySelector("[data-notas-cerrar]").onclick = cerrar;
+  pintar();
+  document.body.appendChild(back);
+  if (!notas.length) back.querySelector("textarea")?.focus();
+}
+
 function vincularNotaCliente(form) {
-  if (!form) return;
-  const btn = form.querySelector("[data-cli-nota]");
-  const ta = form.querySelector("textarea[name='notas']");
-  if (!btn || !ta) return;
-  const sync = () => {
-    btn.classList.toggle("copper", !ta.hidden || !!String(ta.value || "").trim());
+  const btn = form?.querySelector("[data-cli-notas]");
+  if (!btn) return;
+  const id = btn.dataset.cliNotas;
+  const oculto = form.querySelector("input[name='notas_nuevas']");
+  const pendientes = [];
+  btn.onclick = () => abrirNotasCliente({
+    id,
+    nombre: String(form.elements.namedItem("nombre")?.value || "").trim(),
+    pendientes: id ? null : pendientes,
+    onCambio: id ? null : (lista) => {
+      oculto.value = JSON.stringify(lista.map((n) => n.texto));
+      actualizarBadgeNotas(btn, lista.length);
+    },
+  });
+}
+
+function vincularCodigoPostal(form) {
+  const inp = form?.elements.namedItem("codigo_postal");
+  if (!inp) return;
+  const msg = form.querySelector("[data-cp-msg]");
+  const opciones = form.querySelector("[data-cp-opciones]");
+  const loc = form.elements.namedItem("localidad");
+  const prov = form.elements.namedItem("provincia");
+  const ayuda = msg.textContent;
+  let ultimo = String(inp.value || "").trim().toUpperCase();
+  let pedido = 0;
+  const limpiar = (texto = ayuda) => {
+    msg.textContent = texto;
+    opciones.hidden = true;
+    opciones.innerHTML = "";
   };
-  if (String(ta.value || "").trim()) ta.hidden = false;
-  sync();
-  btn.onclick = () => {
-    ta.hidden = !ta.hidden;
-    if (!ta.hidden) ta.focus();
-    sync();
+  const buscar = async () => {
+    const cp = String(inp.value || "").trim().toUpperCase().replace(/\s+/g, "");
+    if (cp === ultimo) return;
+    ultimo = cp;
+    const n = ++pedido;
+    if (!/^[A-Z]?\d{4}([A-Z]{3})?$/.test(cp)) { limpiar(); return; }
+    limpiar("Buscando código postal…");
+    try {
+      const r = await api("/api/clientes/codigo-postal?cp=" + encodeURIComponent(cp));
+      if (n !== pedido) return;
+      const locs = r.localidades || [];
+      prov.value = r.provincia || "";
+      loc.value = locs[0] || "";
+      if (locs.length > 1) {
+        msg.textContent = "Este código postal abarca varias localidades. Elegí la correcta:";
+        opciones.innerHTML = locs.map((l, i) => `<button type="button" class="cp-op ${i ? "" : "on"}" data-loc="${esc(l)}">${esc(l)}</button>`).join("");
+        opciones.hidden = false;
+        opciones.querySelectorAll("[data-loc]").forEach((b) => {
+          b.onclick = () => {
+            loc.value = b.dataset.loc;
+            opciones.querySelectorAll("[data-loc]").forEach((x) => x.classList.toggle("on", x === b));
+          };
+        });
+      } else {
+        limpiar(`${locs[0] || ""}, ${r.provincia || ""}`);
+      }
+    } catch {
+      if (n === pedido) limpiar("No encontramos ese código postal. Completá localidad y provincia a mano.");
+    }
   };
+  inp.addEventListener("input", buscar);
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); buscar(); loc.focus(); }
+  });
+  inp.addEventListener("cp-externo", () => { ultimo = String(inp.value || "").trim().toUpperCase(); pedido++; limpiar(); });
 }
 
 function vincularFichaCliente(form) {
   vincularPadronCuit(form);
   vincularNotaCliente(form);
+  vincularCodigoPostal(form);
 }
 
 function ponerValorForm(form, name, valor) {
@@ -7704,6 +7896,11 @@ function vincularPadronCuit(form) {
       ponerValorForm(form, "direccion_facturacion", r.direccion);
       ponerValorForm(form, "localidad", r.localidad);
       ponerValorForm(form, "provincia", r.provincia);
+      const cpEl = form.elements.namedItem("codigo_postal");
+      if (cpEl && r.codigo_postal) {
+        cpEl.value = r.codigo_postal;
+        cpEl.dispatchEvent(new Event(r.localidad || r.provincia ? "cp-externo" : "input"));
+      }
       ponerValorForm(form, "cuit", r.cuit);
       if (r.factura_tipo) {
         ponerValorForm(form, "factura_tipo", form.id === "form-mostrador" && r.factura_tipo === "a" ? "ri" : r.factura_tipo);
@@ -11943,6 +12140,7 @@ function hashVentas(f) {
   if (f.estado) p.set("estado", f.estado);
   if (f.q) p.set("q", f.q);
   if (f.medio) p.set("medio", f.medio);
+  if (f.cond) p.set("cond", f.cond);
   if (f.cliente) p.set("cliente", f.cliente);
   if (f.gas) p.set("gas", f.gas);
   if (f.total_min) p.set("total_min", f.total_min);
@@ -12173,6 +12371,7 @@ async function vistaFacturacion(params) {
   const estado = params.get("estado") || "";
   const qTxt = params.get("q") || "";
   const medio = params.get("medio") || "";
+  const condF = params.get("cond") || "";
   const clienteF = params.get("cliente") || "";
   const gasF = params.get("gas") || "";
   const panel = params.get("panel") || "";
@@ -12186,6 +12385,7 @@ async function vistaFacturacion(params) {
   if (ptoF) q.set("pto", ptoF);
   if (qTxt) q.set("q", qTxt);
   if (medio) q.set("medio", medio);
+  if (condF) q.set("cond", condF);
   if (clienteF) q.set("cliente", clienteF);
   if (gasF) q.set("gas", gasF);
   const [data, comps] = await Promise.all([
@@ -12207,7 +12407,11 @@ async function vistaFacturacion(params) {
   else if (estadosSel.includes("contado") && estadosSel.length === 1) comprobantes = comprobantes.filter((c) => !c.cae && (c.tipo === "factura_x" || c.tipo === "remito_interno"));
   else if (estadosSel.includes("presupuesto") && estadosSel.length === 1) comprobantes = comprobantes.filter((c) => c.tipo === "presupuesto");
   const mesAnt = mesAnteriorRango();
-  const baseHash = { desde, hasta, estado, q: qTxt, medio, cliente: clienteF, gas: gasF, ver, prod: prodQ, pto: ptoF };
+  const condsFiltro = data.condiciones_filtro || [];
+  const condsActivas = condsFiltro.filter((c) => Number(c.activo) && !Number(c.borrado));
+  const condsBaja = condsFiltro.filter((c) => !Number(c.activo) || Number(c.borrado));
+  const optCond = (c, suf = "") => `<option value="${c.id}" ${condF === String(c.id) ? "selected" : ""}>${esc(c.nombre)}${suf}</option>`;
+  const baseHash = { desde, hasta, estado, q: qTxt, medio, cond: condF, cliente: clienteF, gas: gasF, ver, prod: prodQ, pto: ptoF };
   const filtrosEstado = [
     ["caja", "Ventas de caja"],
     ["facturado", "Facturadas (con CAE)"],
@@ -12328,6 +12532,14 @@ async function vistaFacturacion(params) {
             `<option value="${k}" ${medio === k ? "selected" : ""}>${n}</option>`).join("")}
         </select>
       </div>
+      <div class="field"><label>Condición de pago</label>
+        <select name="cond">
+          <option value="">Todas</option>
+          ${condsActivas.map((c) => optCond(c)).join("")}
+          ${condsBaja.length ? `<optgroup label="Borradas o inactivas">${condsBaja.map((c) => optCond(c, Number(c.borrado) ? " (borrada)" : " (inactiva)")).join("")}</optgroup>` : ""}
+          <option value="sin" ${condF === "sin" ? "selected" : ""}>Sin condición</option>
+        </select>
+      </div>
       <div class="field"><label>Punto de venta</label>
         <select name="pto">
           <option value="">Todos</option>
@@ -12359,7 +12571,7 @@ async function vistaFacturacion(params) {
               <td class="mono">${fmtFecha(v.fecha)} ${esc(v.hora || "")}</td>
               <td>${esc(v.descripcion)}</td>
               <td>${esc(v.cliente_nombre || "—")}</td>
-              <td>${esc(etiquetaMedio(v.medio_pago) || "—")}</td>
+              <td>${esc(etiquetaMedio(v.medio_pago) || "—")}${v.condicion_pago_nombre ? `<br><small>${esc(v.condicion_pago_nombre)}</small>` : ""}</td>
               <td class="mono">${v.tipo === "salida" ? "−" : ""}${money(v.total)}</td>
               <td>${etiquetaMov(v)} ${nroCbteMini(v)}</td>
               <td><small>${esc(v.usuario_nombre || "")}</small></td>

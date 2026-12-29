@@ -139,7 +139,7 @@ CREATE INDEX IF NOT EXISTS idx_art_codprov ON articulos(codigo_proveedor);
 CREATE INDEX IF NOT EXISTS idx_mov_fecha ON movimientos(fecha);
 `;
 
-const SCHEMA_VER = "22";
+const SCHEMA_VER = "23";
 let ready = false;
 
 export async function ensureSchema() {
@@ -213,6 +213,7 @@ export async function ensureSchema() {
     "ALTER TABLE articulos ADD COLUMN precio REAL",
     "ALTER TABLE clientes ADD COLUMN razon_social TEXT",
     "ALTER TABLE usuarios ADD COLUMN novedades_vistas TEXT",
+    "ALTER TABLE clientes ADD COLUMN codigo_postal TEXT",
   ]) {
     try {
       await run(col);
@@ -231,6 +232,20 @@ export async function ensureSchema() {
   } catch {
     /* columnas nuevas */
   }
+  await run(`CREATE TABLE IF NOT EXISTS cliente_notas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cliente_id INTEGER NOT NULL,
+    texto TEXT NOT NULL,
+    creado_en TEXT,
+    usuario_id INTEGER
+  )`);
+  await run("CREATE INDEX IF NOT EXISTS idx_cliente_notas ON cliente_notas(cliente_id, id)");
+  await run(
+    `INSERT INTO cliente_notas (cliente_id, texto, creado_en, usuario_id)
+     SELECT c.id, TRIM(c.notas), NULL, NULL FROM clientes c
+     WHERE TRIM(IFNULL(c.notas,''))!=''
+       AND NOT EXISTS (SELECT 1 FROM cliente_notas n WHERE n.cliente_id=c.id)`,
+  );
   await run(`CREATE TABLE IF NOT EXISTS reparto_tracking (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     usuario_id INTEGER NOT NULL,

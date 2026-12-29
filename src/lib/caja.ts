@@ -1371,6 +1371,7 @@ export async function handleCaja(
         c.numero_txt AS comprobante_numero, c.estado AS comprobante_estado,
         c.saldo AS comprobante_saldo, c.asoc_id AS comprobante_asoc,
         c.punto_venta_afip AS comprobante_pto, COALESCE(cl.rubro, c.mostrador_rubro) AS cliente_rubro,
+        c.condicion_pago_id AS condicion_pago_id, cp.nombre AS condicion_pago_nombre,
         (SELECT COUNT(*) FROM comprobantes n WHERE n.asoc_id=c.id AND n.tipo LIKE 'nota_credito%') AS nc_count
       FROM ventas_caja v
       LEFT JOIN usuarios u ON u.id=v.usuario_id
@@ -1380,6 +1381,7 @@ export async function handleCaja(
         WHERE x.venta_caja_id=v.id
           AND (v.tipo LIKE 'nota_credito%' OR x.tipo NOT LIKE 'nota_credito%')
       )
+      LEFT JOIN condiciones_pago cp ON cp.id=c.condicion_pago_id
       WHERE v.fecha>=? AND v.fecha<=?`;
     const args: (string | number)[] = [desde, hasta];
     const estados = estado.split(",").map((s) => s.trim()).filter(Boolean);
@@ -1428,13 +1430,28 @@ export async function handleCaja(
       sql += " AND CAST(IFNULL(c.punto_venta_afip,'0') AS INTEGER)=?";
       args.push(ptoF);
     }
+    const condRaw = String(q.get("cond") || "").trim();
+    const sinCond = condRaw === "sin";
+    const condF = sinCond ? 0 : Number(condRaw) || 0;
+    const pasaCond = (id: unknown) => {
+      if (sinCond) return !Number(id || 0);
+      if (condF) return Number(id || 0) === condF;
+      return true;
+    };
+    if (sinCond) sql += " AND IFNULL(c.condicion_pago_id,0)=0 AND v.tipo!='salida'";
+    else if (condF) {
+      sql += " AND c.condicion_pago_id=?";
+      args.push(condF);
+    }
     sql += " ORDER BY v.fecha DESC, v.id DESC LIMIT 400";
     const ventas = await all(sql, args);
     try {
       const huerfanas = await all(
         `SELECT c.id, c.tipo, c.numero_txt, c.fecha, c.cliente_id, c.cliente_nombre, c.cliente_cuit,
-                c.total, c.saldo, c.cae, c.estado, c.asoc_id, c.venta_caja_id, c.punto_venta_afip
+                c.total, c.saldo, c.cae, c.estado, c.asoc_id, c.venta_caja_id, c.punto_venta_afip,
+                c.condicion_pago_id, cp.nombre AS condicion_pago_nombre
          FROM comprobantes c
+         LEFT JOIN condiciones_pago cp ON cp.id=c.condicion_pago_id
          WHERE c.tipo LIKE 'nota_credito%' AND c.fecha>=? AND c.fecha<=?
            AND NOT EXISTS (
              SELECT 1 FROM ventas_caja v WHERE v.id=c.venta_caja_id AND v.tipo LIKE 'nota_credito%'
@@ -1443,6 +1460,7 @@ export async function handleCaja(
       );
       for (const n of huerfanas) {
         if (ptoF && Number(n.punto_venta_afip || 0) !== ptoF) continue;
+        if (!pasaCond(n.condicion_pago_id)) continue;
         if (estados.length) {
           const quiereNc = estados.includes("nc") || estados.includes("comprobantes");
           const quiereFac = estados.includes("facturado") && n.cae;
@@ -1472,6 +1490,8 @@ export async function handleCaja(
           comprobante_saldo: n.saldo,
           comprobante_asoc: n.asoc_id,
           comprobante_pto: n.punto_venta_afip,
+          condicion_pago_id: n.condicion_pago_id,
+          condicion_pago_nombre: n.condicion_pago_nombre,
           nc_count: 0,
         });
       }
@@ -1485,15 +1505,18 @@ export async function handleCaja(
         const prefs = await all(
           `SELECT c.id, c.tipo, c.numero_txt, c.fecha, c.creado_en, c.cliente_id, c.cliente_nombre,
                   c.cliente_cuit, c.total, c.saldo, c.estado, c.observaciones, c.usuario_id,
+                  c.condicion_pago_id, cp.nombre AS condicion_pago_nombre,
                   u.nombre AS usuario_nombre
            FROM comprobantes c
            LEFT JOIN usuarios u ON u.id=c.usuario_id
+           LEFT JOIN condiciones_pago cp ON cp.id=c.condicion_pago_id
            WHERE c.tipo='presupuesto' AND c.fecha>=? AND c.fecha<=?
            ORDER BY c.fecha DESC, c.id DESC LIMIT 400`,
           [desde, hasta],
         );
         for (const p of prefs) {
           if (medioF || gasF || ptoF) continue;
+          if (!pasaCond(p.condicion_pago_id)) continue;
           if (qTxt) {
             const hay = `${p.numero_txt || ""} ${p.cliente_nombre || ""} ${p.observaciones || ""}`
               .toLowerCase()
@@ -1525,6 +1548,8 @@ export async function handleCaja(
             comprobante_numero: p.numero_txt,
             comprobante_estado: p.estado,
             comprobante_saldo: p.saldo,
+            condicion_pago_id: p.condicion_pago_id,
+            condicion_pago_nombre: p.condicion_pago_nombre,
             nc_count: 0,
           });
         }
@@ -1532,7 +1557,7 @@ export async function handleCaja(
       }
     } catch { /* ok */ }
     try {
-      const incluirRecibos = (!estados.length || estados.includes("recibo")) && !gasF && !ptoF;
+      const incluirRecibos = (!estados.length || estados.includes("recibo")) && !gasF && !ptoF && !condF && !sinCond;
       if (incluirRecibos) {
         const recibos = await all(
           `SELECT r.*, us.nombre AS usuario_nombre
@@ -1603,6 +1628,9 @@ export async function handleCaja(
       resumen: await resumenCaja(desde, hasta),
       recientes,
       por_producto: porProducto,
+      condiciones_filtro: await all(
+        "SELECT id, nombre, activo, IFNULL(borrado,0) AS borrado FROM condiciones_pago ORDER BY IFNULL(borrado,0), activo DESC, id",
+      ).catch(() => all("SELECT id, nombre, activo, 0 AS borrado FROM condiciones_pago ORDER BY id")),
     });
   }
 
@@ -3550,10 +3578,6 @@ export async function handleCaja(
     const id = Number(delCond[1]);
     const actual = await one("SELECT * FROM condiciones_pago WHERE id=?", [id]);
     if (!actual) return err("Condición no encontrada.", 404);
-    const enUso = await one(
-      "SELECT COUNT(*) AS n FROM comprobantes WHERE condicion_pago_id=?",
-      [id],
-    );
     const enClientes = await one(
       "SELECT COUNT(*) AS n FROM clientes WHERE condicion_pago_id=?",
       [id],
@@ -3561,12 +3585,8 @@ export async function handleCaja(
     if (Number(enClientes?.n || 0) > 0) {
       await run("UPDATE clientes SET condicion_pago_id=NULL WHERE condicion_pago_id=?", [id]);
     }
-    if (Number(enUso?.n || 0) > 0) {
-      // Las facturas viejas siguen mostrando el nombre; deja de aparecer en listas y al facturar.
-      await run("UPDATE condiciones_pago SET activo=0, borrado=1 WHERE id=?", [id]);
-      return json({ ok: true, borrada: true });
-    }
-    await run("DELETE FROM condiciones_pago WHERE id=?", [id]);
+    // Baja lógica: deja de aparecer al facturar, pero queda en facturas viejas y en el filtro de Ventas.
+    await run("UPDATE condiciones_pago SET activo=0, borrado=1 WHERE id=?", [id]);
     return json({ ok: true, borrada: true });
   }
 
