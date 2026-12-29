@@ -1,0 +1,226 @@
+[
+  {
+    "version": "6.0",
+    "fecha": "2026-12-29",
+    "titulo": "Novedades, razón social y FC Mostrador",
+    "cambios": [
+      "Inicio: nuevo botón «Novedades» con el historial de cambios de cada versión. Al entrar después de una actualización, el panel se abre solo una vez para cada administrador.",
+      "Clientes: nuevo campo «Razón social», separado del nombre. Si está cargada, es la que sale en las facturas y comprobantes. La búsqueda por nombre también la encuentra.",
+      "Cobrar: nuevo botón «FC Mostrador» para facturar con CAE a clientes esporádicos. Se completan razón social, CUIT, condición de IVA y domicilio, y esos datos quedan solo en la factura, sin dar de alta al cliente.",
+      "Artículos: nuevo campo de precio. Al facturar o cargar una compra, el precio del artículo se completa solo.",
+      "Impresión: cada comprobante sale en una sola hoja A4, con más margen blanco alrededor del recuadro de la factura."
+    ]
+  },
+  {
+    "version": "5.9",
+    "fecha": "2026-12-24",
+    "titulo": "Búsqueda de clientes por campo",
+    "cambios": [
+      "Clientes: ahora se elige si buscar por Código, por Nombre o por CUIT, y el resultado filtra solo ese dato."
+    ]
+  },
+  {
+    "version": "5.8",
+    "fecha": "2026-12-24",
+    "titulo": "Artículos y Libro de IVA unificado",
+    "cambios": [
+      "Catálogo → Artículos: se pueden crear, editar y eliminar artículos, cada uno con su código de facturación.",
+      "Al crear un artículo se elige si es simple o un tubo con trazabilidad.",
+      "Nuevos «Artículos proveedor», que solo se usan al cargar facturas de compra.",
+      "Libro de IVA: el resumen queda unificado por condición frente al IVA, sin separar contado y cuenta corriente."
+    ]
+  },
+  {
+    "version": "5.7",
+    "fecha": "2026-12-24",
+    "titulo": "Factura de compra con detalle",
+    "cambios": [
+      "Proveedores: cada uno tiene su código, y en la factura de compra se carga escribiendo el código y Enter.",
+      "La factura de compra tiene detalle de artículos, letra A/B/C e IVA por alícuota.",
+      "Si el proveedor es una planta, se registran los tubos llenos que llegan y los vacíos que se entregan.",
+      "La lista de proveedores quedó actualizada según la planilla vigente."
+    ]
+  },
+  {
+    "version": "5.6",
+    "fecha": "2026-12-24",
+    "titulo": "Catálogo reorganizado",
+    "cambios": [
+      "Catálogo: nueva vista general y menú ordenado por Productos, Clientes y proveedores, y Ajustes.",
+      "Proveedores separados en proveedores de compra y plantas de carga.",
+      "Desde la ficha de cada proveedor se puede cambiar si es de compra o planta."
+    ]
+  },
+  {
+    "version": "5.5",
+    "fecha": "2026-12-24",
+    "titulo": "Proveedores con CUIT",
+    "cambios": [
+      "Se cargaron los proveedores de compra con su CUIT.",
+      "En factura y orden de compra se puede buscar el proveedor por nombre o CUIT."
+    ]
+  },
+  {
+    "version": "5.4",
+    "fecha": "2026-12-24",
+    "titulo": "Informes del Libro de IVA",
+    "cambios": [
+      "Libro de IVA: informe detallado y resumido de facturas A/B/C y notas de crédito, en pantalla y en PDF."
+    ]
+  },
+  {
+    "version": "5.3",
+    "fecha": "2026-12-24",
+    "titulo": "IVA por artículo",
+    "cambios": [
+      "Cada artículo puede tener su propia alícuota de IVA (10,5%, 21%, 27%), con desglose en ARCA, en la factura impresa y en el Libro de IVA.",
+      "Facturar: carga más rápida del cliente por código.",
+      "Los artículos de gas y envase, como el oxígeno, entran al detalle de la factura."
+    ]
+  },
+  {
+    "version": "5.2",
+    "fecha": "2026-12-23",
+    "titulo": "Historial de ventas y remitos",
+    "cambios": [
+      "Ventas: filtro por punto de venta y colores para cuenta corriente y recibos.",
+      "Cobrar: botones «Remito a cliente» y «Presupuesto a cliente»."
+    ]
+  },
+  {
+    "version": "5.1",
+    "fecha": "2026-12-23",
+    "titulo": "Cuenta corriente en Cobrar",
+    "cambios": [
+      "Cobrar: se puede dejar una venta en cuenta corriente.",
+      "Remitos y presupuestos pueden salir a nombre de un cliente.",
+      "Las condiciones de pago se pueden borrar siempre."
+    ]
+  },
+  {
+    "version": "5.0",
+    "fecha": "2026-12-22",
+    "titulo": "Punto de venta según el cliente",
+    "cambios": [
+      "La factura usa el punto de venta de la ficha del cliente: medicinal por su punto y el resto por el industrial."
+    ]
+  },
+  {
+    "version": "4.9",
+    "fecha": "2026-12-22",
+    "titulo": "Factura medicinal",
+    "cambios": [
+      "Logo verde en la factura medicinal y recuadros con más espacio.",
+      "El botón Volver sale de la factura a la pantalla anterior."
+    ]
+  },
+  {
+    "version": "4.8",
+    "fecha": "2026-12-17",
+    "titulo": "Reguladores, hora y Excel",
+    "cambios": [
+      "Códigos de facturación para los reguladores.",
+      "Hora de Argentina en los comprobantes.",
+      "Ajuste de márgenes de impresión, mejoras en Excel y filtro de presupuestos en Ventas."
+    ]
+  },
+  {
+    "version": "4.4",
+    "fecha": "2026-12-17",
+    "titulo": "Datos del membrete",
+    "cambios": [
+      "Se actualizaron teléfono/WhatsApp, web y mail del membrete de los comprobantes."
+    ]
+  },
+  {
+    "version": "4.3",
+    "fecha": "2026-12-17",
+    "titulo": "Impresión A4",
+    "cambios": [
+      "Correcciones de impresión de comprobantes para evitar recortes."
+    ]
+  },
+  {
+    "version": "4.2",
+    "fecha": "2026-12-17",
+    "titulo": "Presupuestos",
+    "cambios": [
+      "Cobrar: botón para generar presupuestos."
+    ]
+  },
+  {
+    "version": "4.1",
+    "fecha": "2026-12-17",
+    "titulo": "Configuración de caja",
+    "cambios": [
+      "Configuración de caja ordenada y medios de pago editables.",
+      "La carga mínima de gases se puede elegir con un clic.",
+      "Si a un cliente le falta condición de pago o tipo de factura, se completa al facturar."
+    ]
+  },
+  {
+    "version": "4.0",
+    "fecha": "2026-12-16",
+    "titulo": "Órdenes de servicio",
+    "cambios": [
+      "Órdenes de servicio para reparto.",
+      "Precio de carga mínima para los gases.",
+      "Las ventas de contado no generan deuda.",
+      "Búsqueda de clientes por CUIT en Cobrar."
+    ]
+  },
+  {
+    "version": "3.9",
+    "fecha": "2026-12-14",
+    "titulo": "Descarga de PDF",
+    "cambios": [
+      "Las facturas se pueden descargar como archivo PDF."
+    ]
+  },
+  {
+    "version": "3.8",
+    "fecha": "2026-12-12",
+    "titulo": "Compras, permisos y web",
+    "cambios": [
+      "Compras reorganizado: menú, historial, notas de crédito y débito, y órdenes de pago.",
+      "Usuarios con permisos por función.",
+      "Exportación del Libro de IVA para ARCA.",
+      "Estadísticas de visitas de la web pública."
+    ]
+  },
+  {
+    "version": "3.7",
+    "fecha": "2026-12-11",
+    "titulo": "Factura medicinal en verde",
+    "cambios": [
+      "La factura medicinal se imprime en verde.",
+      "Ubicación de reparto más silenciosa."
+    ]
+  },
+  {
+    "version": "3.6",
+    "fecha": "2026-12-11",
+    "titulo": "Reparto y empleados",
+    "cambios": [
+      "Arreglos en empleados y en el armado y edición del reparto.",
+      "Navegación más rápida.",
+      "Informes dentro de Administración; el chofer solo ve su reparto del día."
+    ]
+  },
+  {
+    "version": "3.2",
+    "fecha": "2026-12-07",
+    "titulo": "Postulaciones",
+    "cambios": [
+      "Página pública para trabajar en Gasonor y seguimiento de candidatos."
+    ]
+  },
+  {
+    "version": "3.1",
+    "fecha": "2026-12-07",
+    "titulo": "Clientes medicinales e industriales",
+    "cambios": [
+      "Cada cliente tiene actividad industrial o medicinal, y factura por el punto de venta que corresponde."
+    ]
+  }
+]

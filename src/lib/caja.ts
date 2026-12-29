@@ -94,6 +94,9 @@ export async function ensureCaja() {
   try {
     await run("ALTER TABLE precios_caja ADD COLUMN precio_minimo REAL NOT NULL DEFAULT 0");
   } catch { /* ya existe */ }
+  for (const col of ["mostrador_direccion", "mostrador_localidad", "mostrador_provincia", "mostrador_telefono", "mostrador_iva", "mostrador_rubro"]) {
+    try { await run(`ALTER TABLE comprobantes ADD COLUMN ${col} TEXT`); } catch { /* ya existe */ }
+  }
   for (const [gas, minimo] of Object.entries(PRECIOS_MINIMOS_GAS)) {
     try {
       await run(
@@ -368,6 +371,9 @@ export async function ensureCaja() {
   )`);
   try { await run("ALTER TABLE condiciones_pago ADD COLUMN borrado INTEGER NOT NULL DEFAULT 0"); } catch { /* ok */ }
   try { await run("ALTER TABLE comprobantes ADD COLUMN iva_detalle TEXT"); } catch { /* ok */ }
+  for (const col of ["mostrador_direccion", "mostrador_localidad", "mostrador_provincia", "mostrador_telefono", "mostrador_iva", "mostrador_rubro"]) {
+    try { await run(`ALTER TABLE comprobantes ADD COLUMN ${col} TEXT`); } catch { /* ok */ }
+  }
   try { await run("ALTER TABLE comprobante_items ADD COLUMN iva_alicuota REAL"); } catch { /* ok */ }
   try { await run("ALTER TABLE articulos ADD COLUMN iva_alicuota REAL"); } catch { /* ok */ }
   const nCond = await one("SELECT COUNT(*) AS n FROM condiciones_pago");
@@ -491,6 +497,49 @@ function claveFacturaTipo(facturaTipo: string) {
   if (t === "b") return "b";
   if (t === "x") return "x";
   return t;
+}
+
+/** Nombre fiscal para comprobantes: razón social si está cargada, si no el nombre. */
+function nombreFiscal(cli: Record<string, unknown>) {
+  return String(cli.razon_social || "").trim() || String(cli.nombre || "");
+}
+
+type ClienteMostrador = {
+  razon_social: string;
+  cuit: string;
+  factura_tipo: string;
+  direccion: string;
+  localidad: string;
+  provincia: string;
+  telefono: string;
+  rubro: string;
+};
+
+function leerClienteMostrador(raw: unknown): ClienteMostrador | string | null {
+  if (!raw || typeof raw !== "object") return null;
+  const d = raw as Record<string, unknown>;
+  const txt = (k: string) => String(d[k] ?? "").trim();
+  const razon_social = txt("razon_social").toUpperCase();
+  if (!razon_social) return "FC Mostrador: falta la razón social.";
+  const factura_tipo = txt("factura_tipo").toLowerCase();
+  if (!["ri", "c", "exento", "b"].includes(factura_tipo)) return "FC Mostrador: elegí la condición de IVA.";
+  const cuit = txt("cuit").replace(/\D/g, "");
+  if (factura_tipo !== "b" && cuit.length !== 11) return "FC Mostrador: el CUIT tiene que tener 11 números.";
+  if (cuit && cuit.length !== 11 && cuit.length !== 7 && cuit.length !== 8) {
+    return "FC Mostrador: ingresá un CUIT de 11 números o un DNI.";
+  }
+  const direccion = txt("direccion");
+  if (!direccion) return "FC Mostrador: falta el domicilio.";
+  return {
+    razon_social,
+    cuit,
+    factura_tipo,
+    direccion,
+    localidad: txt("localidad"),
+    provincia: txt("provincia"),
+    telefono: txt("telefono"),
+    rubro: rubroCliente(d.rubro),
+  };
 }
 
 function rubroCliente(valor: unknown) {
@@ -1321,7 +1370,7 @@ export async function handleCaja(
         c.id AS comprobante_id, c.tipo AS comprobante_tipo, c.cae AS comprobante_cae,
         c.numero_txt AS comprobante_numero, c.estado AS comprobante_estado,
         c.saldo AS comprobante_saldo, c.asoc_id AS comprobante_asoc,
-        c.punto_venta_afip AS comprobante_pto, cl.rubro AS cliente_rubro,
+        c.punto_venta_afip AS comprobante_pto, COALESCE(cl.rubro, c.mostrador_rubro) AS cliente_rubro,
         (SELECT COUNT(*) FROM comprobantes n WHERE n.asoc_id=c.id AND n.tipo LIKE 'nota_credito%') AS nc_count
       FROM ventas_caja v
       LEFT JOIN usuarios u ON u.id=v.usuario_id
@@ -2033,7 +2082,7 @@ export async function handleCaja(
     if (clienteId) {
       const cli = await one("SELECT * FROM clientes WHERE id=? AND activo=1", [clienteId]);
       if (!cli) return err("Cliente inválido.");
-      clienteNombre = String(cli.nombre || clienteNombre || "");
+      clienteNombre = String(nombreFiscal(cli) || clienteNombre || "");
       clienteCuit = String(cli.cuit || clienteCuit || "");
     }
     if (!clienteNombre) clienteNombre = "A confirmar";
@@ -2266,8 +2315,19 @@ export async function handleCaja(
     const nuevo = data.cliente_nuevo && typeof data.cliente_nuevo === "object"
       ? (data.cliente_nuevo as Record<string, unknown>)
       : null;
-    const clienteElegido = Boolean(nuevo || Number(data.cliente_id));
-    if (nuevo) {
+    const mostradorIn = tipo !== "salida" ? leerClienteMostrador(data.cliente_mostrador) : null;
+    if (typeof mostradorIn === "string") return err(mostradorIn);
+    const mostrador = mostradorIn;
+    const clienteElegido = !mostrador && Boolean(nuevo || Number(data.cliente_id));
+    if (mostrador) {
+      if (["cuenta_corriente", "cuenta", "cc"].includes(normalizarMedio(data.medio_pago, tipo))) {
+        return err("FC Mostrador es de contado: elegí otro medio de pago.");
+      }
+      cliente_nombre = mostrador.razon_social;
+      cliente_cuit = mostrador.cuit;
+      clienteFacturaTipo = mostrador.factura_tipo;
+      clienteRubro = mostrador.rubro;
+    } else if (nuevo) {
       const created = await crearClienteCaja(nuevo);
       if (created.error) return err(created.error);
       const cli = created.cliente;
@@ -2282,19 +2342,19 @@ export async function handleCaja(
         const cli = await one("SELECT * FROM clientes WHERE id=? AND activo=1", [cid]);
         if (!cli) return err("Elegí el cliente o cargá uno nuevo.");
         cliente_id = Number(cli.id);
-        cliente_nombre = String(cli.nombre || "");
+        cliente_nombre = nombreFiscal(cli);
         cliente_cuit = String(cli.cuit || "");
         clienteFacturaTipo = String(cli.factura_tipo || "");
         clienteRubro = rubroCliente(cli.rubro);
       }
     }
     // Override de letra A/B/C confirmada en el popup de Caja
-    if (data.factura_tipo != null && String(data.factura_tipo).trim()) {
+    if (!mostrador && data.factura_tipo != null && String(data.factura_tipo).trim()) {
       clienteFacturaTipo = String(data.factura_tipo).trim().toLowerCase();
     }
 
-    const fiscal = String(data.fiscal || "").trim().toLowerCase();
-    let docPedido = String(data.tipo_cbte || data.doc || data.cbte || "").trim().toLowerCase();
+    const fiscal = mostrador ? "afip" : String(data.fiscal || "").trim().toLowerCase();
+    let docPedido = mostrador ? "factura" : String(data.tipo_cbte || data.doc || data.cbte || "").trim().toLowerCase();
     const marcaFiscal = ["afip", "blanco", "blanca"].includes(fiscal);
     const esX = docPedido === "factura_x" || docPedido === "x";
     const pideFactura = !esX && (
@@ -2305,7 +2365,7 @@ export async function handleCaja(
       if (!pideFactura) docPedido = "factura";
     }
     const fiscalBlanco = facturar && tipo !== "salida" && !esX && (marcaFiscal || pideFactura);
-    if (fiscalBlanco && !cliente_id) {
+    if (fiscalBlanco && !cliente_id && !mostrador) {
       const cf = await clienteConsumidorFinal();
       if (cf) {
         cliente_id = Number(cf.id);
@@ -2429,7 +2489,7 @@ export async function handleCaja(
     }
     let comprobanteOut: Record<string, unknown> | null = null;
     if (tipo !== "salida") {
-      if (!cliente_id) {
+      if (!cliente_id && !mostrador) {
         const cf = await clienteConsumidorFinal();
         if (cf) {
           cliente_id = Number(cf.id);
@@ -2496,6 +2556,15 @@ export async function handleCaja(
         })),
         afip: afipComp,
       });
+      if (mostrador && comprobanteOut) {
+        await run(
+          `UPDATE comprobantes SET mostrador_direccion=?, mostrador_localidad=?, mostrador_provincia=?,
+             mostrador_telefono=?, mostrador_iva=?, mostrador_rubro=? WHERE id=?`,
+          [mostrador.direccion, mostrador.localidad, mostrador.provincia, mostrador.telefono,
+            mostrador.factura_tipo, mostrador.rubro, Number(comprobanteOut.id)],
+        );
+        comprobanteOut = await one("SELECT * FROM comprobantes WHERE id=?", [Number(comprobanteOut.id)]);
+      }
       if (afipComp && comprobanteOut) {
         try {
           await run(
@@ -2568,7 +2637,7 @@ export async function handleCaja(
       const cli = await one("SELECT * FROM clientes WHERE id=?", [cid]);
       if (!cli) return err("Cliente no encontrado.");
       cliente_id = Number(cli.id);
-      cliente_nombre = String(cli.nombre);
+      cliente_nombre = nombreFiscal(cli);
       cliente_cuit = String(cli.cuit || "");
     }
     if (facturar && !cliente_id && data.cliente_nuevo && typeof data.cliente_nuevo === "object") {
@@ -2578,7 +2647,10 @@ export async function handleCaja(
       cliente_nombre = String(created.cliente!.nombre);
       cliente_cuit = String(created.cliente!.cuit || "");
     }
-    if (facturar && !cliente_id) return err("Una venta para facturar necesita cliente.");
+    if (facturar && !cliente_id) {
+      const most = await one("SELECT mostrador_iva FROM comprobantes WHERE venta_caja_id=? AND IFNULL(mostrador_iva,'')!='' LIMIT 1", [vid]);
+      if (!most) return err("Una venta para facturar necesita cliente.");
+    }
     if (!facturar) estado = "no";
     let medio_pago = String(row.medio_pago || "efectivo");
     if ("medio_pago" in data) {
@@ -2692,7 +2764,7 @@ export async function handleCaja(
       const cli = await one("SELECT * FROM clientes WHERE id=?", [clienteId]);
       if (cli) {
         facturaTipo = String(cli.factura_tipo || "");
-        clienteNombre = String(cli.nombre || clienteNombre);
+        clienteNombre = String(nombreFiscal(cli) || clienteNombre);
         clienteCuit = String(cli.cuit || clienteCuit);
       }
     }
@@ -2952,7 +3024,7 @@ export async function handleCaja(
           pto: pv.pto,
           cliente: {
             cuit: String(cli.cuit || ""),
-            nombre: String(cli.nombre || ""),
+            nombre: nombreFiscal(cli),
             factura_tipo: String(cli.factura_tipo || ""),
           },
           fecha,
@@ -3018,7 +3090,7 @@ export async function handleCaja(
         neto, iva, iva_alicuota, iva_detalle
       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
-        tipo, numero, numeroTxt, fecha, clienteId, String(cli.nombre || ""), cli.cuit ? String(cli.cuit) : null,
+        tipo, numero, numeroTxt, fecha, clienteId, nombreFiscal(cli), cli.cuit ? String(cli.cuit) : null,
         estado, total, saldo, obs, null,
         cae, caeVto, puntoVentaAfip, tipoAfip,
         u.id, tnow, tnow,
@@ -3076,7 +3148,7 @@ export async function handleCaja(
           cae ? 1 : 0,
           cae ? "facturado" : "no",
           clienteId,
-          String(cli.nombre || ""),
+          nombreFiscal(cli),
           cli.cuit ? String(cli.cuit) : null,
           u.id,
           tnow,
@@ -3160,13 +3232,13 @@ export async function handleCaja(
       comprobante: {
         ...conLabel(comp),
         items,
-        cliente_direccion: cli?.direccion || "",
-        cliente_localidad: cli?.localidad || "",
-        cliente_provincia: cli?.provincia || "",
-        cliente_telefono: cli?.telefono || "",
-        cliente_codigo: cli?.codigo || "",
-        cliente_factura_tipo: cli?.factura_tipo || "",
-        cliente_rubro: cli?.rubro || "",
+        cliente_direccion: cli?.direccion || comp.mostrador_direccion || "",
+        cliente_localidad: cli?.localidad || comp.mostrador_localidad || "",
+        cliente_provincia: cli?.provincia || comp.mostrador_provincia || "",
+        cliente_telefono: cli?.telefono || comp.mostrador_telefono || "",
+        cliente_codigo: cli?.codigo || (comp.mostrador_iva ? "MOSTRADOR" : ""),
+        cliente_factura_tipo: cli?.factura_tipo || comp.mostrador_iva || "",
+        cliente_rubro: cli?.rubro || comp.mostrador_rubro || "",
         condicion: cond,
         usuario_nombre: usr?.nombre || "",
       },
@@ -3215,6 +3287,8 @@ export async function handleCaja(
     if (orig.cliente_id) {
       const cliFt = await one("SELECT factura_tipo FROM clientes WHERE id=?", [orig.cliente_id]);
       if (cliFt?.factura_tipo) facturaTipoCliente = String(cliFt.factura_tipo);
+    } else if (orig.mostrador_iva) {
+      facturaTipoCliente = String(orig.mostrador_iva);
     }
     const total = Math.round(itemsNc.reduce((s, it) => s + Number(it.subtotal || 0), 0) * 100) / 100;
     if (total <= 0) return err("La factura no tiene importe para acreditar.");
@@ -3311,6 +3385,14 @@ export async function handleCaja(
     );
     const nid = Number((ins as { lastInsertRowid?: number | bigint }).lastInsertRowid || 0);
     if (!nid) return err("No se pudo crear la nota de crédito.");
+    if (orig.mostrador_iva) {
+      await run(
+        `UPDATE comprobantes SET mostrador_direccion=?, mostrador_localidad=?, mostrador_provincia=?,
+           mostrador_telefono=?, mostrador_iva=?, mostrador_rubro=? WHERE id=?`,
+        [String(orig.mostrador_direccion || ""), String(orig.mostrador_localidad || ""), String(orig.mostrador_provincia || ""),
+          String(orig.mostrador_telefono || ""), String(orig.mostrador_iva), String(orig.mostrador_rubro || ""), nid],
+      );
+    }
     for (const it of itemsNc) {
       await run(
         `INSERT INTO comprobante_items (
@@ -3562,7 +3644,7 @@ export async function handleCaja(
         total, medio_pago, observaciones, usuario_id, creado_en
       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
-        numero, numeroTxt, fecha, hora, clienteId, String(cli.nombre || ""),
+        numero, numeroTxt, fecha, hora, clienteId, nombreFiscal(cli),
         cli.cuit ? String(cli.cuit) : null, total, medio,
         String(data.observaciones || "").trim(), u.id, tnow,
       ],

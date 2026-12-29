@@ -494,7 +494,7 @@ export async function informeIvaVentas(desde: string, hasta: string) {
     `SELECT c.id, c.tipo, c.numero, c.numero_txt, c.fecha, c.cliente_nombre, c.cliente_cuit,
             c.punto_venta_afip, c.tipo_afip, c.neto, c.iva, c.iva_alicuota, c.iva_detalle, c.total,
             c.estado, c.cae, c.saldo,
-            cl.factura_tipo AS cliente_factura_tipo, cl.rubro AS cliente_rubro,
+            COALESCE(cl.factura_tipo, c.mostrador_iva) AS cliente_factura_tipo, COALESCE(cl.rubro, c.mostrador_rubro) AS cliente_rubro,
             cp.genera_deuda AS cond_genera_deuda, cp.nombre AS cond_nombre,
             v.medio_pago AS venta_medio
      FROM comprobantes c

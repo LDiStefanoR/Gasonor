@@ -21,6 +21,16 @@ import { ensureEmpleo, handleEmpleo } from "./empleo";
 import { ensureEmpleados, handleEmpleados } from "./empleados";
 import { ensureWebAnalytics, handleWebAnalytics } from "./webAnalytics";
 import { ahora, hoy } from "./tiempo";
+import { APP_VERSION } from "./version";
+import novedades from "./novedades.json";
+
+type NovedadVersion = { version: string; fecha: string; titulo: string; cambios: string[] };
+
+function compararVersion(a: string, b: string) {
+  const [a1, a2] = a.split(".").map(Number);
+  const [b1, b2] = b.split(".").map(Number);
+  return (a1 - b1) || (a2 - b2);
+}
 
 const ESTADOS = ["vacio", "en_planta", "cargado", "en_cliente"] as const;
 const CAMPOS_REPARTO = ["direccion", "telefono", "localidad", "tubos"] as const;
@@ -88,6 +98,17 @@ function alicuotaArticulo(valor: unknown): number | null {
   if (!raw) return null;
   const n = Number(raw);
   return Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
+}
+
+/** Precio de lista del artículo. Vacío = sin precio; undefined = inválido. */
+function precioArticulo(valor: unknown): number | null | undefined {
+  if (typeof valor === "number") return Number.isFinite(valor) && valor >= 0 ? Math.round(valor * 100) / 100 : undefined;
+  let s = String(valor ?? "").trim().replace(/\s/g, "").replace(/\$/g, "");
+  if (!s) return null;
+  if (s.includes(",") && s.includes(".")) s = s.replace(/\./g, "").replace(",", ".");
+  else if (s.includes(",")) s = s.replace(",", ".");
+  const n = Number(s);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : undefined;
 }
 
 async function ensureComprasCols() {
@@ -346,7 +367,7 @@ async function fetchTubos(extra = "", args: (string | number | null)[] = []) {
   return all(
     `SELECT t.*, a.codigo AS articulo_codigo, a.descripcion AS articulo_descripcion,
             a.es_tubo AS articulo_es_tubo, a.codigo_proveedor AS articulo_codigo_proveedor,
-            a.grupo, a.capacidad, IFNULL(a.retener, 0) AS articulo_retener,
+            a.grupo, a.capacidad, IFNULL(a.retener, 0) AS articulo_retener, a.precio AS articulo_precio,
             c.nombre AS cliente_nombre, c.cuit AS cliente_cuit, p.nombre AS proveedor_nombre,
             COALESCE(NULLIF(TRIM(IFNULL(t.codigo_proveedor,'')), ''), a.codigo_proveedor) AS codigo_proveedor_mostrar,
             (SELECT COALESCE(m.creado_en, m.fecha) FROM movimientos m
@@ -630,6 +651,23 @@ async function handleApiInner(ctx: APIContext) {
     return json({ ok: true, config });
   }
 
+  if (key === "GET /api/novedades") {
+    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    const lista = (novedades as NovedadVersion[]).filter((n) => compararVersion(n.version, APP_VERSION) <= 0);
+    const ultima = lista[0]?.version || APP_VERSION;
+    const row = await one("SELECT novedades_vistas FROM usuarios WHERE id=?", [u!.id]);
+    const vista = String(row?.novedades_vistas || "");
+    return json({ ok: true, novedades: lista, ultima, vista, pendiente: lista.length > 0 && vista !== ultima });
+  }
+
+  if (key === "POST /api/novedades/vistas") {
+    if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    const lista = (novedades as NovedadVersion[]).filter((n) => compararVersion(n.version, APP_VERSION) <= 0);
+    const ultima = lista[0]?.version || APP_VERSION;
+    await run("UPDATE usuarios SET novedades_vistas=? WHERE id=?", [ultima, u!.id]);
+    return json({ ok: true, vista: ultima });
+  }
+
   if (key === "GET /api/resumen") {
     const counts: Record<string, number> = { vacio: 0, en_planta: 0, cargado: 0, en_cliente: 0 };
     for (const r of await all(
@@ -722,13 +760,15 @@ async function handleApiInner(ctx: APIContext) {
     const uso = String(data.uso || "") === "compra" ? "compra" : "venta";
     const es_tubo = uso === "venta" && [1, true, "1", "true", "tubo"].includes(data.es_tubo as never) ? 1 : 0;
     const propiedad = String(data.propiedad_default || "empresa") === "cliente" ? "cliente" : "empresa";
+    const precio = precioArticulo(data.precio);
+    if (precio === undefined) return err("El precio no es válido.");
     const previo = await one("SELECT id, activo FROM articulos WHERE codigo=?", [codigo]);
     if (previo && Number(previo.activo)) return err("Ya existe un artículo con ese código.");
     if (previo) await run("UPDATE articulos SET codigo=? WHERE id=?", [`${codigo}~baja${previo.id}`, Number(previo.id)]);
     try {
       const r = await run(
-        `INSERT INTO articulos (codigo, descripcion, activo, creado_en, es_tubo, grupo, capacidad, propiedad_default, codigo_proveedor, iva_alicuota, uso)
-         VALUES (?,?,1,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO articulos (codigo, descripcion, activo, creado_en, es_tubo, grupo, capacidad, propiedad_default, codigo_proveedor, iva_alicuota, uso, precio)
+         VALUES (?,?,1,?,?,?,?,?,?,?,?,?)`,
         [
           codigo,
           descripcion,
@@ -740,6 +780,7 @@ async function handleApiInner(ctx: APIContext) {
           String(data.codigo_proveedor || codigo).trim(),
           alicuotaArticulo(data.iva_alicuota),
           uso,
+          precio,
         ],
       );
       const art = await one("SELECT * FROM articulos WHERE id=?", [Number(r.lastInsertRowid)]);
@@ -769,9 +810,11 @@ async function handleApiInner(ctx: APIContext) {
       const n = await count("SELECT COUNT(*) AS n FROM tubos WHERE articulo_id=? AND activo=1", [aid]);
       if (n) return err(`Este artículo tiene ${n} tubo(s) con trazabilidad. Para que deje de ser tubo, primero pasalos a otro artículo o dalos de baja.`);
     }
+    const precio = data.precio === undefined ? (row.precio == null ? null : Number(row.precio)) : precioArticulo(data.precio);
+    if (precio === undefined) return err("El precio no es válido.");
     try {
       await run(
-        `UPDATE articulos SET codigo=?, descripcion=?, activo=?, es_tubo=?, grupo=?, capacidad=?, propiedad_default=?, codigo_proveedor=?, iva_alicuota=?, uso=? WHERE id=?`,
+        `UPDATE articulos SET codigo=?, descripcion=?, activo=?, es_tubo=?, grupo=?, capacidad=?, propiedad_default=?, codigo_proveedor=?, iva_alicuota=?, uso=?, precio=? WHERE id=?`,
         [
           codigo,
           descripcion,
@@ -783,6 +826,7 @@ async function handleApiInner(ctx: APIContext) {
           String(data.codigo_proveedor ?? row.codigo_proveedor ?? codigo).trim(),
           data.iva_alicuota === undefined ? (row.iva_alicuota ?? null) : alicuotaArticulo(data.iva_alicuota),
           uso,
+          precio,
           aid,
         ],
       );
@@ -823,8 +867,8 @@ async function handleApiInner(ctx: APIContext) {
     } else if (qq) {
       const like = `%${qq}%`;
       if (campo === "nombre") {
-        where.push("c.nombre LIKE ?");
-        args.push(like);
+        where.push("(c.nombre LIKE ? OR IFNULL(c.razon_social,'') LIKE ?)");
+        args.push(like, like);
       } else if (campo === "direccion") {
         where.push("(IFNULL(c.direccion,'') LIKE ? OR IFNULL(c.direccion_reparto,'') LIKE ? OR IFNULL(c.direccion_facturacion,'') LIKE ? OR IFNULL(c.localidad,'') LIKE ? OR IFNULL(c.provincia,'') LIKE ?)");
         args.push(like, like, like, like, like);
@@ -833,9 +877,9 @@ async function handleApiInner(ctx: APIContext) {
         args.push(`%${qq.replace(/\D/g, "")}%`);
       } else {
         where.push(
-          "(c.nombre LIKE ? OR IFNULL(c.codigo,'') LIKE ? OR IFNULL(c.localidad,'') LIKE ? OR IFNULL(c.cuit,'') LIKE ? OR IFNULL(c.direccion,'') LIKE ? OR IFNULL(c.direccion_facturacion,'') LIKE ? OR IFNULL(c.direccion_reparto,'') LIKE ?)",
+          "(c.nombre LIKE ? OR IFNULL(c.razon_social,'') LIKE ? OR IFNULL(c.codigo,'') LIKE ? OR IFNULL(c.localidad,'') LIKE ? OR IFNULL(c.cuit,'') LIKE ? OR IFNULL(c.direccion,'') LIKE ? OR IFNULL(c.direccion_facturacion,'') LIKE ? OR IFNULL(c.direccion_reparto,'') LIKE ?)",
         );
-        args.push(like, like, like, like, like, like, like);
+        args.push(like, like, like, like, like, like, like, like);
       }
     }
     const cuitQ = (q.get("cuit") || "").trim();
@@ -914,7 +958,7 @@ async function handleApiInner(ctx: APIContext) {
     }
     try {
       const r = await run(
-        "INSERT INTO clientes (codigo, nombre, direccion, telefono, cuit, factura_tipo, localidad, provincia, condicion_pago_id, notas, direccion_facturacion, direccion_reparto, rubro, activo, creado_en, creado_por) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)",
+        "INSERT INTO clientes (codigo, nombre, direccion, telefono, cuit, factura_tipo, localidad, provincia, condicion_pago_id, notas, direccion_facturacion, direccion_reparto, rubro, activo, creado_en, creado_por, razon_social) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
         [
           codigo,
           nombre,
@@ -931,6 +975,7 @@ async function handleApiInner(ctx: APIContext) {
           rubro,
           ahora(),
           u.id,
+          String(data.razon_social || "").trim().toUpperCase(),
         ],
       );
       return json({ ok: true, cliente: await one("SELECT * FROM clientes WHERE id=?", [Number(r.lastInsertRowid)]) });
@@ -1055,7 +1100,7 @@ async function handleApiInner(ctx: APIContext) {
     }
     const direccion = String(data.direccion_facturacion ?? data.direccion ?? row.direccion_facturacion ?? row.direccion ?? "").trim();
     await run(
-      `UPDATE clientes SET codigo=?, nombre=?, direccion=?, telefono=?, cuit=?, localidad=?, provincia=?, activo=?, factura_tipo=?, condicion_pago_id=?, notas=?, direccion_facturacion=?, direccion_reparto=?, rubro=? WHERE id=?`,
+      `UPDATE clientes SET codigo=?, nombre=?, direccion=?, telefono=?, cuit=?, localidad=?, provincia=?, activo=?, factura_tipo=?, condicion_pago_id=?, notas=?, direccion_facturacion=?, direccion_reparto=?, rubro=?, razon_social=? WHERE id=?`,
       [
         String(data.codigo ?? row.codigo ?? "").trim(),
         nombre,
@@ -1071,6 +1116,7 @@ async function handleApiInner(ctx: APIContext) {
         direccion,
         String(data.direccion_reparto ?? row.direccion_reparto ?? "").trim(),
         rubro,
+        String(data.razon_social ?? row.razon_social ?? "").trim().toUpperCase(),
         cid,
       ],
     );

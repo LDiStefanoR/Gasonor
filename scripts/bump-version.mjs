@@ -1,3 +1,4 @@
+import { execSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,4 +31,21 @@ export function versionApp() {
 }
 `,
 );
+const novPath = join(root, "src", "lib", "novedades.json");
+const novedades = JSON.parse(readFileSync(novPath, "utf8"));
+const ver = `${maj}.${min}`;
+if (!novedades.some((n) => n.version === ver)) {
+  let cambios = [];
+  try {
+    cambios = execSync("git log origin/main..HEAD --format=%s", { cwd: root, encoding: "utf8" })
+      .split("\n").map((s) => s.trim()).filter((s) => s && !/^Beta \d+\.\d+$/.test(s));
+  } catch { /* sin git */ }
+  novedades.unshift({
+    version: ver,
+    fecha: new Date().toISOString().slice(0, 10),
+    titulo: "Actualización del sistema",
+    cambios: cambios.length ? cambios : ["Mejoras y correcciones generales."],
+  });
+  writeFileSync(novPath, JSON.stringify(novedades, null, 2) + "\n");
+}
 process.stdout.write(label + "\n");
