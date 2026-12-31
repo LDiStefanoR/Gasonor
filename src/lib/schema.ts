@@ -139,7 +139,7 @@ CREATE INDEX IF NOT EXISTS idx_art_codprov ON articulos(codigo_proveedor);
 CREATE INDEX IF NOT EXISTS idx_mov_fecha ON movimientos(fecha);
 `;
 
-const SCHEMA_VER = "23";
+const SCHEMA_VER = "24";
 let ready = false;
 
 export async function ensureSchema() {
@@ -214,12 +214,14 @@ export async function ensureSchema() {
     "ALTER TABLE clientes ADD COLUMN razon_social TEXT",
     "ALTER TABLE usuarios ADD COLUMN novedades_vistas TEXT",
     "ALTER TABLE clientes ADD COLUMN codigo_postal TEXT",
+    "ALTER TABLE compras ADD COLUMN fecha_registro TEXT",
+    "ALTER TABLE compras ADD COLUMN impuestos_internos REAL",
   ]) {
     try {
       await run(col);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      if (!/duplicate column|already exists/i.test(msg)) throw e;
+      if (!/duplicate column|already exists|no such table/i.test(msg)) throw e;
     }
   }
   await run("UPDATE clientes SET rubro='industrial' WHERE rubro IS NULL OR TRIM(rubro)=''");
@@ -282,8 +284,18 @@ export async function ensureSchema() {
     "ALTER TABLE compras ADD COLUMN neto REAL",
     "ALTER TABLE compras ADD COLUMN iva REAL",
     "ALTER TABLE compras ADD COLUMN iva_detalle TEXT",
+    "ALTER TABLE compras ADD COLUMN fecha_registro TEXT",
+    "ALTER TABLE compras ADD COLUMN impuestos_internos REAL",
   ]) {
     try { await run(col); } catch { /* ok */ }
+  }
+  try {
+    await run(
+      `UPDATE compras SET fecha_registro = substr(creado_en, 1, 10)
+       WHERE IFNULL(TRIM(fecha_registro),'')='' AND IFNULL(TRIM(creado_en),'')!=''`,
+    );
+  } catch {
+    /* columnas nuevas */
   }
   await run(`CREATE TABLE IF NOT EXISTS compra_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

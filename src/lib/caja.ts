@@ -3741,5 +3741,297 @@ export async function handleCaja(
     });
   }
 
+  if (key === "GET /api/caja/deudas/saldos" || key === "GET /api/caja/deudas/saldos.xls" || key === "GET /api/caja/deudas/saldos.pdf") {
+    if (!puede(u, "admin", "cobrador")) return err("No tiene permiso para esta acción.", 403);
+    const hasta = parseFecha(q.get("hasta") || hoy());
+    const informe = await informeSaldosClientes(hasta);
+    if (key.endsWith(".xls")) {
+      const xml = excelSaldosClientes(informe);
+      return new Response(xml, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/vnd.ms-excel; charset=utf-8",
+          "Content-Disposition": `attachment; filename="saldos-clientes-${hasta}.xls"`,
+        },
+      });
+    }
+    if (key.endsWith(".pdf")) {
+      const pdf = pdfSaldosClientes(informe);
+      return new Response(pdf, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Disposition": `attachment; filename="saldos-clientes-${hasta}.pdf"`,
+        },
+      });
+    }
+    return json({ ok: true, ...informe });
+  }
+
   return err("Ruta no encontrada.", 404);
+}
+
+function r2(n: number) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function diasEntre(desde: string, hasta: string) {
+  const a = new Date(String(desde).slice(0, 10) + "T12:00:00").getTime();
+  const b = new Date(String(hasta).slice(0, 10) + "T12:00:00").getTime();
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+  return Math.max(0, Math.round((b - a) / 86400000));
+}
+
+function tramoAntiguedad(dias: number) {
+  if (dias <= 30) return "d0";
+  if (dias <= 60) return "d30";
+  if (dias <= 90) return "d60";
+  return "d90";
+}
+
+async function informeSaldosClientes(hasta: string) {
+  const docs = await all(
+    `SELECT c.id, c.cliente_id, c.tipo, c.numero_txt, c.fecha, c.fecha_vencimiento, c.total, c.saldo,
+            c.cliente_nombre, c.cliente_cuit,
+            cl.codigo AS cliente_codigo, cl.nombre AS ficha_nombre, cl.razon_social, cl.cuit AS ficha_cuit
+     FROM comprobantes c
+     LEFT JOIN clientes cl ON cl.id=c.cliente_id
+     WHERE c.fecha<=?
+       AND (c.tipo LIKE 'factura%' OR c.tipo='remito_interno' OR c.tipo LIKE 'nota_debito%')
+     ORDER BY c.fecha, c.id`,
+    [hasta],
+  );
+  const cobradoHasta = await all(
+    `SELECT a.comprobante_id, COALESCE(SUM(a.monto),0) AS monto
+     FROM cobro_aplicaciones a
+     JOIN cobros g ON g.id=a.cobro_id
+     WHERE g.fecha<=?
+     GROUP BY a.comprobante_id`,
+    [hasta],
+  );
+  const cobradoTodo = await all(
+    `SELECT comprobante_id, COALESCE(SUM(monto),0) AS monto
+     FROM cobro_aplicaciones GROUP BY comprobante_id`,
+  );
+  const ncHasta = await all(
+    `SELECT asoc_id, COALESCE(SUM(total),0) AS monto
+     FROM comprobantes
+     WHERE tipo LIKE 'nota_credito%' AND asoc_id IS NOT NULL AND fecha<=?
+     GROUP BY asoc_id`,
+    [hasta],
+  );
+  const ncTodo = await all(
+    `SELECT asoc_id, COALESCE(SUM(total),0) AS monto
+     FROM comprobantes
+     WHERE tipo LIKE 'nota_credito%' AND asoc_id IS NOT NULL
+     GROUP BY asoc_id`,
+  );
+  const mapa = (rows: Record<string, unknown>[], idKey: string) => {
+    const m = new Map<number, number>();
+    for (const r of rows) m.set(Number(r[idKey]), Number(r.monto || 0));
+    return m;
+  };
+  const cobH = mapa(cobradoHasta, "comprobante_id");
+  const cobT = mapa(cobradoTodo, "comprobante_id");
+  const ncH = mapa(ncHasta, "asoc_id");
+  const ncT = mapa(ncTodo, "asoc_id");
+
+  const comprobantes: Array<Record<string, unknown>> = [];
+  for (const d of docs) {
+    const id = Number(d.id);
+    const original = r2(Number(d.saldo || 0) + (cobT.get(id) || 0) + (ncT.get(id) || 0));
+    if (original <= 0.009) continue;
+    const cobrado = r2(cobH.get(id) || 0);
+    const notas = r2(ncH.get(id) || 0);
+    const saldo = r2(original - cobrado - notas);
+    if (saldo <= 0.009) continue;
+    const fecha = String(d.fecha || "").slice(0, 10);
+    const vence = String(d.fecha_vencimiento || fecha).slice(0, 10);
+    const dias = diasEntre(fecha, hasta);
+    const diasVto = diasEntre(vence, hasta);
+    comprobantes.push({
+      id,
+      cliente_id: d.cliente_id,
+      codigo: String(d.cliente_codigo || ""),
+      cliente: String(d.razon_social || d.ficha_nombre || d.cliente_nombre || ""),
+      cuit: String(d.ficha_cuit || d.cliente_cuit || ""),
+      tipo: String(d.tipo || ""),
+      tipo_label: LABELS_CBTE[String(d.tipo || "")] || String(d.tipo || ""),
+      numero: String(d.numero_txt || ""),
+      fecha,
+      vencimiento: vence,
+      total: r2(Number(d.total || 0)),
+      original,
+      cobrado,
+      notas_credito: notas,
+      saldo,
+      dias,
+      vencido: vence < hasta,
+      dias_vencido: vence < hasta ? diasVto : 0,
+      tramo: tramoAntiguedad(dias),
+    });
+  }
+
+  const porCliente = new Map<number, Record<string, unknown>>();
+  for (const c of comprobantes) {
+    const id = Number(c.cliente_id || 0);
+    const prev = porCliente.get(id) || {
+      cliente_id: id,
+      codigo: c.codigo,
+      cliente: c.cliente,
+      cuit: c.cuit,
+      n_comprobantes: 0,
+      saldo: 0,
+      desde: c.fecha,
+      d0: 0,
+      d30: 0,
+      d60: 0,
+      d90: 0,
+      vencido: 0,
+    };
+    prev.n_comprobantes = Number(prev.n_comprobantes || 0) + 1;
+    prev.saldo = r2(Number(prev.saldo || 0) + Number(c.saldo || 0));
+    if (String(c.fecha) < String(prev.desde || c.fecha)) prev.desde = c.fecha;
+    const tramo = String(c.tramo || "d0");
+    prev[tramo] = r2(Number(prev[tramo] || 0) + Number(c.saldo || 0));
+    if (c.vencido) prev.vencido = r2(Number(prev.vencido || 0) + Number(c.saldo || 0));
+    porCliente.set(id, prev);
+  }
+  const clientes = [...porCliente.values()]
+    .map((c) => ({ ...c, dias: diasEntre(String(c.desde || hasta), hasta) }))
+    .sort((a, b) => Number(b.saldo || 0) - Number(a.saldo || 0));
+
+  const total = r2(clientes.reduce((s, c) => s + Number(c.saldo || 0), 0));
+  const vencido = r2(clientes.reduce((s, c) => s + Number(c.vencido || 0), 0));
+  return {
+    hasta,
+    total,
+    vencido,
+    n_clientes: clientes.length,
+    n_comprobantes: comprobantes.length,
+    clientes,
+    comprobantes,
+    antiguedad: {
+      d0: r2(clientes.reduce((s, c) => s + Number(c.d0 || 0), 0)),
+      d30: r2(clientes.reduce((s, c) => s + Number(c.d30 || 0), 0)),
+      d60: r2(clientes.reduce((s, c) => s + Number(c.d60 || 0), 0)),
+      d90: r2(clientes.reduce((s, c) => s + Number(c.d90 || 0), 0)),
+    },
+  };
+}
+
+function xmlEsc(v: unknown) {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function excelSaldosClientes(inf: Awaited<ReturnType<typeof informeSaldosClientes>>) {
+  const celda = (v: unknown) => {
+    if (typeof v === "number" && Number.isFinite(v)) return `<Cell><Data ss:Type="Number">${v}</Data></Cell>`;
+    return `<Cell><Data ss:Type="String">${xmlEsc(v)}</Data></Cell>`;
+  };
+  const fila = (vals: unknown[]) => `<Row>${vals.map(celda).join("")}</Row>`;
+  const hoja = (nombre: string, filas: unknown[][]) =>
+    `<Worksheet ss:Name="${xmlEsc(nombre)}"><Table>${filas.map(fila).join("")}</Table></Worksheet>`;
+  const fechaTxt = String(inf.hasta).split("-").reverse().join("/");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ ${hoja("Saldos", [
+   ["Saldos de clientes al " + fechaTxt],
+   ["Total", inf.total, "Clientes", inf.n_clientes, "Comprobantes", inf.n_comprobantes, "Vencido", inf.vencido],
+   [],
+   ["Código", "Cliente", "CUIT", "Comprobantes", "Desde", "Días", "Saldo", "Vencido", "0 a 30", "31 a 60", "61 a 90", "Más de 90"],
+   ...inf.clientes.map((c) => [c.codigo, c.cliente, c.cuit, c.n_comprobantes, c.desde, c.dias, c.saldo, c.vencido, c.d0, c.d30, c.d60, c.d90]),
+ ])}
+ ${hoja("Comprobantes", [
+   ["Comprobantes pendientes al " + fechaTxt],
+   ["Código", "Cliente", "CUIT", "Tipo", "Número", "Fecha", "Vencimiento", "Total", "Cobrado", "NC", "Saldo", "Días", "Vencido"],
+   ...inf.comprobantes.map((c) => [c.codigo, c.cliente, c.cuit, c.tipo_label, c.numero, c.fecha, c.vencimiento, c.total, c.cobrado, c.notas_credito, c.saldo, c.dias, c.vencido ? "Sí" : "No"]),
+ ])}
+ ${hoja("Para el estudio", [
+   ["Listado para el estudio contable al " + fechaTxt],
+   ["Código", "Cliente", "CUIT", "Saldo", "Comprobantes pendientes"],
+   ...inf.clientes.map((c) => [
+     c.codigo,
+     c.cliente,
+     c.cuit,
+     c.saldo,
+     inf.comprobantes.filter((x) => Number(x.cliente_id) === Number(c.cliente_id)).map((x) => `${x.tipo_label} ${x.numero} ${x.fecha} $${x.saldo}`).join(" | "),
+   ]),
+ ])}
+</Workbook>`;
+}
+
+function pdfTexto(v: unknown) {
+  return String(v ?? "")
+    .replace(/\\/g, "\\\\")
+    .replace(/\(/g, "\\(")
+    .replace(/\)/g, "\\)")
+    .replace(/[^\x20-\x7E\xA0-\xFF]/g, "?");
+}
+
+function pdfSaldosClientes(inf: Awaited<ReturnType<typeof informeSaldosClientes>>) {
+  const fechaTxt = String(inf.hasta).split("-").reverse().join("/");
+  const money = (n: unknown) => Number(n || 0).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const lineas: string[] = [];
+  const add = (s: string) => lineas.push(s);
+  add(`Gasonor SRL - Saldos de clientes al ${fechaTxt}`);
+  add(`Total adeudado: $ ${money(inf.total)}    Clientes: ${inf.n_clientes}    Comprobantes: ${inf.n_comprobantes}    Vencido: $ ${money(inf.vencido)}`);
+  add(`Antiguedad: 0-30 $ ${money(inf.antiguedad.d0)}   31-60 $ ${money(inf.antiguedad.d30)}   61-90 $ ${money(inf.antiguedad.d60)}   +90 $ ${money(inf.antiguedad.d90)}`);
+  add("");
+  add("SALDOS POR CLIENTE");
+  add("Codigo  Cliente                          CUIT            Comp.  Desde       Dias      Saldo");
+  for (const c of inf.clientes) {
+    add(
+      `${String(c.codigo || "").padEnd(7).slice(0, 7)} ${String(c.cliente || "").padEnd(32).slice(0, 32)} ${String(c.cuit || "").padEnd(15).slice(0, 15)} ${String(c.n_comprobantes).padStart(5)}  ${String(c.desde || "").split("-").reverse().join("/")}  ${String(c.dias).padStart(4)}  ${money(c.saldo).padStart(12)}`,
+    );
+  }
+  add("");
+  add("COMPROBANTES PENDIENTES");
+  add("Cliente                          Comprobante              Fecha       Vence       Saldo");
+  for (const c of inf.comprobantes) {
+    add(
+      `${String(c.cliente || "").padEnd(32).slice(0, 32)} ${`${c.tipo_label} ${c.numero}`.padEnd(24).slice(0, 24)} ${String(c.fecha || "").split("-").reverse().join("/")}  ${String(c.vencimiento || "").split("-").reverse().join("/")}  ${money(c.saldo).padStart(12)}${c.vencido ? "  vencido" : ""}`,
+    );
+  }
+  if (!inf.clientes.length) add("No hay saldos pendientes a esa fecha.");
+
+  const porPagina = 48;
+  const paginas: string[][] = [];
+  for (let i = 0; i < lineas.length; i += porPagina) paginas.push(lineas.slice(i, i + porPagina));
+  if (!paginas.length) paginas.push(["Sin datos"]);
+
+  const objs: string[] = [];
+  objs.push("<< /Type /Catalog /Pages 2 0 R >>");
+  const kids = paginas.map((_, i) => `${3 + i * 2} 0 R`).join(" ");
+  objs.push(`<< /Type /Pages /Kids [${kids}] /Count ${paginas.length} >>`);
+  paginas.forEach((pag, i) => {
+    const contentId = 4 + i * 2;
+    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents ${contentId} 0 R /Resources << /Font << /F1 ${3 + paginas.length * 2} 0 R >> >> >>`);
+    const cmds = ["BT", "/F1 9 Tf", "40 800 Td", "12 TL"];
+    pag.forEach((ln, idx) => {
+      cmds.push(`${idx ? "T* " : ""}(${pdfTexto(ln)}) Tj`);
+    });
+    cmds.push("ET");
+    const stream = cmds.join("\n");
+    objs.push(`<< /Length ${Buffer.byteLength(stream, "latin1")} >>\nstream\n${stream}\nendstream`);
+  });
+  objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>");
+
+  let out = "%PDF-1.4\n";
+  const offsets = [0];
+  objs.forEach((obj, i) => {
+    offsets.push(Buffer.byteLength(out, "latin1"));
+    out += `${i + 1} 0 obj\n${obj}\nendobj\n`;
+  });
+  const xref = Buffer.byteLength(out, "latin1");
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i < offsets.length; i++) out += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return Buffer.from(out, "latin1");
 }

@@ -7097,8 +7097,9 @@ async function vistaRepartoNuevo(editId) {
     }
     try {
       const data = await api("/api/clientes?codigo_exacto=" + encodeURIComponent(cod));
-      const lista = data.clientes || [];
-      if (!lista.length) {
+      const hit = elegirClientePorCodigo(data.clientes, cod);
+      if (hit.error) { toast(hit.error, true); return; }
+      if (!hit.cli) {
         toast("No hay cliente con ese código. F4 para buscar o usá un nombre genérico.", true);
         borrador.registrado = false;
         borrador.cliente_id = 0;
@@ -7107,7 +7108,7 @@ async function vistaRepartoNuevo(editId) {
         $("#rep-cli-nom")?.focus();
         return;
       }
-      aplicarCliente(lista[0]);
+      aplicarCliente(hit.cli);
     } catch (e) { toast(e.message, true); }
   };
 
@@ -7604,6 +7605,18 @@ function htmlCampoCuit(valor = "", extra = "") {
     </div>`;
 }
 
+/** Si hay un código igual, ese gana. Si no, 16 encuentra 016. 118 y 0118 siguen siendo clientes distintos. */
+function elegirClientePorCodigo(lista, cod) {
+  const q = String(cod || "").trim().toLowerCase();
+  const rows = lista || [];
+  const exactos = rows.filter((c) => String(c.codigo || "").trim().toLowerCase() === q);
+  if (exactos.length === 1) return { cli: exactos[0] };
+  if (exactos.length > 1) return { error: "Hay más de un cliente con ese código. Elegilo con F4." };
+  if (rows.length === 1) return { cli: rows[0] };
+  if (rows.length > 1) return { error: "Hay más de un cliente con un código parecido. Escribilo completo o elegilo con F4." };
+  return {};
+}
+
 function htmlCamposCliente(c = {}, conds = [], opts = {}) {
   const nNotas = Number(c.notas_count || 0);
   const dirF = c.direccion_facturacion || c.direccion || "";
@@ -7615,7 +7628,10 @@ function htmlCamposCliente(c = {}, conds = [], opts = {}) {
       <input name="razon_social" value="${esc(c.razon_social || "")}" placeholder="Vacío = igual al nombre" autocomplete="off">
       <small class="lead">Es la que sale en la factura. Completala si es distinta del nombre.</small>
     </div>
-    <div class="field"><label>Código</label><input name="codigo" value="${esc(c.codigo || "")}" placeholder="Vacío = el siguiente"></div>
+    <div class="field"><label>Código</label>
+      <input name="codigo" class="mono" value="${esc(c.codigo || "")}" placeholder="Vacío = el siguiente" autocomplete="off" spellcheck="false">
+      <small class="lead">Se guarda con los ceros de adelante. 016 y 16 no son el mismo código.</small>
+    </div>
     <div class="field"><label>Teléfono</label><input name="telefono" value="${esc(c.telefono || "")}"></div>
     <div class="field full"><label>Dirección de facturación</label>
       <input name="direccion_facturacion" value="${esc(dirF)}" required autocomplete="street-address">
@@ -7856,10 +7872,22 @@ function vincularCodigoPostal(form) {
   inp.addEventListener("cp-externo", () => { ultimo = String(inp.value || "").trim().toUpperCase(); pedido++; limpiar(); });
 }
 
+function vincularCodigoCliente(form) {
+  const cod = form?.elements?.namedItem("codigo");
+  const rubro = form?.elements?.namedItem("rubro");
+  if (!cod || !rubro) return;
+  const sync = () => {
+    if (String(cod.value || "").trim().startsWith("0")) rubro.value = "medicinal";
+  };
+  cod.addEventListener("input", sync);
+  cod.addEventListener("change", sync);
+}
+
 function vincularFichaCliente(form) {
   vincularPadronCuit(form);
   vincularNotaCliente(form);
   vincularCodigoPostal(form);
+  vincularCodigoCliente(form);
 }
 
 function ponerValorForm(form, name, valor) {
@@ -8750,11 +8778,9 @@ function abrirModalOrdenServicio(opts = {}) {
       if (!q) { toast("Poné el código o apretá F4", true); return; }
       try {
         const res = await api("/api/clientes?campo=codigo&q=" + encodeURIComponent(q));
-        const lista = res.clientes || [];
-        const exact = lista.find((c) => String(c.codigo || "").toLowerCase() === q.toLowerCase());
-        if (exact) { aplicarCli(exact); toast("Cliente encontrado"); return; }
-        if (lista.length === 1) { aplicarCli(lista[0]); toast("Cliente encontrado"); return; }
-        toast("No hay cliente con ese código. F4 para buscar.", true);
+        const hit = elegirClientePorCodigo(res.clientes, q);
+        if (hit.cli) { aplicarCli(hit.cli); toast("Cliente encontrado"); return; }
+        toast(hit.error || "No hay cliente con ese código. F4 para buscar.", true);
       } catch (err) { toast(err.message, true); }
     };
     const abrirF4 = () => {
@@ -10491,13 +10517,14 @@ async function confirmarCodigoClienteFacturar() {
   if (inp) { inp.dataset.buscando = "1"; inp.classList.add("buscando"); }
   try {
     const data = await api("/api/clientes?codigo_exacto=" + encodeURIComponent(cod), { label: "Buscando cliente" });
-    const lista = data.clientes || [];
+    const hit = elegirClientePorCodigo(data.clientes, cod);
     if (inp) { inp.dataset.buscando = ""; inp.classList.remove("buscando"); }
-    if (!lista.length) {
+    if (hit.error) { toast(hit.error, true); return; }
+    if (!hit.cli) {
       toast("No hay cliente con ese código. F4 para buscar por nombre, dirección o CUIT.", true);
       return;
     }
-    await elegirClienteFacturar(lista[0].id, lista[0]);
+    await elegirClienteFacturar(hit.cli.id, hit.cli);
   } catch (e) {
     if (inp) { inp.dataset.buscando = ""; inp.classList.remove("buscando"); }
     toast(e.message, true);
@@ -11544,6 +11571,7 @@ async function vistaDeudas(params) {
       </div>
       <button type="button" class="btn" id="deu-buscar">Buscar</button>
       <a class="btn copper" href="#/deudas?recibo=1">🧾 Generar recibo / imputar</a>
+      <button type="button" class="btn secondary" id="deu-saldos">Saldos a una fecha</button>
       <a class="btn secondary" href="#/facturar">➕ Nueva factura</a>
     </div>
     <div class="grid bruto-mes">
@@ -11569,6 +11597,73 @@ async function vistaDeudas(params) {
   };
   $("#deu-buscar").onclick = ir;
   $("#deu-q").onkeydown = (e) => { if (e.key === "Enter") ir(); };
+  $("#deu-saldos").onclick = () => abrirSaldosAFecha();
+}
+
+function abrirSaldosAFecha() {
+  const hoy = hoyInput();
+  abrirModal(`
+    <h2 style="margin-top:0">Saldos de clientes a una fecha</h2>
+    <p class="lead">Muestra lo que debían hasta el día elegido. Un cobro o una nota de crédito posterior no se descuenta.</p>
+    <form id="form-saldos-fecha" class="grid form">
+      <div class="field"><label>Saldos hasta el</label><input name="hasta" type="date" value="${hoy}" required></div>
+      <div class="field"><button class="btn copper" type="submit">Ver listado</button></div>
+    </form>
+    <div id="saldos-fecha-res"></div>`);
+  document.querySelector(".modal-back .modal")?.classList.add("modal-saldos");
+  $("#form-saldos-fecha").onsubmit = async (e) => {
+    e.preventDefault();
+    const hasta = String(new FormData(e.target).get("hasta") || "").trim();
+    if (!hasta) { toast("Elegí la fecha", true); return; }
+    const box = $("#saldos-fecha-res");
+    box.innerHTML = `<p class="lead">Armando el listado…</p>`;
+    try {
+      const data = await api("/api/caja/deudas/saldos?hasta=" + encodeURIComponent(hasta), { label: "Calculando saldos" });
+      box.innerHTML = htmlSaldosAFecha(data);
+    } catch (err) {
+      box.innerHTML = "";
+      toast(err.message, true);
+    }
+  };
+}
+
+function htmlSaldosAFecha(data) {
+  const hasta = data.hasta || "";
+  const clientes = data.clientes || [];
+  const cbtes = data.comprobantes || [];
+  const ant = data.antiguedad || {};
+  const qs = "hasta=" + encodeURIComponent(hasta);
+  return `
+    <div class="toolbar" style="margin-top:10px">
+      <a class="btn copper" href="/api/caja/deudas/saldos.pdf?${qs}">Descargar PDF</a>
+      <a class="btn secondary" href="/api/caja/deudas/saldos.xls?${qs}">Descargar Excel</a>
+    </div>
+    <p class="lead">Al ${esc(fmtFecha(hasta))}: <b>${money(data.total)}</b> en ${data.n_clientes || 0} cliente(s) y ${data.n_comprobantes || 0} comprobante(s). Vencido: <b>${money(data.vencido)}</b>.</p>
+    <p class="lead">Antigüedad: 0 a 30 días ${money(ant.d0)} · 31 a 60 ${money(ant.d30)} · 61 a 90 ${money(ant.d60)} · más de 90 ${money(ant.d90)}.</p>
+    <h3>Saldos por cliente</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Código</th><th>Cliente</th><th>CUIT</th><th>Comp.</th><th>Desde</th><th class="num">Saldo</th></tr></thead>
+      <tbody>${clientes.map((c) => `<tr>
+        <td class="mono">${esc(c.codigo || "—")}</td>
+        <td>${esc(c.cliente || "")}</td>
+        <td class="mono">${esc(c.cuit || "—")}</td>
+        <td class="mono">${esc(c.n_comprobantes)}</td>
+        <td class="mono">${esc(fmtFecha(c.desde))}</td>
+        <td class="num"><b>${money(c.saldo)}</b></td>
+      </tr>`).join("") || `<tr><td colspan="6" class="empty">No hay saldos pendientes a esa fecha.</td></tr>`}</tbody>
+    </table></div>
+    <h3>Comprobantes</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Cliente</th><th>CUIT</th><th>Comprobante</th><th>Fecha</th><th>Vence</th><th class="num">Saldo</th></tr></thead>
+      <tbody>${cbtes.map((c) => `<tr class="${c.vencido ? "fila-deuda-vencida" : ""}">
+        <td>${esc(c.codigo ? c.codigo + " · " : "")}${esc(c.cliente || "")}</td>
+        <td class="mono">${esc(c.cuit || "—")}</td>
+        <td class="mono">${esc(c.tipo_label || "")} ${esc(c.numero || "")}</td>
+        <td class="mono">${esc(fmtFecha(c.fecha))}</td>
+        <td class="mono">${esc(fmtFecha(c.vencimiento))}</td>
+        <td class="num">${money(c.saldo)}</td>
+      </tr>`).join("") || `<tr><td colspan="6" class="empty">Sin comprobantes pendientes.</td></tr>`}</tbody>
+    </table></div>`;
 }
 
 async function vistaCuentaCorriente(clienteId) {
@@ -13678,14 +13773,14 @@ async function verDetalleCompra(id) {
     const vacios = tubos.filter((t) => t.tipo === "vacio").map((t) => t.numero);
     abrirModal(`
       <h2 style="margin-top:0">${esc(labelTipoCompra(c.tipo_comprobante))} ${esc(c.letra || "")} ${esc(c.numero || "")}</h2>
-      <p class="lead">${esc(c.proveedor_codigo ? c.proveedor_codigo + " · " : "")}<b>${esc(c.proveedor_nombre || "")}</b> · ${fmtFecha(c.fecha)} · ${esc(labelCondicionCompra(c.condicion_pago))}</p>
+      <p class="lead">${esc(c.proveedor_codigo ? c.proveedor_codigo + " · " : "")}<b>${esc(c.proveedor_nombre || "")}</b> · comprobante ${fmtFecha(c.fecha)}${c.fecha_registro ? ` · registrado ${fmtFecha(c.fecha_registro)}` : ""} · ${esc(labelCondicionCompra(c.condicion_pago))}</p>
       ${items.length ? `<div class="table-wrap"><table>
         <thead><tr><th>Código</th><th>Descripción</th><th class="num">Cant.</th><th class="num">Precio</th><th class="num">IVA</th><th class="num">Total</th></tr></thead>
         <tbody>${items.map((i) => `<tr><td class="mono">${esc(i.codigo || "—")}</td><td>${esc(i.descripcion)}</td>
           <td class="mono num">${Number(i.cantidad)}</td><td class="mono num">${money(i.precio_unitario)}</td>
           <td class="mono num">${fmtAlic(i.iva_alicuota)}</td><td class="mono num">${money(i.total)}</td></tr>`).join("")}</tbody>
       </table></div>` : `<p class="empty">Cargada sin detalle.</p>`}
-      <p class="cf-tot-linea">${c.neto != null ? `Neto ${money(c.neto)} · IVA ${money(c.iva)} · ` : ""}<b>Total ${money(c.importe)}</b></p>
+      <p class="cf-tot-linea">${c.neto != null ? `Neto ${money(c.neto)} · IVA ${money(c.iva)} · ` : ""}${Number(c.impuestos_internos) ? `Imp. internos ${money(c.impuestos_internos)} · ` : ""}<b>Total ${money(c.importe)}</b></p>
       ${llenos.length ? `<p><b>Llenos recibidos (${llenos.length}):</b> <span class="mono">${llenos.map(esc).join(" · ")}</span></p>` : ""}
       ${vacios.length ? `<p><b>Vacíos entregados (${vacios.length}):</b> <span class="mono">${vacios.map(esc).join(" · ")}</span></p>` : ""}
       ${c.observaciones ? `<p class="lead">${esc(c.observaciones)}</p>` : ""}`);
@@ -13709,7 +13804,7 @@ async function vistaCompraFactura(params) {
   app().innerHTML = `
     <h1>Factura proveedor</h1>
     ${tabsCompras("factura")}
-    <p class="lead">Igual que una factura de venta: código del proveedor, datos del comprobante y detalle. Si el proveedor es una <b>planta</b>, también cargás los tubos llenos que entrega y los vacíos que se lleva.</p>
+    <p class="lead">Factura, ticket de nafta u otro comprobante del proveedor. Cargá la fecha del comprobante, la fecha en que se registra, el neto, el IVA y los impuestos internos. Si el proveedor es una <b>planta</b>, también cargás los tubos llenos que entrega y los vacíos que se lleva.</p>
     <form id="form-compra" autocomplete="off">
       <section class="card cf-sec">
         <h3><span class="cf-n">1</span> Proveedor</h3>
@@ -13740,7 +13835,9 @@ async function vistaCompraFactura(params) {
           </div>
           <div class="field"><label>Punto de venta</label><input id="cf-pv" class="mono" inputmode="numeric" placeholder="0001" maxlength="5"></div>
           <div class="field"><label>Número *</label><input id="cf-nro" class="mono" inputmode="numeric" placeholder="00001234" maxlength="8"></div>
-          <div class="field"><label>Fecha *</label><input name="fecha" type="date" value="${hoy}" required></div>
+          <div class="field"><label>Fecha del comprobante *</label><input name="fecha" type="date" value="${hoy}" required></div>
+          <div class="field"><label>Fecha de registro *</label><input name="fecha_registro" type="date" value="${hoy}" required></div>
+          <div class="field"><label>Impuestos internos</label><input name="impuestos_internos" id="cf-internos" inputmode="decimal" placeholder="0,00"><small class="hint">Los de la nafta u otros que no son IVA. Se suman al total y van al libro de IVA.</small></div>
           <div class="field"><label>Condición de pago</label>
             <select name="condicion_pago" id="compra-cond">
               <option value="cuenta">Cuenta corriente</option>
@@ -13807,22 +13904,24 @@ async function vistaCompraFactura(params) {
     <div class="card table-wrap" style="margin-top:12px">
       <h3 style="margin-top:0">Últimos comprobantes</h3>
       <table>
-        <thead><tr><th>Fecha</th><th>Proveedor</th><th>Tipo / Nº</th><th>Condición</th><th>Vence</th><th class="num">Neto</th><th class="num">IVA</th><th class="num">Total</th><th></th></tr></thead>
+        <thead><tr><th>Comprobante</th><th>Registro</th><th>Proveedor</th><th>Tipo / Nº</th><th>Condición</th><th>Vence</th><th class="num">Neto</th><th class="num">IVA</th><th class="num">Imp. int.</th><th class="num">Total</th><th></th></tr></thead>
         <tbody>
           ${compras.length ? compras.map((c) => {
             const venc = c.condicion_pago === "cuenta" && c.fecha_vencimiento && String(c.fecha_vencimiento) < hoy;
             return `<tr class="${venc ? "fila-deuda-vencida" : ""}">
               <td class="mono">${fmtFecha(c.fecha)}</td>
+              <td class="mono">${c.fecha_registro ? fmtFecha(c.fecha_registro) : "—"}</td>
               <td>${c.proveedor_codigo ? `<small class="mono">${esc(c.proveedor_codigo)}</small> ` : ""}${esc(c.proveedor_nombre || "—")}</td>
               <td class="mono">${esc(labelTipoCompra(c.tipo_comprobante))} ${esc(c.letra || "")} ${esc(c.numero || "—")}${Number(c.n_tubos) ? ` <span class="badge en_planta">${c.n_tubos} tubos</span>` : ""}</td>
               <td>${esc(labelCondicionCompra(c.condicion_pago))}</td>
               <td class="mono">${c.fecha_vencimiento ? fmtFecha(c.fecha_vencimiento) : "—"}</td>
               <td class="mono num">${c.neto != null ? money(c.neto) : "—"}</td>
               <td class="mono num">${c.iva != null ? money(c.iva) : "—"}</td>
+              <td class="mono num">${Number(c.impuestos_internos) ? money(c.impuestos_internos) : "—"}</td>
               <td class="mono num">${c.importe != null && c.importe !== "" ? money(c.importe) : "—"}</td>
               <td class="toolbar">${Number(c.n_items) || Number(c.n_tubos) ? `<button type="button" class="btn ghost" data-ver-compra="${c.id}">Ver</button>` : ""}${filaAccionesCompra(c)}</td>
             </tr>`;
-          }).join("") : `<tr><td colspan="9" class="empty">Todavía no hay comprobantes cargados.</td></tr>`}
+          }).join("") : `<tr><td colspan="11" class="empty">Todavía no hay comprobantes cargados.</td></tr>`}
         </tbody>
       </table>
     </div>`;
@@ -13881,11 +13980,14 @@ async function vistaCompraFactura(params) {
       b.onclick = () => { cf.items.splice(Number(b.dataset.quitar), 1); pintarLineas(); };
     });
     const t = totalesCompra(cf.items, cf.letra);
+    const internosN = parseMonto($("#cf-internos")?.value);
+    const internos = Number.isFinite(internosN) ? Math.abs(internosN) : 0;
     $("#cf-totales").innerHTML = `
       ${cf.letra === "C" ? `<div><span>Total sin IVA discriminado</span><b></b></div>` : t.grupos.map((g) => `
         <div><span>Neto ${fmtAlic(g.alicuota)}</span><b class="mono">${money(g.neto)}</b></div>
         <div><span>IVA ${fmtAlic(g.alicuota)}</span><b class="mono">${money(g.iva)}</b></div>`).join("")}
-      <div class="cf-total"><span>Total</span><b class="mono">${money(t.total)}</b></div>`;
+      ${internos ? `<div><span>Impuestos internos</span><b class="mono">${money(internos)}</b></div>` : ""}
+      <div class="cf-total"><span>Total</span><b class="mono">${money(t.total + internos)}</b></div>`;
   };
 
   const pintarChips = () => {
@@ -14005,6 +14107,7 @@ async function vistaCompraFactura(params) {
   pad($("#cf-nro"), 8);
   $("#cf-pv").onkeydown = (ev) => { if (ev.key === "Enter") { ev.preventDefault(); $("#cf-nro").focus(); } };
   $("#cf-nro").onkeydown = (ev) => { if (ev.key === "Enter") { ev.preventDefault(); $("#cf-a-cod").focus(); } };
+  $("#cf-internos")?.addEventListener("input", pintarLineas);
 
   $("#cf-a-cod").onchange = () => {
     const a = buscarArt($("#cf-a-cod").value);
@@ -14049,10 +14152,10 @@ async function vistaCompraFactura(params) {
     const numero = numeroCompra($("#cf-pv").value, $("#cf-nro").value);
     if (!numero) { toast("Poné el número del comprobante", true); $("#cf-nro").focus(); return; }
     const tipo = $("#cf-tipo").value;
-    if (["factura", "nota_credito", "nota_debito"].includes(tipo) && !Number($("#cf-pv").value.replace(/\D/g, ""))) {
+    if (["factura", "nota_credito", "nota_debito", "ticket"].includes(tipo) && !Number($("#cf-pv").value.replace(/\D/g, ""))) {
       toast("Poné el punto de venta del comprobante", true); $("#cf-pv").focus(); return;
     }
-    if (!cf.items.length && ["factura", "nota_credito", "nota_debito"].includes(tipo)) {
+    if (!cf.items.length && ["factura", "nota_credito", "nota_debito", "ticket"].includes(tipo)) {
       toast("Cargá al menos una línea en el detalle", true); $("#cf-a-desc").focus(); return;
     }
     if (cf.llenos.concat(cf.vacios).some((t) => t.problema)) { toast("Hay tubos marcados en rojo: corregilos o quitalos", true); return; }

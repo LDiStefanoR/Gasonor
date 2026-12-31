@@ -108,7 +108,7 @@ function desagregarIva(total: number, alic: number, tipoN: number, netoIn?: unkn
   let neto = Number(netoIn);
   let iva = Number(ivaIn);
   if (!vacio(netoIn) && !vacio(ivaIn) && Number.isFinite(neto) && Number.isFinite(iva)) return { neto, iva, alic };
-  if (alic > 0 && tipoN !== 11 && tipoN !== 12 && tipoN !== 13) {
+  if (alic > 0 && tipoN !== 11 && tipoN !== 12 && tipoN !== 13 && tipoN !== 111) {
     neto = Math.round((Math.abs(total) / (1 + alic / 100)) * 100) / 100;
     iva = Math.round((Math.abs(total) - neto) * 100) / 100;
   } else {
@@ -258,6 +258,7 @@ export function lineaComprasCbteArca(row: {
   neto: number;
   iva: number;
   cantAlic: number;
+  impuestosInternos?: number;
 }) {
   const cuit = String(row.cuit || "").replace(/\D/g, "").padStart(11, "0").slice(-11);
   const idVend = cuit.padStart(20, "0").slice(-20);
@@ -277,7 +278,7 @@ export function lineaComprasCbteArca(row: {
     importe15(0) +
     importe15(0) +
     importe15(0) +
-    importe15(0) +
+    importe15(Math.abs(Number(row.impuestosInternos || 0))) +
     "PES" +
     "0001000000" +
     String(row.cantAlic).slice(0, 1) +
@@ -322,6 +323,7 @@ function tipoCompraAfip(tipoTxt: string, letraTxt = "") {
   if (t === "nota_credito" || t.includes("credito")) return por(3, 8, 13);
   if (t === "nota_debito" || t.includes("debito")) return por(2, 7, 12);
   if (t === "orden_compra" || t === "remito" || t === "comprobante") return 0;
+  if (t === "ticket" || t.includes("ticket") || t.includes("tique")) return por(81, 82, 111);
   return por(1, 6, 11);
 }
 
@@ -394,7 +396,7 @@ export async function armarLibroIvaDigitalArca(desde: string, hasta: string): Pr
 
   const compras = await all(
     `SELECT c.fecha, c.tipo_comprobante, c.numero, c.importe, c.letra, c.neto, c.iva, c.iva_detalle,
-            p.nombre AS proveedor_nombre, p.cuit AS proveedor_cuit
+            c.impuestos_internos, p.nombre AS proveedor_nombre, p.cuit AS proveedor_cuit
      FROM compras c
      LEFT JOIN proveedores p ON p.id=c.proveedor_id
      WHERE c.fecha>=? AND c.fecha<=?
@@ -426,13 +428,15 @@ export async function armarLibroIvaDigitalArca(desde: string, hasta: string): Pr
       continue;
     }
     const total = Math.abs(Number(r.importe || 0));
+    const internos = Math.abs(Number(r.impuestos_internos || 0));
     const conDetalle = r.neto != null && r.iva != null;
     const detalle = conDetalle ? detalleIva(r.iva_detalle) : [];
     const alic = detalle.length === 1 ? detalle[0].alicuota : 21;
+    const baseIva = Math.max(0, Math.round((total - internos) * 100) / 100);
     const { neto, iva } = conDetalle
       ? { neto: Math.abs(Number(r.neto)), iva: Math.abs(Number(r.iva)) }
-      : desagregarIva(total, alic, tipoN);
-    const esC = [11, 12, 13].includes(tipoN);
+      : desagregarIva(baseIva, alic, tipoN);
+    const esC = [11, 12, 13, 111].includes(tipoN);
     const multi = !esC && detalle.length > 1;
     const cant = esC ? 0 : multi ? detalle.length : 1;
     comprasCbte.push(
@@ -447,6 +451,7 @@ export async function armarLibroIvaDigitalArca(desde: string, hasta: string): Pr
         neto,
         iva: esC ? 0 : iva,
         cantAlic: cant,
+        impuestosInternos: Math.abs(Number(r.impuestos_internos || 0)),
       }),
     );
     const gruposAlic = esC

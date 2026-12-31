@@ -147,11 +147,23 @@ async function agregarNotaCliente(cid: number, texto: unknown, uid: number) {
   return true;
 }
 
+/** Código numérico sin ceros a la izquierda. 016 y 16 quedan en 16; 118 y 0118 no se mezclan si hay coincidencia exacta. */
+function codigoClienteSinCeros(codigo: string) {
+  const t = String(codigo || "").trim();
+  if (!/^\d+$/.test(t)) return "";
+  return t.replace(/^0+/, "") || "0";
+}
+
+const SQL_CODIGO_CLIENTE_DIGITOS = `TRIM(IFNULL(c.codigo,'')) GLOB '[0-9]*' AND TRIM(IFNULL(c.codigo,'')) NOT GLOB '*[^0-9]*'`;
+const SQL_CODIGO_CLIENTE_SIN_CEROS = `(CASE WHEN ltrim(TRIM(IFNULL(c.codigo,'')),'0')='' THEN '0' ELSE ltrim(TRIM(IFNULL(c.codigo,'')),'0') END)`;
+
 async function ensureComprasCols() {
   for (const sql of [
     "ALTER TABLE compras ADD COLUMN condicion_pago TEXT",
     "ALTER TABLE compras ADD COLUMN fecha_vencimiento TEXT",
     "ALTER TABLE compras ADD COLUMN compra_origen_id INTEGER",
+    "ALTER TABLE compras ADD COLUMN fecha_registro TEXT",
+    "ALTER TABLE compras ADD COLUMN impuestos_internos REAL",
   ]) {
     try {
       await run(sql);
@@ -179,6 +191,10 @@ async function guardarCompra(
   let importe = parseImporte(data.importe);
   if (tipo === "nota_credito" && importe != null && importe > 0) importe = -importe;
   if (tipo === "nota_debito" && importe != null && importe < 0) importe = Math.abs(importe);
+  let internos = parseImporte(data.impuestos_internos) ?? 0;
+  if (tipo === "nota_credito" && internos > 0) internos = -internos;
+  if (tipo === "nota_debito" && internos < 0) internos = Math.abs(internos);
+  const fechaRegistro = parseFecha(String(data.fecha_registro || "")) || hoy();
   let condicion = String(data.condicion_pago || "cuenta").trim().toLowerCase();
   if (!["contado", "transferencia", "cuenta"].includes(condicion)) condicion = "cuenta";
   if (tipo === "orden_compra") condicion = "cuenta";
@@ -195,8 +211,8 @@ async function guardarCompra(
     `INSERT INTO compras (
       proveedor_id, documento_planta_id, tipo_comprobante, numero, fecha, importe, observaciones,
       archivo_nombre, archivo_mime, archivo_b64, creado_en, usuario_id,
-      condicion_pago, fecha_vencimiento, compra_origen_id
-    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      condicion_pago, fecha_vencimiento, compra_origen_id, fecha_registro, impuestos_internos
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [
       pid,
       documentoId,
@@ -213,6 +229,8 @@ async function guardarCompra(
       condicion,
       vto,
       origenId,
+      fechaRegistro,
+      internos,
     ],
   );
   // Contado / transferencia: registra el pago al momento para no dejar deuda.
@@ -893,13 +911,39 @@ async function handleApiInner(ctx: APIContext) {
     let orderCli = campo === "codigo" || codigoExacto ? "c.codigo" : "c.nombre";
     const orderArgs: string[] = [];
     if (codigoExacto) {
-      where.push("UPPER(TRIM(IFNULL(c.codigo,''))) = UPPER(?)");
-      args.push(codigoExacto);
+      const sinCeros = codigoClienteSinCeros(codigoExacto);
+      if (sinCeros) {
+        where.push(`(
+          UPPER(TRIM(IFNULL(c.codigo,''))) = UPPER(?)
+          OR (${SQL_CODIGO_CLIENTE_DIGITOS} AND ${SQL_CODIGO_CLIENTE_SIN_CEROS} = ?)
+        )`);
+        args.push(codigoExacto, sinCeros);
+        orderCli = "CASE WHEN UPPER(TRIM(IFNULL(c.codigo,''))) = UPPER(?) THEN 0 ELSE 1 END, c.codigo";
+        orderArgs.push(codigoExacto);
+      } else {
+        where.push("UPPER(TRIM(IFNULL(c.codigo,''))) = UPPER(?)");
+        args.push(codigoExacto);
+      }
     } else if (qq && campo === "codigo") {
-      where.push("(IFNULL(c.codigo,'') = ? OR IFNULL(c.codigo,'') LIKE ?)");
-      args.push(qq, `${qq}%`);
-      orderCli = "CASE WHEN IFNULL(c.codigo,'') = ? THEN 0 WHEN IFNULL(c.codigo,'') LIKE ? THEN 1 ELSE 2 END, c.codigo";
-      orderArgs.push(qq, `${qq}%`);
+      const sinCeros = codigoClienteSinCeros(qq);
+      if (sinCeros) {
+        where.push(`(
+          IFNULL(c.codigo,'') = ? OR IFNULL(c.codigo,'') LIKE ?
+          OR (${SQL_CODIGO_CLIENTE_DIGITOS} AND ${SQL_CODIGO_CLIENTE_SIN_CEROS} LIKE ?)
+        )`);
+        args.push(qq, `${qq}%`, `${sinCeros}%`);
+        orderCli = `CASE
+          WHEN IFNULL(c.codigo,'') = ? THEN 0
+          WHEN IFNULL(c.codigo,'') LIKE ? THEN 1
+          WHEN ${SQL_CODIGO_CLIENTE_DIGITOS} AND ${SQL_CODIGO_CLIENTE_SIN_CEROS} = ? THEN 2
+          ELSE 3 END, c.codigo`;
+        orderArgs.push(qq, `${qq}%`, sinCeros);
+      } else {
+        where.push("(IFNULL(c.codigo,'') = ? OR IFNULL(c.codigo,'') LIKE ?)");
+        args.push(qq, `${qq}%`);
+        orderCli = "CASE WHEN IFNULL(c.codigo,'') = ? THEN 0 WHEN IFNULL(c.codigo,'') LIKE ? THEN 1 ELSE 2 END, c.codigo";
+        orderArgs.push(qq, `${qq}%`);
+      }
     } else if (qq) {
       const like = `%${qq}%`;
       if (campo === "nombre") {
@@ -949,7 +993,12 @@ async function handleApiInner(ctx: APIContext) {
     const sql = `SELECT c.*, (SELECT COUNT(*) FROM tubos t WHERE t.cliente_id=c.id AND t.estado='en_cliente' AND t.activo=1) AS tubos,
       (SELECT COUNT(*) FROM cliente_notas n WHERE n.cliente_id=c.id) AS notas_count
       FROM clientes c ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY ${orderCli} LIMIT 200`;
-    return json({ ok: true, clientes: await all(sql, [...args, ...orderArgs]) });
+    let clientes = await all(sql, [...args, ...orderArgs]);
+    if (codigoExacto) {
+      const exactos = clientes.filter((c) => String(c.codigo || "").trim().toUpperCase() === codigoExacto.toUpperCase());
+      if (exactos.length) clientes = exactos;
+    }
+    return json({ ok: true, clientes });
   }
 
   if (key === "GET /api/clientes/codigo-postal") {
@@ -2657,9 +2706,9 @@ async function handleApiInner(ctx: APIContext) {
     if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
     await ensureComprasCols();
     const compras = await all(
-      `SELECT c.id, c.proveedor_id, c.documento_planta_id, c.tipo_comprobante, c.numero, c.fecha, c.importe,
+      `SELECT c.id, c.proveedor_id, c.documento_planta_id, c.tipo_comprobante, c.numero, c.fecha, c.fecha_registro, c.importe,
               c.observaciones, c.archivo_nombre, c.creado_en, c.condicion_pago, c.fecha_vencimiento, c.compra_origen_id,
-              c.letra, c.neto, c.iva,
+              c.letra, c.neto, c.iva, c.impuestos_internos,
               (SELECT COUNT(*) FROM compra_items i WHERE i.compra_id=c.id) AS n_items,
               (SELECT COUNT(*) FROM compra_tubos ct WHERE ct.compra_id=c.id) AS n_tubos,
               p.nombre AS proveedor_nombre, p.codigo AS proveedor_codigo,
@@ -2684,7 +2733,9 @@ async function handleApiInner(ctx: APIContext) {
     const det = Array.isArray(data.items) && data.items.length ? detalleCompra(data.items, letra || "A") : null;
     if (det) {
       if (!det.lineas.length) return err("Cargá al menos una línea con descripción y cantidad.");
-      data.importe = String(data.tipo_comprobante) === "nota_credito" ? -det.total : det.total;
+      const internos = Math.abs(parseImporte(data.impuestos_internos) ?? 0);
+      const total = Math.round((det.total + internos) * 100) / 100;
+      data.importe = String(data.tipo_comprobante) === "nota_credito" ? -total : total;
     }
     const llenosNum = (Array.isArray(data.tubos_llenos) ? data.tubos_llenos : []).map((x) => String(x).trim()).filter(Boolean);
     const vaciosNum = (Array.isArray(data.tubos_vacios) ? data.tubos_vacios : []).map((x) => String(x).trim()).filter(Boolean);
@@ -2769,10 +2820,11 @@ async function handleApiInner(ctx: APIContext) {
   const compraDet = path.match(/^\/api\/compras\/(\d+)$/);
   if (method === "GET" && compraDet) {
     if (!puede(u, "admin")) return err("No tiene permiso para esta acción.", 403);
+    await ensureComprasCols();
     const cid = Number(compraDet[1]);
     const compra = await one(
-      `SELECT c.id, c.proveedor_id, c.tipo_comprobante, c.letra, c.numero, c.fecha, c.importe, c.neto, c.iva, c.iva_detalle,
-              c.observaciones, c.condicion_pago, c.fecha_vencimiento, p.nombre AS proveedor_nombre, p.codigo AS proveedor_codigo, p.cuit AS proveedor_cuit
+      `SELECT c.id, c.proveedor_id, c.tipo_comprobante, c.letra, c.numero, c.fecha, c.fecha_registro, c.importe, c.neto, c.iva, c.iva_detalle,
+              c.impuestos_internos, c.observaciones, c.condicion_pago, c.fecha_vencimiento, p.nombre AS proveedor_nombre, p.codigo AS proveedor_codigo, p.cuit AS proveedor_cuit
        FROM compras c LEFT JOIN proveedores p ON p.id=c.proveedor_id WHERE c.id=?`,
       [cid],
     );

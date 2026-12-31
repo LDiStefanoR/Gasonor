@@ -1,5 +1,17 @@
 [
   {
+    "version": "6.3",
+    "fecha": "2026-12-31",
+    "titulo": "Saldos de clientes a una fecha",
+    "cambios": [
+      "Cuentas corrientes: el botón «Saldos a una fecha» abre una ventana para elegir el día y ver lo que debían los clientes hasta esa fecha, con código, nombre, CUIT y comprobantes.",
+      "Ese listado se descarga en PDF y en Excel. El Excel trae saldos por cliente, el detalle de comprobantes, la antigüedad de la deuda y una hoja para pasar al estudio.",
+      "Clientes: un código que empieza con 0 se guarda y se busca completo. Si escribís 16, encuentra 016. 118 y 0118 siguen siendo clientes distintos.",
+      "Compras: se puede cargar un ticket, la fecha del comprobante, la fecha de registro y los impuestos internos, como los de la nafta.",
+      "Se quitó el texto «Interno Gasonor» del menú."
+    ]
+  },
+  {
     "version": "6.2",
     "fecha": "2026-12-31",
     "titulo": "Facturas en azul o verde según la ficha",
