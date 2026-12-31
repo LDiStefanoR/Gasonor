@@ -7292,6 +7292,7 @@ function cajaInicial() {
     libreDesc: "",
     libreCant: "1",
     librePrecio: "",
+    libreArticuloId: null,
     precios: [],
     medios: [],
     ventas: [],
@@ -9339,6 +9340,125 @@ function htmlAccionCobrar() {
     </div>`;
 }
 
+function guardarLibreCaja() {
+  const c = state.caja;
+  if (!c || !c.libreAbierto) return;
+  const desc = $("#libre-desc");
+  const cant = $("#libre-cant");
+  const precio = $("#libre-precio");
+  if (desc) c.libreDesc = desc.value;
+  if (cant) c.libreCant = cant.value;
+  if (precio) c.librePrecio = precio.value;
+}
+
+function bindLibreCaja() {
+  $("#libre-desc")?.addEventListener("input", guardarLibreCaja);
+  $("#libre-cant")?.addEventListener("input", guardarLibreCaja);
+  $("#libre-precio")?.addEventListener("input", () => {
+    guardarLibreCaja();
+    if (state.caja) state.caja.libreArticuloId = state.caja.libreArticuloId || null;
+  });
+  $("#libre-desc")?.addEventListener("input", () => {
+    if (state.caja) state.caja.libreArticuloId = null;
+  });
+}
+
+function bindF2Cobrar() {
+  document.removeEventListener("keydown", onCobrarKeyF2, true);
+  document.addEventListener("keydown", onCobrarKeyF2, true);
+}
+
+function onCobrarKeyF2(ev) {
+  if (!(location.hash || "").startsWith("#/cobrar")) {
+    document.removeEventListener("keydown", onCobrarKeyF2, true);
+    return;
+  }
+  if (ev.key !== "F2" || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+  if (document.querySelector(".modal-back")) return;
+  const c = state.caja;
+  if (!c || (c.modo !== "gas" && c.modo !== "regulador")) return;
+  ev.preventDefault();
+  abrirArticulosCobrar();
+}
+
+function abrirArticulosCobrar() {
+  const c = state.caja;
+  if (!c) return;
+  if (!c.libreAbierto) {
+    c.libreAbierto = true;
+    pintarCobrar();
+  } else {
+    guardarLibreCaja();
+  }
+  let lista = [];
+  const pintar = () => {
+    const box = $("#art-cob-res");
+    if (!box) return;
+    box.innerHTML = lista.map((a, i) => `
+      <button type="button" class="btn big-soft cli-pick" data-pick="${i}">
+        <strong>${esc(a.codigo || "Sin código")} · ${esc(a.descripcion || "Artículo")}</strong>
+        <small>${Number(a.precio) > 0 ? money(a.precio) : "Sin precio cargado"}</small>
+      </button>`).join("") || `<p class="empty">No hay artículos con esa búsqueda.</p>`;
+    box.querySelectorAll("[data-pick]").forEach((b) => {
+      b.onclick = () => {
+        const a = lista[Number(b.dataset.pick)];
+        if (a) cargarArticuloEnLineaLibre(a);
+      };
+    });
+  };
+  const buscar = async () => {
+    const q = ($("#art-cob-q")?.value || "").trim();
+    try {
+      const url = q
+        ? "/api/articulos?tipo=generico&q=" + encodeURIComponent(q) + "&limit=40"
+        : "/api/articulos?tipo=generico&limit=40";
+      const data = await api(url);
+      lista = data.articulos || [];
+      pintar();
+    } catch (e) { toast(e.message, true); }
+  };
+  abrirModal(`
+    <h2>Artículos de la base</h2>
+    <p class="lead">Buscá por código o nombre. Enter elige el primero. El concepto sigue pudiendo escribirse a mano.</p>
+    <div class="field"><label>Artículo</label>
+      <input id="art-cob-q" autocomplete="off" placeholder="Código o nombre…" autofocus>
+    </div>
+    <div id="art-cob-res" class="cli-popup-lista"><p class="empty">Buscando…</p></div>`);
+  let timer;
+  const q = $("#art-cob-q");
+  q.oninput = () => { clearTimeout(timer); timer = setTimeout(buscar, 160); };
+  q.onkeydown = (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      const first = document.querySelector("#art-cob-res [data-pick]");
+      if (first) first.click();
+    }
+  };
+  buscar();
+  q.focus();
+}
+
+function cargarArticuloEnLineaLibre(a) {
+  const c = state.caja;
+  if (!c || !a) return;
+  const desc = `${a.codigo ? a.codigo + " · " : ""}${String(a.descripcion || "").replace(/\s{2,}/g, " ").trim()}`.trim();
+  const precio = Number(a.precio) || 0;
+  c.libreAbierto = true;
+  c.libreDesc = desc;
+  c.libreArticuloId = a.id || null;
+  if (precio > 0) c.librePrecio = String(precio).replace(".", ",");
+  cerrarModal();
+  pintarCobrar();
+  if (precio > 0) {
+    const cant = $("#libre-cant");
+    cant?.focus();
+    cant?.select();
+  } else {
+    toast("Ese artículo no tiene precio: completalo");
+    $("#libre-precio")?.focus();
+  }
+}
+
 function htmlPanelCaja() {
   const c = state.caja;
   if (c.modo === "gas" || c.modo === "regulador") {
@@ -9351,7 +9471,10 @@ function htmlPanelCaja() {
       </div>
       ${c.libreAbierto ? `<div class="caja-libre-form">
         <div class="field full"><label>Concepto</label>
-          <input id="libre-desc" value="${esc(c.libreDesc || "")}" placeholder="Ej. Alquiler, envío…" autocomplete="off">
+          <div class="caja-libre-concepto">
+            <input id="libre-desc" value="${esc(c.libreDesc || "")}" placeholder="Ej. Alquiler, envío…" autocomplete="off">
+            <button type="button" class="btn-f2-art" data-act="f2-articulos" title="Buscar un artículo de la base (F2)">F2</button>
+          </div>
         </div>
         <div class="grid two">
           <div class="field"><label>Cant.</label>
@@ -9477,6 +9600,8 @@ function pintarCobrar() {
     </div>`;
   const root = app();
   root.onclick = onCajaClick;
+  bindLibreCaja();
+  bindF2Cobrar();
   const cantInp = $("#caja-cant");
   if (cantInp) {
     cantInp.addEventListener("click", (ev) => ev.stopPropagation());
@@ -9635,9 +9760,12 @@ function onCajaClick(e) {
     c.totalOverride = null;
     pintarCobrar();
   } else if (act === "toggle-libre") {
+    guardarLibreCaja();
     c.libreAbierto = !c.libreAbierto;
     pintarCobrar();
     if (c.libreAbierto) $("#libre-desc")?.focus();
+  } else if (act === "f2-articulos") {
+    abrirArticulosCobrar();
   } else if (act === "sumar-libre") {
     const desc = ($("#libre-desc")?.value || c.libreDesc || "").trim();
     const cant = parseMonto($("#libre-cant")?.value || c.libreCant || "1");
@@ -9654,10 +9782,12 @@ function onCajaClick(e) {
       cantidad: cant,
       precio: pu,
       total,
+      articulo_id: c.libreArticuloId || null,
     });
     c.libreDesc = "";
     c.libreCant = "1";
     c.librePrecio = "";
+    c.libreArticuloId = null;
     c.libreAbierto = false;
     c.totalOverride = null;
     toast("Línea libre sumada al ticket");
@@ -10079,6 +10209,7 @@ function facturarInicial() {
     cliQ: "",
     cliModo: "codigo",
     doc: "fc",
+    tubosAbiertos: false,
     hits: [],
     hitIdx: 0,
     pendiente: null,
@@ -10409,10 +10540,28 @@ function pintarFacturar() {
   bindFacturarTeclado();
 }
 
+function aplicarDocumentoFacturar(doc) {
+  const f = state.facturar;
+  if (!f) return;
+  f.doc = doc === "remito" ? "remito" : "fc";
+  if (!f.cliente) return;
+  if (f.doc === "remito") {
+    f.tipo = "remito_interno";
+    f.fiscal = "negro";
+  } else if (f.cliente.factura_tipo) {
+    f.tipo = cbteDesdeFacturaTipo(f.cliente.factura_tipo);
+    f.fiscal = f.tipo === "factura_x" ? "negro" : "blanco";
+  } else {
+    f.tipo = "factura_b";
+    f.fiscal = "blanco";
+  }
+}
+
 function facSiguiente() {
   const f = state.facturar;
   if (f.paso === 1) {
     if (!f.cliente) { toast("Poné el código de cliente o apretá F4 para buscar", true); return; }
+    aplicarDocumentoFacturar(f.doc);
     f.paso = 2;
   } else if (f.paso === 2) {
     const hit = (f.hits || [])[f.hitIdx || 0];
@@ -10605,8 +10754,18 @@ function pintarFacturarPasoCliente() {
         <input id="fac-cli-cod" class="fac-focus fac-big-input" autocomplete="off" placeholder="Código…">
         <button type="button" class="btn secondary" data-fac="f4">F4 Buscar</button>
       </div>
+      <label class="fac-cae-check">
+        <input type="checkbox" id="fac-solicitar-cae" ${state.facturar?.doc !== "remito" ? "checked" : ""}>
+        Solicitar CAE
+      </label>
+      <p class="lead fac-cae-hint">${state.facturar?.doc === "remito" ? "Sin CAE sale un remito." : "Con CAE sale la factura del cliente."}</p>
     </div>`;
   app().onclick = onFacturarClick;
+  $("#fac-solicitar-cae")?.addEventListener("change", (e) => {
+    aplicarDocumentoFacturar(e.target.checked ? "fc" : "remito");
+    const hint = document.querySelector(".fac-cae-hint");
+    if (hint) hint.textContent = e.target.checked ? "Con CAE sale la factura del cliente." : "Sin CAE sale un remito.";
+  });
   $("#fac-cli-cod")?.focus();
 }
 
@@ -10637,11 +10796,14 @@ function pintarFacturarPasoCondicion() {
         · ${esc(f.doc === "remito" ? "Sin CAE" : textoPuntoVenta(f.cliente?.rubro))}</p>
       <p class="lead">↑↓ elegí · <b>Enter</b> confirma y sigue. El <b>nombre</b> es el que sale en la factura.</p>
       <ul id="fac-hits" class="fac-hits fac-hits-cond">
-        ${conds.map((c, i) => `
-          <li class="${i === f.hitIdx ? "on" : ""}" data-fac="pick-cond" data-id="${esc(String(c.id))}" data-i="${i}">
-            <strong>${esc(c.nombre)}</strong>
+        ${conds.map((c, i) => {
+          const deFicha = Boolean(f.cliente?.condicion_pago_id) && String(c.id) === String(f.cliente.condicion_pago_id);
+          return `
+          <li class="${i === f.hitIdx ? "on" : ""} ${deFicha ? "de-ficha" : ""}" data-fac="pick-cond" data-id="${esc(String(c.id))}" data-i="${i}">
+            <strong>${esc(c.nombre)}${deFicha ? ` <em class="fac-ficha-tag">Ficha del cliente</em>` : ""}</strong>
             <small>${c.id === "" ? "Elegís después si es cta. cte. o contado" : (esGeneraDeudaCond(c) ? "Suma a cuenta corriente" : "Cobro al contado")}</small>
-          </li>`).join("")}
+          </li>`;
+        }).join("")}
       </ul>
       <p class="lead fac-hint-cfg">Altas y nombres: Catálogo → Mantenimiento</p>
     </div>`;
@@ -10676,14 +10838,14 @@ function htmlItemsFacturar(f) {
         </tbody>
       </table>
     </div>
-    <div class="fac-tubos-box">
+    ${(f.tubosAbiertos || (f.vacios || []).length || (f.llenos || []).length) ? `<div class="fac-tubos-box">
       <div><strong>Vacíos dejados</strong>
         <div class="fac-chips">${(f.vacios || []).map((n, i) => `<span class="fac-chip">${esc(n)} <button type="button" data-fac="del-vacio" data-i="${i}" aria-label="Quitar">×</button></span>`).join("") || "<small class=\"empty\">Ninguno</small>"}</div>
       </div>
       <div><strong>Llenos que lleva</strong>
         <div class="fac-chips">${(f.llenos || []).map((n, i) => `<span class="fac-chip">${esc(n)} <button type="button" data-fac="del-lleno" data-i="${i}" aria-label="Quitar">×</button></span>`).join("") || "<small class=\"empty\">Ninguno</small>"}</div>
       </div>
-    </div>`;
+    </div>` : ""}`;
 }
 
 function htmlPendienteFacturar(f) {
@@ -10716,7 +10878,7 @@ function pintarFacturarPasoItems() {
         <button type="button" class="btn copper" data-fac="next">Siguiente · resumen (F2)</button>
       </div>
       <h1>Ítems de la factura</h1>
-      <p class="lead"><b>Código</b> + Enter, después la <b>cantidad</b> + Enter · <b>Shift+Enter</b> tubo vacío · <b>F4</b> busca por código, nombre o CUIT · <b>F2</b> resumen${(() => {
+      <p class="lead"><b>Código</b> + Enter, después la <b>cantidad</b> + Enter · <b>F4</b> busca por código, nombre o CUIT · <b>F2</b> resumen${f.tubosAbiertos ? " · <b>Shift+Enter</b> tubo vacío" : ""}${(() => {
         const { rec, des, cond } = factorCondicionFacturar(f);
         if (rec > 0) return ` · precios con <b>+${String(rec).replace(".", ",")}%</b>${cond ? " (" + esc(cond.nombre) + ")" : ""}`;
         if (des > 0) return ` · precios con <b>−${String(des).replace(".", ",")}%</b>`;
@@ -10724,10 +10886,14 @@ function pintarFacturarPasoItems() {
       })()}</p>
       <input id="fac-scan" class="fac-focus fac-big-input" name="codigo-item-factura" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-autocomplete="none" placeholder="Código de artículo…" value="${esc(f.artQ || "")}">
       ${htmlPendienteFacturar(f)}
-      <div class="fac-mano-row">
+      <div class="fac-tubos-accion">
+        <button type="button" class="btn secondary" data-fac="tubos">${f.tubosAbiertos ? "Ocultar tubos" : "Despacho y recepción de tubos"}</button>
+        <small class="lead">${f.tubosAbiertos ? "Cargá los vacíos que deja el cliente y los llenos que se lleva." : "Los tubos vacíos y llenos se cargan al abrir esta función."}</small>
+      </div>
+      ${f.tubosAbiertos ? `<div class="fac-mano-row">
         <input id="fac-vacio-m" placeholder="Nº tubo vacío (opcional) + Enter">
         <input id="fac-lleno-m" placeholder="Nº tubo lleno (opcional) + Enter">
-      </div>
+      </div>` : ""}
       ${htmlItemsFacturar(f)}
       <p class="fac-total-line">Total parcial <strong>${money(tot.total)}</strong> · F2 resumen</p>
     </div>`;
@@ -10744,6 +10910,10 @@ function pintarFacturarPasoItems() {
     }
     if (ev.key === "Enter") {
       ev.preventDefault();
+      if (ev.shiftKey && !state.facturar?.tubosAbiertos) {
+        toast("Activá despacho y recepción para cargar tubos", true);
+        return;
+      }
       const rol = ev.shiftKey ? "vacio" : "lleno";
       confirmarHitOScanFacturar(rol).catch((e) => toast(e.message, true));
     }
@@ -10843,6 +11013,10 @@ async function confirmarHitOScanFacturar(rol) {
   }
   const t = (tub.tubos || []).find((x) => String(x.numero || "").toLowerCase() === qLow);
   if (t) {
+    if (!f.tubosAbiertos) {
+      toast("Activá despacho y recepción para cargar tubos", true);
+      return;
+    }
     await aplicarHitFacturar({ kind: "tubo", raw: t, id: t.id, numero: t.numero }, rol);
     return;
   }
@@ -11168,6 +11342,10 @@ function pushTuboFacturar(t, rol) {
 
 function agregarNumeroManualFacturar(rol) {
   const f = state.facturar;
+  if (!f?.tubosAbiertos) {
+    toast("Activá despacho y recepción para cargar tubos", true);
+    return;
+  }
   const inp = rol === "vacio" ? $("#fac-vacio-m") : $("#fac-lleno-m");
   const num = String(inp?.value || "").trim();
   if (!num) { toast("Escribí el número", true); return; }
@@ -11233,8 +11411,8 @@ function pintarFacturarPasoResumen() {
           : `<p>Neto gravado <strong>${money(tot.neto)}</strong></p>
         <p>IVA ${tot.alicuota ? fmtAlic(tot.alicuota) : "—"} <strong>${money(tot.iva)}</strong></p>`}
         <p><small class="lead">${tot.preciosConIva ? "precios con IVA incluido" : "IVA agregado al neto"}</small></p>` : `
-        <p class="lead">Factura ${esc(String(tipoNom).replace("Factura ", ""))}: el IVA no se discrimina. El total es el importe final.</p>`}
-        <p class="fac-total-line" style="margin:6px 0 0">Total factura <strong>${money(tot.total)}</strong></p>
+        <p class="lead">${f.tipo === "remito_interno" ? "Remito sin CAE. El total es el importe final." : `Factura ${esc(String(tipoNom).replace("Factura ", ""))}: el IVA no se discrimina. El total es el importe final.`}</p>`}
+        <p class="fac-total-line" style="margin:6px 0 0">${f.tipo === "remito_interno" ? "Total remito" : "Total factura"} <strong>${money(tot.total)}</strong></p>
       </div>
       ${f.modoPago === "cuenta" ? `
         <p class="lead" style="margin:10px 0 0">Queda en <b>cuenta corriente</b>. No hace falta elegir con qué paga.</p>
@@ -11382,7 +11560,15 @@ function onFacturarClick(ev) {
   if (act === "next") facSiguiente();
   else if (act === "back") facAtras();
   else if (act === "f4") abrirF4ClienteFacturar();
-  else if (act === "pick-cli") {
+  else if (act === "doc") {
+    aplicarDocumentoFacturar(btn.dataset.d === "remito" ? "remito" : "fc");
+    pintarFacturar();
+  } else if (act === "tubos") {
+    f.tubosAbiertos = !f.tubosAbiertos;
+    pintarFacturar();
+    if (f.tubosAbiertos) $("#fac-vacio-m")?.focus();
+    else $("#fac-scan")?.focus();
+  } else if (act === "pick-cli") {
     elegirClienteFacturar(btn.dataset.id).catch((e) => toast(e.message, true));
   } else if (act === "pick-cond") {
     f.hitIdx = Number(btn.dataset.i) || 0;
@@ -11452,9 +11638,10 @@ async function grabarFacturar() {
     const extra = [vac ? "Vacíos: " + vac : "", lle ? "Llenos: " + lle : ""].filter(Boolean).join(" · ");
     obs = obs ? obs + " · " + extra : extra;
   }
-  const tipoAuto = cbteDesdeFacturaTipo(f.cliente.factura_tipo);
+  const esRemito = f.doc === "remito";
+  const tipoAuto = esRemito ? "remito_interno" : cbteDesdeFacturaTipo(f.cliente.factura_tipo);
   f.tipo = tipoAuto;
-  f.fiscal = tipoAuto === "factura_x" ? "negro" : "blanco";
+  f.fiscal = esRemito || tipoAuto === "factura_x" ? "negro" : "blanco";
   // Reaplica la condición elegida: si genera deuda, no pide medio de pago.
   if (f.condicion_pago_id) aplicarCondicionFacturar(f);
   else if (!f.modoPago) f.modoPago = "cuenta";
@@ -11476,10 +11663,10 @@ async function grabarFacturar() {
     })),
     vacios: f.vacios || [],
     llenos: f.llenos || [],
-    fiscal: tipoAuto === "factura_x" ? "interno" : "afip",
+    fiscal: esRemito || tipoAuto === "factura_x" ? "interno" : "afip",
   };
   if (f.condicion_pago_id) body.condicion_pago_id = Number(f.condicion_pago_id);
-  if (f.fiscal === "blanco" && !["factura_a", "factura_b", "factura_c"].includes(body.tipo)) {
+  if (!esRemito && f.fiscal === "blanco" && !["factura_a", "factura_b", "factura_c"].includes(body.tipo)) {
     body.fiscal = "interno";
     body.tipo = body.tipo === "remito_interno" ? "remito_interno" : "factura_x";
   }
@@ -12106,6 +12293,8 @@ function claseFilaVenta(v) {
   if (v.tipo === "recibo") return "fila-recibo";
   if (esNcFila(v) || Number(v.anulada) || v.comprobante_estado === "anulado" || Number(v.nc_count)) return "fila-nc";
   if (esFilaMedicinal(v)) return "fila-medicinal";
+  const tipoFc = String(v.comprobante_tipo || v.tipo || "");
+  if (tipoFc === "factura_b" || tipoFc === "nota_credito_b" || tipoFc === "nota_debito_b") return "fila-facturado-b";
   if (v.comprobante_cae || v.afip_cae || v.cae) return "fila-facturado";
   return "";
 }
@@ -13271,13 +13460,20 @@ function esComprobanteMedicinal(opts) {
   return rubro === "medicinal";
 }
 
+function temaComprobanteGn(opts) {
+  if (esComprobanteMedicinal(opts)) return { clase: "gn-doc gn-doc--medicinal", sufijo: "-medicinal" };
+  const letra = String(opts?.letra || letraDocTipo(opts?.tipo || "")).trim().toUpperCase();
+  if (letra === "B") return { clase: "gn-doc gn-doc--violeta", sufijo: "-violeta" };
+  return { clase: "gn-doc", sufijo: "" };
+}
+
 function htmlDocGn(opts) {
   const cfg = opts.cfg || {};
   const tipo = opts.tipo || "factura_x";
   const letra = opts.letra || letraDocTipo(tipo);
   const cod = opts.cod || (tipo === "recibo" ? "" : codAfipTipo(tipo));
   const cliente = opts.cliente || {};
-  const medicinal = esComprobanteMedicinal(opts);
+  const tema = temaComprobanteGn({ ...opts, letra: opts.letra || letraDocTipo(tipo) });
   const items = opts.items || [];
   const modo = opts.modo || (tipo === "recibo" ? "recibo" : tipo === "orden_pago" ? "op" : "factura");
   const cuitEmp = fmtCuit("30586832596");
@@ -13358,8 +13554,8 @@ function htmlDocGn(opts) {
     <div class="gn-imp-line"><span>${esc(opts.obs || "Orden de pago")}</span><span>${docImporte(total)}</span></div>
     <div class="gn-sec">Medio <span></span></div>
     <div class="gn-imp-line"><span>PESO ${esc(etiquetaMedio(medio) || "Efectivo")} COTIZ.: 1.000</span><span>${docImporte(total)}</span></div>`;
-  const esMedicinal = medicinal;
-  const claseDoc = esMedicinal ? "gn-doc gn-doc--medicinal" : "gn-doc";
+  const claseDoc = tema.clase;
+  const sufijoMarca = tema.sufijo;
   const notaPie = tipo === "orden_servicio"
     ? (opts.obs || "Orden de servicio · Prueba hidráulica, cambio de gas y robinete.")
     : tipo === "presupuesto"
@@ -13367,11 +13563,11 @@ function htmlDocGn(opts) {
       : "Los cilindros en comodato se entregan por 30 días corridos. Pasado dicho término se factura un nuevo cargo por cada 30 días.";
   return `
     <article class="${claseDoc}" id="${esc(opts.artId || "art-comp-print")}">
-      <div class="gn-marca"><img src="/interno/img/membrete-marca${esMedicinal ? "-medicinal" : ""}.png" alt=""></div>
+      <div class="gn-marca"><img src="/interno/img/membrete-marca${sufijoMarca}.png" alt=""></div>
       <div class="gn-front">
         <div class="gn-top">
           <div class="gn-box gn-emisor">
-            <img src="/interno/img/membrete-logo${esMedicinal ? "-medicinal" : ""}.png" alt="GASO'NOR S.R.L." onerror="this.style.display='none';var t=this.nextElementSibling;if(t)t.hidden=false;">
+            <img src="/interno/img/membrete-logo${sufijoMarca}.png" alt="GASO'NOR S.R.L." onerror="this.style.display='none';var t=this.nextElementSibling;if(t)t.hidden=false;">
             <div class="gn-logo-txt" hidden>GASO'NOR S.R.L.</div>
             <div class="gn-serv">Adecuaciones · Reparaciones · Cilindros nuevos y usados<br>Insumos para soldaduras · Venta y service de reductores de presión</div>
             <div class="gn-contacto">Tel. / WhatsApp: ${esc(tel)} · Adm. y Planta: ${esc(dir)} - ${esc(loc)}<br>E-mail: ${esc(mail)} · ${esc(web)}</div>

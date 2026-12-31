@@ -1501,6 +1501,53 @@ body.es-celular .sidebar nav a[data-solo-pc="1"] { display: none !important; }
 .fac-hits li:last-child { border-bottom: 0; }
 .fac-hits li.on, .fac-hits li:hover { background: #fff3e8; }
 .fac-hits li small { color: var(--muted); font-weight: 600; }
+.fac-hits-cond li.de-ficha {
+  background: #c45c26;
+  color: #fff;
+  border-left: 6px solid #6e2a10;
+  font-weight: 800;
+}
+.fac-hits-cond li.de-ficha small,
+.fac-hits-cond li.de-ficha .fac-ficha-tag { color: #ffe8d6; }
+.fac-hits-cond li.on {
+  background: #9a3f16;
+  color: #fff;
+  outline: 3px solid #5c240c;
+  outline-offset: -3px;
+}
+.fac-hits-cond li.on small { color: #ffe8d6; }
+.fac-hits-cond li.de-ficha:hover,
+.fac-hits-cond li.on:hover { background: #8a3512; color: #fff; }
+.fac-ficha-tag {
+  display: inline-block;
+  margin-left: 6px;
+  font-style: normal;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+.fac-cae-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 16px 0 4px;
+  font-weight: 800;
+  font-size: 1.05rem;
+  cursor: pointer;
+}
+.fac-cae-check input {
+  width: 22px;
+  height: 22px;
+  accent-color: #8c4a2f;
+}
+.fac-cae-hint { margin-top: 0; }
+.fac-tubos-accion {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0;
+}
 .fac-linea-pendiente {
   display: grid;
   grid-template-columns: 1fr auto auto;
@@ -1806,6 +1853,8 @@ body.es-celular .sidebar nav a[data-solo-pc="1"] { display: none !important; }
 tr.fila-facturar { background: #fff4d6; }
 tr.fila-facturado { background: #e7f1fb; }
 tr.fila-facturado td:first-child { box-shadow: inset 4px 0 0 #005098; }
+tr.fila-facturado-b { background: #f3e8fb; }
+tr.fila-facturado-b td:first-child { box-shadow: inset 4px 0 0 #6b2d91; }
 tr.fila-medicinal { background: #cfeed8; }
 tr.fila-medicinal td:first-child { box-shadow: inset 4px 0 0 #1a7a3c; }
 tr.fila-recibo { background: #8fd6a2; }
@@ -2054,6 +2103,25 @@ tr.fila-nc, tr.fila-anulado { background: #fff3b0; }
   border-radius: 12px;
   background: #faf7f2;
 }
+.caja-libre-concepto {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+.caja-libre-concepto input { flex: 1; min-width: 0; }
+.btn-f2-art {
+  width: 46px;
+  min-width: 46px;
+  height: 46px;
+  border: 1px solid #8c4a2f;
+  border-radius: 10px;
+  background: #8c4a2f;
+  color: #fff;
+  font-weight: 800;
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+.btn-f2-art:hover { background: #6e2a10; }
 @media (max-width: 720px) {
   .caja-sumar-row { flex-direction: column; }
   .btn-sumar-ticket { width: 100%; }
@@ -2331,7 +2399,7 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
   }
 
   /* Una hoja A4 por comprobante; el margen blanco va dentro de la hoja. */
-  .gn-doc, .gn-doc--medicinal {
+  .gn-doc, .gn-doc--medicinal, .gn-doc--violeta {
     width: 210mm !important;
     max-width: 100% !important;
     height: 295mm !important;
@@ -2375,6 +2443,10 @@ a.stat-link:hover { outline: 2px solid #c45c26; }
   --gn: #1a7a3c;
   --gn-ink: #145a2c;
   font-size: 12px;
+}
+.gn-doc--violeta {
+  --gn: #6b2d91;
+  --gn-ink: #4a1d66;
 }
 .gn-doc--medicinal .gn-serv,
 .gn-doc--medicinal .gn-contacto { font-size: 9px; }

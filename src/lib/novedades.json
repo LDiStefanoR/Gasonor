@@ -1,5 +1,17 @@
 [
   {
+    "version": "6.4",
+    "fecha": "2026-12-31",
+    "titulo": "Cobrar, facturar y color de las facturas",
+    "cambios": [
+      "Cobrar: en la línea libre, el botón F2 abre los artículos de la base para cargarlos al ticket. El concepto se puede seguir escribiendo a mano.",
+      "Facturar: en el código de cliente, «Solicitar CAE» viene tildado. Si se destilda, sale un remito sin CAE.",
+      "Facturar: la condición de pago de la ficha del cliente queda marcada en un color fuerte.",
+      "Facturar: los tubos vacíos y llenos se cargan al abrir «Despacho y recepción de tubos».",
+      "Si el cliente es industrial y la factura es A, la impresión sale en azul. Si ese cliente industrial recibe factura B, la impresión sale en violeta, con el logo y los márgenes de ese color. El cliente medicinal sigue en verde."
+    ]
+  },
+  {
     "version": "6.3",
     "fecha": "2026-12-31",
     "titulo": "Saldos de clientes a una fecha",
