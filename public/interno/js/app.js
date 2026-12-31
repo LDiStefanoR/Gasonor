@@ -9060,6 +9060,7 @@ async function vistaOrdenServicioImprimir(id) {
         direccion: o.cliente_direccion,
         telefono: o.cliente_telefono,
         factura_tipo: "cf",
+        rubro: o.cliente_rubro || "",
       },
       items,
       total: o.total,
@@ -12002,9 +12003,6 @@ function abrirEndoso(id) {
 }
 
 function esFilaMedicinal(v) {
-  const ptoMed = Number(String(state.config?.afip_pto_vta_medicinal || "").replace(/\D/g, "") || 0);
-  const pto = Number(String(v.comprobante_pto || "").replace(/\D/g, "") || 0);
-  if (pto) return ptoMed > 0 && pto === ptoMed;
   return String(v.cliente_rubro || "").toLowerCase() === "medicinal";
 }
 
@@ -13174,17 +13172,8 @@ function discriminaIvaEnComprobante(tipo) {
 }
 
 function esComprobanteMedicinal(opts) {
-  if (opts && opts.medicinal === true) return true;
-  const cfg = opts?.cfg || {};
-  const ptoMed = String(cfg.afip_pto_vta_medicinal || "").replace(/\D/g, "");
-  const pto = String(opts?.puntoVenta || "").replace(/\D/g, "");
-  if (ptoMed && pto && Number(ptoMed) === Number(pto)) return true;
-  const items = opts?.items || [];
-  return items.some((it) => {
-    const k = String(it.precio_caja_clave || it.precio_clave || it.gas || "").toLowerCase();
-    const d = String(it.descripcion || "").toLowerCase();
-    return k.includes("medicinal") || d.includes("medicinal") || k.includes("oximed");
-  });
+  const rubro = String(opts?.cliente?.rubro || opts?.rubro || "").trim().toLowerCase();
+  return rubro === "medicinal";
 }
 
 function htmlDocGn(opts) {
@@ -13274,12 +13263,7 @@ function htmlDocGn(opts) {
     <div class="gn-imp-line"><span>${esc(opts.obs || "Orden de pago")}</span><span>${docImporte(total)}</span></div>
     <div class="gn-sec">Medio <span></span></div>
     <div class="gn-imp-line"><span>PESO ${esc(etiquetaMedio(medio) || "Efectivo")} COTIZ.: 1.000</span><span>${docImporte(total)}</span></div>`;
-  const ptoNum = Number(String(opts.puntoVenta || "").replace(/\D/g, "") || 0);
-  const ptoMedCfg = Number(String(cfg.afip_pto_vta_medicinal || state.config?.afip_pto_vta_medicinal || "4").replace(/\D/g, "") || 4);
-  const esMedicinal = medicinal
-    || cliente.rubro === "medicinal"
-    || (ptoNum > 0 && ptoNum === ptoMedCfg)
-    || ptoNum === 4;
+  const esMedicinal = medicinal;
   const claseDoc = esMedicinal ? "gn-doc gn-doc--medicinal" : "gn-doc";
   const notaPie = tipo === "orden_servicio"
     ? (opts.obs || "Orden de servicio · Prueba hidráulica, cambio de gas y robinete.")
@@ -14964,6 +14948,7 @@ async function vistaVentaImprimir(id, params) {
     cuit: v.cliente_cuit || "",
     direccion: "",
     factura_tipo: esSalida ? "" : "x",
+    rubro: v.cliente_rubro || "",
   };
   const nomArchivo = nombreArchivoComprobante({
     codigo: codigoClienteArchivo(cliente),
@@ -15109,6 +15094,7 @@ async function vistaReciboCliente(id) {
         provincia: cobro.cliente_provincia,
         telefono: cobro.cliente_telefono,
         factura_tipo: cobro.cliente_factura_tipo,
+        rubro: cobro.cliente_rubro || "",
       },
       total: cobro.total,
       medio: cobro.medio_pago,

@@ -1,5 +1,13 @@
 [
   {
+    "version": "6.2",
+    "fecha": "2026-12-31",
+    "titulo": "Facturas en azul o verde según la ficha",
+    "cambios": [
+      "La impresión y el listado de Ventas miran la actividad de la ficha del cliente. Si es Industrial, la factura sale en azul, aunque el producto sea oxígeno medicinal. Si es Medicinal, sale en verde."
+    ]
+  },
+  {
     "version": "6.1",
     "fecha": "2026-12-29",
     "titulo": "Código postal, notas internas y filtro de ventas",

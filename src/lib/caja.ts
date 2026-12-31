@@ -1179,6 +1179,10 @@ export async function handleCaja(
     const row = await one("SELECT * FROM ordenes_servicio WHERE id=?", [Number(osOne[1])]);
     if (!row) return err("Orden no encontrada.", 404);
     try { row.items = JSON.parse(String(row.items_json || "[]")); } catch { row.items = []; }
+    if (row.cliente_id) {
+      const cli = await one("SELECT rubro FROM clientes WHERE id=?", [row.cliente_id]);
+      row.cliente_rubro = cli?.rubro || "";
+    }
     return json({ ok: true, orden: row });
   }
 
@@ -1449,8 +1453,10 @@ export async function handleCaja(
       const huerfanas = await all(
         `SELECT c.id, c.tipo, c.numero_txt, c.fecha, c.cliente_id, c.cliente_nombre, c.cliente_cuit,
                 c.total, c.saldo, c.cae, c.estado, c.asoc_id, c.venta_caja_id, c.punto_venta_afip,
-                c.condicion_pago_id, cp.nombre AS condicion_pago_nombre
+                c.condicion_pago_id, cp.nombre AS condicion_pago_nombre,
+                COALESCE(cl.rubro, c.mostrador_rubro) AS cliente_rubro
          FROM comprobantes c
+         LEFT JOIN clientes cl ON cl.id=c.cliente_id
          LEFT JOIN condiciones_pago cp ON cp.id=c.condicion_pago_id
          WHERE c.tipo LIKE 'nota_credito%' AND c.fecha>=? AND c.fecha<=?
            AND NOT EXISTS (
@@ -1490,6 +1496,7 @@ export async function handleCaja(
           comprobante_saldo: n.saldo,
           comprobante_asoc: n.asoc_id,
           comprobante_pto: n.punto_venta_afip,
+          cliente_rubro: n.cliente_rubro,
           condicion_pago_id: n.condicion_pago_id,
           condicion_pago_nombre: n.condicion_pago_nombre,
           nc_count: 0,
@@ -1506,8 +1513,10 @@ export async function handleCaja(
           `SELECT c.id, c.tipo, c.numero_txt, c.fecha, c.creado_en, c.cliente_id, c.cliente_nombre,
                   c.cliente_cuit, c.total, c.saldo, c.estado, c.observaciones, c.usuario_id,
                   c.condicion_pago_id, cp.nombre AS condicion_pago_nombre,
+                  COALESCE(cl.rubro, c.mostrador_rubro) AS cliente_rubro,
                   u.nombre AS usuario_nombre
            FROM comprobantes c
+           LEFT JOIN clientes cl ON cl.id=c.cliente_id
            LEFT JOIN usuarios u ON u.id=c.usuario_id
            LEFT JOIN condiciones_pago cp ON cp.id=c.condicion_pago_id
            WHERE c.tipo='presupuesto' AND c.fecha>=? AND c.fecha<=?
@@ -1541,6 +1550,7 @@ export async function handleCaja(
             cliente_nombre: p.cliente_nombre,
             cliente_cuit: p.cliente_cuit,
             estado_factura: "presupuesto",
+            cliente_rubro: p.cliente_rubro,
             usuario_nombre: p.usuario_nombre || "",
             comprobante_id: p.id,
             comprobante_tipo: "presupuesto",
@@ -2764,6 +2774,12 @@ export async function handleCaja(
       "SELECT * FROM comprobantes WHERE venta_caja_id=? ORDER BY id DESC LIMIT 1",
       [vid],
     );
+    if (venta.cliente_id) {
+      const cli = await one("SELECT rubro FROM clientes WHERE id=?", [venta.cliente_id]);
+      venta.cliente_rubro = cli?.rubro || comprobante?.mostrador_rubro || "";
+    } else {
+      venta.cliente_rubro = comprobante?.mostrador_rubro || "";
+    }
     return json({
       ok: true,
       venta,
@@ -3714,6 +3730,7 @@ export async function handleCaja(
         cliente_telefono: cli?.telefono || "",
         cliente_codigo: cli?.codigo || "",
         cliente_factura_tipo: cli?.factura_tipo || "",
+        cliente_rubro: cli?.rubro || "",
         usuario_nombre: usr?.nombre || "",
       },
       aplicaciones: apps.map((a) => ({

@@ -1803,7 +1803,8 @@ body.es-celular .sidebar nav a[data-solo-pc="1"] { display: none !important; }
 .badge-warn-rep { background: #fde8c8; color: #8a4b00; font-weight: 700; }
 .badge-salida { background: #f8d6d6; color: #7a1f1f; }
 tr.fila-facturar { background: #fff4d6; }
-tr.fila-facturado { background: #e7f6ee; }
+tr.fila-facturado { background: #e7f1fb; }
+tr.fila-facturado td:first-child { box-shadow: inset 4px 0 0 #005098; }
 tr.fila-medicinal { background: #cfeed8; }
 tr.fila-medicinal td:first-child { box-shadow: inset 4px 0 0 #1a7a3c; }
 tr.fila-recibo { background: #8fd6a2; }
