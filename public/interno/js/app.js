@@ -613,6 +613,34 @@ function badge(estado) {
   return `<span class="badge ${esc(estado)}">${esc(ESTADOS[estado] || estado)}</span>`;
 }
 
+function guardarNavAcordeon(g, abierto) {
+  const key = g?.dataset?.acordeon;
+  if (!key) return;
+  try { localStorage.setItem("gasonor-nav-" + key, abierto ? "1" : "0"); } catch (_) { /* ignore */ }
+}
+
+function cerrarNavAcordeon(g) {
+  if (!g) return;
+  g.classList.remove("open");
+  guardarNavAcordeon(g, false);
+  g.querySelectorAll(".nav-group.acordeon.open").forEach((hijo) => {
+    hijo.classList.remove("open");
+    guardarNavAcordeon(hijo, false);
+  });
+}
+
+function abrirNavAcordeon(g) {
+  if (!g) return;
+  const padre = g.parentElement;
+  if (padre) {
+    padre.querySelectorAll(":scope > .nav-group.acordeon").forEach((otro) => {
+      if (otro !== g) cerrarNavAcordeon(otro);
+    });
+  }
+  g.classList.add("open");
+  guardarNavAcordeon(g, true);
+}
+
 function wireNavAcordeon() {
   const nav = document.querySelector(".sidebar nav");
   if (nav && !nav.dataset.acordeonOk) {
@@ -622,19 +650,10 @@ function wireNavAcordeon() {
       if (!btn) return;
       e.preventDefault();
       const g = btn.closest(".nav-group");
-      g.classList.toggle("open");
-      const key = g.dataset.acordeon;
-      if (!key) return;
-      try { localStorage.setItem("gasonor-nav-" + key, g.classList.contains("open") ? "1" : "0"); } catch (_) { /* ignore */ }
+      if (g.classList.contains("open")) cerrarNavAcordeon(g);
+      else abrirNavAcordeon(g);
     });
   }
-  document.querySelectorAll(".nav-group.acordeon").forEach((g) => {
-    const key = g.dataset.acordeon;
-    if (!key) return;
-    try {
-      if (localStorage.getItem("gasonor-nav-" + key) === "1") g.classList.add("open");
-    } catch (_) { /* ignore */ }
-  });
 }
 
 function setNav(name) {
@@ -642,14 +661,13 @@ function setNav(name) {
     const on = a.dataset.nav === name;
     a.classList.toggle("active", on);
     if (on) {
+      const cadena = [];
       let g = a.closest(".nav-group.acordeon");
       while (g) {
-        g.classList.add("open");
-        if (g.dataset.acordeon) {
-          try { localStorage.setItem("gasonor-nav-" + g.dataset.acordeon, "1"); } catch (_) { /* ignore */ }
-        }
+        cadena.push(g);
         g = g.parentElement ? g.parentElement.closest(".nav-group.acordeon") : null;
       }
+      cadena.reverse().forEach((grupo) => abrirNavAcordeon(grupo));
     }
   });
 }

@@ -1,5 +1,13 @@
 [
   {
+    "version": "6.5",
+    "fecha": "2026-12-31",
+    "titulo": "El menú deja abierta una sola sección",
+    "cambios": [
+      "Al abrir Catálogo, Ventas, Caja u otra sección del menú, las demás se cierran solas para que el menú no ocupe toda la pantalla."
+    ]
+  },
+  {
     "version": "6.4",
     "fecha": "2026-12-31",
     "titulo": "Cobrar, facturar y color de las facturas",
